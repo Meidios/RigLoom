@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType><TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier><PlatformTarget>x64</PlatformTarget>
+    <ApplicationManifest>app.manifest</ApplicationManifest><AssemblyName>RigLoom Editor</AssemblyName>
+    <Product>RigLoom</Product><Company>Meidios</Company><AssemblyTitle>RigLoom Editor</AssemblyTitle>
+    <Version>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)../VERSION').Trim())</Version>
+    <ApplicationIcon>Studio.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3179.45"/>
+    <Resource Include="Studio.ico" />
+    <Content Include="ui/**/*" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(EnginePath)" Condition="Exists('$(EnginePath)')" Link="SnapshotEngine.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,139 @@
+.bandToolbar {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin: 2px 0 6px;
+  font-variant-numeric: tabular-nums;
+}
+.bandFilter { font-weight: 600; }
+.bandSlope { margin: 0 auto 0 3px; color: var(--muted); }
+.bandToolbar button.icon {
+  width: var(--modControlHeight);
+  min-height: var(--modControlHeight);
+  height: var(--modControlHeight);
+  padding: 2px;
+  border-radius: 5px;
+}
+.bandToolbar button i { width: 16px; height: 16px; }
+.bandCountChoice { position: relative; width: 37px; flex: none; }
+.modPanel[data-kind="bandSplit"] .bandToolbar .bandCountChoice select {
+  width: 100%;
+  appearance: none;
+  padding: 0 12px 0 2px;
+  text-align: center;
+}
+.bandCountChoice i {
+  position: absolute;
+  top: 50%;
+  right: 3px;
+  width: 10px;
+  height: 10px;
+  transform: translateY(-50%) rotate(90deg);
+  pointer-events: none;
+}
+.bandChart { display: grid; grid-template-columns: minmax(0,1fr) 19px; }
+.bandPlot {
+  --band-accent: var(--wireMod);
+  --band-fill: var(--wireMod);
+  min-height: 146px;
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background-color: var(--canvas);
+  background-image: linear-gradient(to bottom,transparent calc(100% - 1px),var(--edge) 1px);
+  background-size: 100% 25%;
+}
+.bandZone { position: absolute; inset-block: 0; overflow: hidden; }
+.bandZone::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, transparent, color-mix(in srgb,var(--band-accent) 19%,transparent));
+}
+.bandLevel {
+  position: absolute;
+  inset: 0;
+  border-top: 1px solid var(--band-accent);
+  background: linear-gradient(to bottom,color-mix(in srgb,var(--band-fill) 76%,transparent),color-mix(in srgb,var(--band-fill) 27%,transparent));
+  transform-origin: bottom;
+  transform: scaleY(0);
+  transition: transform 90ms linear;
+}
+.bandLegend { position: absolute; inset: auto 0 5px; text-align: center; color: var(--muted); }
+.bandPorts { display: flex; flex-direction: column; justify-content: space-around; }
+.bandPort {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 22px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.bandPort > .port.output { right: -22px; top: calc(50% - 11px); }
+.bandPlot .bandHandle {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  height: 100%;
+  width: 14px;
+  transform: translateX(-50%);
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  touch-action: none;
+  cursor: ew-resize;
+}
+.bandHandle::before, .bandHandle::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  background: currentColor;
+}
+.bandHandle::before { top: 0; bottom: 0; width: 1px; }
+.bandHandle::after { top: 43%; width: 4px; height: 13px; border-radius: 2px; }
+.bandHandle.chosen, .bandHandle:hover { color: var(--band-accent); z-index: 2; }
+.bandHandle:focus-visible { outline: 1px solid var(--link); outline-offset: -2px; }
+.bandHz {
+  position: absolute;
+  left: calc(50% + 3px);
+  bottom: 20px;
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.bandHandle.atEnd .bandHz { left: auto; right: calc(50% + 3px); }
+.bandHandle.crowded:not(.chosen):not(:focus-visible) .bandHz { visibility: hidden; }
+.bandEditor {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) 66px auto;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+  color: var(--muted);
+}
+.bandEditor input { text-align: right; }
+@media (forced-colors: none) {
+  [data-theme="dark"] .bandPlot {
+    --band-accent: #66d5cd;
+    --band-fill: #087d87;
+    background-color: var(--surfaceShadow);
+    border-color: var(--surfaceShadow);
+    box-shadow: var(--node-recessed);
+  }
+  [data-theme="dark"] .bandToolbar .icon {
+    background: var(--raised-face);
+    box-shadow: var(--raised-edge);
+  }
+  [data-theme="dark"] .bandToolbar .icon:enabled:active { box-shadow: var(--inset-edge); }
+}
+@media (forced-colors: active) {
+  .bandHandle::before, .bandHandle::after, .bandLevel { background: CanvasText; }
+}

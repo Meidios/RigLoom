@@ -1,0 +1,175 @@
+cmake_minimum_required(VERSION 3.22)
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" rigloom_version LIMIT_COUNT 1)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+project(RigLoom VERSION ${rigloom_version} LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+include(FetchContent)
+FetchContent_Declare(JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git GIT_TAG 8.0.8 GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(JUCE)
+FetchContent_Declare(ebumeter
+    URL https://codeload.github.com/jiixyj/libebur128/tar.gz/refs/tags/v1.2.6
+    URL_HASH SHA256=baa7fc293a3d4651e244d8022ad03ab797ca3c2ad8442c43199afe8059faa613
+    SOURCE_SUBDIR headers_only)
+FetchContent_MakeAvailable(ebumeter)
+# v1.2.6 rewrites shared gating tables on every init. All our histogram states
+# are constructed under one lock, but existing audio threads must only read them.
+file(READ "${ebumeter_SOURCE_DIR}/ebur128/ebur128.c" ebu_source)
+string(REPLACE "  /* initialize static constants */"
+    "  static int tables_ready = 0;\n  if (tables_ready) return st;\n  tables_ready = 1;"
+    ebu_source "${ebu_source}")
+file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/rigloom_ebur128.c" CONTENT "@ebu_source@" @ONLY)
+if(NOT VST2_SDK)
+    FetchContent_Declare(fst GIT_REPOSITORY https://git.iem.at/zmoelnig/FST.git
+        GIT_TAG 647af068765b75867e3a28b4dd8991ab9ed47f7c SOURCE_SUBDIR headers_only)
+    FetchContent_MakeAvailable(fst)
+    set(VST2_SDK "${CMAKE_BINARY_DIR}/legacy-headers")
+    file(COPY "${fst_SOURCE_DIR}/fst/" DESTINATION "${VST2_SDK}/pluginterfaces/vst2.x")
+    # JUCE sizes allocations with sizeof. Use the fixed inline storage of the
+    # 2.4 ABI for the buffers that FST describes as flexible arrays.
+    set(fst_header "${VST2_SDK}/pluginterfaces/vst2.x/fst.h")
+    file(READ "${fst_header}" fst_content)
+    string(REPLACE "char keyName[];" "char keyName[64]; char reserved[8];" fst_content "${fst_content}")
+    string(REPLACE "t_fstSpeakerProperties speakers[];" "t_fstSpeakerProperties speakers[8];" fst_content "${fst_content}")
+    string(REPLACE "t_fstEvent*events[];" "t_fstEvent*events[2];" fst_content "${fst_content}")
+    string(REPLACE "char shortLabel[8];" "char shortLabel[8]; char reserved[48];" fst_content "${fst_content}")
+    string(REPLACE "FST_FLAG_UNKNOWN(PinIsActive)" "FST_FLAG(PinIsActive, 0)" fst_content "${fst_content}")
+    string(REPLACE "FST_FLAG_UNKNOWN(PinIsStereo)" "FST_FLAG(PinIsStereo, 1)" fst_content "${fst_content}")
+    string(REPLACE "FST_FLAG_UNKNOWN(PinUseSpeaker)" "FST_FLAG(PinUseSpeaker, 2)" fst_content "${fst_content}")
+    file(WRITE "${fst_header}" "${fst_content}")
+endif()
+juce_set_vst2_sdk_path("${VST2_SDK}")
+
+add_library(SnapshotEngine SHARED native/Bridge.cpp native/Chain.cpp)
+target_link_libraries(SnapshotEngine PRIVATE comctl32)
+set(vst3_sdk "${juce_SOURCE_DIR}/modules/juce_audio_processors/format_types/VST3_SDK")
+target_include_directories(SnapshotEngine PRIVATE "${vst3_sdk}")
+target_sources(SnapshotEngine PRIVATE native/DeclaredTypes.cpp
+    "${vst3_sdk}/public.sdk/source/vst/hosting/module.cpp"
+    "${vst3_sdk}/public.sdk/source/vst/hosting/module_win32.cpp")
+juce_add_plugin(SnapshotRecall COMPANY_NAME "Meidios" BUNDLE_ID "audio.vspst.recall"
+    PLUGIN_MANUFACTURER_CODE Vspt PLUGIN_CODE VsRc FORMATS VST3 PRODUCT_NAME "RigLoom"
+    NEEDS_MIDI_INPUT TRUE NEEDS_MIDI_OUTPUT TRUE COPY_PLUGIN_AFTER_BUILD FALSE VST3_CATEGORIES Fx)
+if(WIN32)
+    # JUCE 8.0.8 omits the product metadata dependency from its Windows resource rule.
+    get_target_property(bridge_generated_dir SnapshotRecall JUCE_GENERATED_SOURCES_DIRECTORY)
+    get_target_property(bridge_info SnapshotRecall JUCE_INFO_FILE)
+    add_custom_command(OUTPUT "${bridge_generated_dir}/SnapshotRecall_resources.rc" APPEND DEPENDS "${bridge_info}")
+endif()
+target_sources(SnapshotRecall PRIVATE native/Recall.cpp native/ResizeBackdrop.cpp native/EmbeddedEditor.cpp native/Bridge.cpp native/PresetLibrary.cpp native/Chain.cpp)
+target_compile_definitions(SnapshotRecall PRIVATE RIGLOOM_HOSTED=1)
+target_link_libraries(SnapshotRecall PRIVATE comctl32)
+# Earlier Bridge versions used JUCE's wrapper-owned Bypass. Keep its public 'byps'
+# ID and its private state field when binding that same switch to our editor.
+set(vst3_client "${juce_SOURCE_DIR}/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp")
+file(READ "${vst3_client}" bridge_client)
+string(REPLACE "if (vst3WrapperProvidedBypassParam)"
+               "if (vst3WrapperProvidedBypassParam || LegacyAudioParameter::getParamID (juceParam, false) == \"byps\")"
+               bridge_client "${bridge_client}")
+string(REPLACE "if (pluginInstance->getBypassParameter() == nullptr)\n        {"
+               "if (comPluginInstance->getBypassParameter() != nullptr)\n        {" bridge_client "${bridge_client}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${vst3_client}")
+# Refresh the controller cache on snapshot changes without recording preset loads as user edits.
+string(REPLACE "return anyUpdated;" "return Vst::Parameter::setNormalized (param.getValue()) || anyUpdated;" bridge_client "${bridge_client}")
+string(REPLACE "flags |= Vst::kParamTitlesChanged;" "flags |= Vst::kParamTitlesChanged | Vst::kParamValuesChanged;" bridge_client "${bridge_client}")
+# JUCE 8.0.8's VST3 view reads a fixed outer ratio directly, bypassing checkBounds.
+# Pass resize proposals through the panel's bordered constrainer in logical editor units.
+set(panel_constraint_anchor "auto aspectRatio = (float) constrainer->getFixedAspectRatio();")
+string(REPLACE "${panel_constraint_anchor}" [=[auto aspectRatio = (float) constrainer->getFixedAspectRatio();
+                        if (auto* bordered = dynamic_cast<BorderedComponentBoundsConstrainer*> (constrainer))
+                        {
+                            auto next = editorBounds.withZeroOrigin().toNearestInt();
+                            const auto old = editor->getLocalBounds();
+                            bordered->checkBounds (next, old, old, false, false,
+                                                   next.getHeight() != old.getHeight(), next.getWidth() != old.getWidth());
+                            width = (float) next.getWidth();
+                            height = (float) next.getHeight();
+                        }]=] bridge_client "${bridge_client}")
+set(compatible_client "${CMAKE_CURRENT_BINARY_DIR}/RigLoomVST3Client.cpp")
+# Live can expose the new host area synchronously inside resizeView. Size our child
+# first and honor the host's final onSize even inside the resizeView callback.
+string(REPLACE "component->setSize (rect.getWidth(), rect.getHeight());"
+    "component->applyHostSize (rect.getWidth(), rect.getHeight());" bridge_client "${bridge_client}")
+string(REPLACE "void createEditor (AudioProcessor& plugin)" [=[void applyHostSize (int width, int height)
+            {
+                const ScopedValueSetter<bool> accept (resizingParent, false);
+                setSize (width, height);
+                if (pluginEditor != nullptr && getSizeToContainChild() != getLocalBounds())
+                    resized();
+            }
+
+            void createEditor (AudioProcessor& plugin)]=] bridge_client "${bridge_client}")
+string(REPLACE "owner.plugFrame->resizeView (&owner, &newSize);" [=[const auto previous = getLocalBounds();
+                            const bool live = detail::PluginUtilities::getHostType().isAbletonLive();
+                            if (live)
+                                setBounds (editorBounds.withZeroOrigin());
+                            const auto accepted = owner.plugFrame->resizeView (&owner, &newSize);
+                            if (live && accepted != kResultTrue)
+                                applyHostSize (previous.getWidth(), previous.getHeight());]=] bridge_client "${bridge_client}")
+string(REPLACE "host.isWavelab() || host.isAbletonLive() || host.isBitwigStudio()"
+    "host.isWavelab() || host.isBitwigStudio()" bridge_client "${bridge_client}")
+string(REPLACE "g.fillAll (Colours::black);" "g.fillAll (pluginEditor != nullptr ? pluginEditor->findColour (ResizableWindow::backgroundColourId) : Colours::darkgrey);" bridge_client "${bridge_client}")
+# Both DAW track types share the editor and DSP, while keeping their published class IDs.
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/native/InstrumentFactory.inc" instrument_factory)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/native/InstrumentFactory.inc")
+string(REPLACE "static const ClassEntry classEntries[]" "${instrument_factory}\n        static const ClassEntry classEntries[]" bridge_client "${bridge_client}")
+string(REPLACE "ClassEntry { controllerClass," "makeInstrumentEntry(), makeInstrumentControllerEntry(),\n            ClassEntry { controllerClass," bridge_client "${bridge_client}")
+string(REPLACE "tresult PLUGIN_API getControllerClassId" "const bool instrumentClassID = ::rigLoomInstrument;\n    tresult PLUGIN_API getControllerClassId" bridge_client "${bridge_client}")
+string(REPLACE "memcpy (classID, JuceVST3EditController::iid, sizeof (TUID));" "if (instrumentClassID) { const FUID id (0xABCDEF01, 0x1234ABCD, 0x56737074, 0x5267496E); id.toTUID (classID); } else memcpy (classID, JuceVST3EditController::iid, sizeof (TUID));" bridge_client "${bridge_client}")
+string(PREPEND bridge_client "extern thread_local bool rigLoomInstrument;\n")
+file(CONFIGURE OUTPUT "${compatible_client}" CONTENT "@bridge_client@" @ONLY)
+set_source_files_properties("${vst3_client}" PROPERTIES HEADER_FILE_ONLY TRUE)
+target_sources(SnapshotRecall_VST3 PRIVATE "${compatible_client}")
+
+foreach(target SnapshotEngine SnapshotRecall)
+    target_sources(${target} PRIVATE native/Routing.cpp native/AudioUtility.cpp native/Modulation.cpp native/Analysis.cpp "${CMAKE_BINARY_DIR}/rigloom_ebur128.c")
+    target_include_directories(${target} PRIVATE "${ebumeter_SOURCE_DIR}/ebur128" "${ebumeter_SOURCE_DIR}/ebur128/queue")
+    target_compile_definitions(${target} PRIVATE _USE_MATH_DEFINES)
+    target_compile_definitions(${target} PUBLIC JUCE_PLUGINHOST_VST3=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+        JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_DISPLAY_SPLASH_SCREEN=0 JUCE_REPORT_APP_USAGE=0)
+    if(VST2_SDK)
+        target_compile_definitions(${target} PUBLIC JUCE_PLUGINHOST_VST=1)
+        target_include_directories(${target} PRIVATE "${VST2_SDK}")
+    endif()
+    target_compile_options(${target} PRIVATE /utf-8 /bigobj)
+    target_link_libraries(${target} PRIVATE juce::juce_audio_utils juce::juce_dsp)
+endforeach()
+
+juce_add_binary_data(SnapshotTheme SOURCES desktop/ui/theme.json desktop/ui/icons/power.svg
+    desktop/ui/icons/play.svg desktop/ui/icons/camera.svg desktop/ui/icons/ellipsis.svg
+    desktop/ui/surface-art.js native/surface-svg.js)
+target_link_libraries(SnapshotRecall PRIVATE SnapshotTheme juce::juce_javascript)
+
+set(panel_fonts_dir "${CMAKE_CURRENT_SOURCE_DIR}/desktop/ui/fonts")
+set(panel_fonts Inter-Regular.ttf Inter-SemiBold.ttf NotoSansSC.ttf Inter-OFL.txt Noto-OFL.txt)
+list(TRANSFORM panel_fonts PREPEND "${panel_fonts_dir}/")
+set(bridge_resources "$<TARGET_FILE_DIR:SnapshotRecall_VST3>/../Resources")
+set(panel_engine_notice "${CMAKE_CURRENT_SOURCE_DIR}/licenses/CHOC-QuickJS.txt")
+add_custom_target(SnapshotPanelResources
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${bridge_resources}/fonts"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${panel_fonts} "${bridge_resources}/fonts"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${panel_engine_notice}" "${bridge_resources}"
+    SOURCES ${panel_fonts} "${panel_engine_notice}"
+    VERBATIM)
+find_program(DOTNET_EXECUTABLE dotnet REQUIRED)
+add_custom_target(RigLoomEditorResources
+    COMMAND "${DOTNET_EXECUTABLE}" publish "${CMAKE_CURRENT_SOURCE_DIR}/desktop/SnapshotStudio.csproj"
+        -c $<CONFIG> --self-contained false "-p:EnginePath=$<TARGET_FILE:SnapshotEngine>"
+        -o "${bridge_resources}/Editor"
+    DEPENDS SnapshotEngine
+    VERBATIM)
+add_dependencies(SnapshotRecall_VST3 SnapshotPanelResources RigLoomEditorResources)
+option(SNAPSHOT_BUILD_TESTS "Build isolated audio graph tests" OFF)
+if(SNAPSHOT_BUILD_TESTS)
+    enable_testing()
+    add_executable(SnapshotModulationTests tests/AnalysisPlotTests.cpp tests/PanelSnapshotTests.cpp tests/ModulationTests.cpp tests/NestedBridgeTests.cpp tests/PresetLibraryTests.cpp tests/CanvasEditorTests.cpp)
+    target_include_directories(SnapshotModulationTests PRIVATE native $<TARGET_PROPERTY:SnapshotRecall,INCLUDE_DIRECTORIES>)
+    target_compile_definitions(SnapshotModulationTests PRIVATE $<TARGET_PROPERTY:SnapshotRecall,COMPILE_DEFINITIONS>)
+    target_compile_options(SnapshotModulationTests PRIVATE /utf-8 /bigobj)
+    target_link_libraries(SnapshotModulationTests PRIVATE SnapshotRecall)
+    add_dependencies(SnapshotModulationTests SnapshotRecall_VST3)
+    add_test(NAME SnapshotModulation COMMAND SnapshotModulationTests)
+    add_test(NAME SnapshotPresetLibrary COMMAND SnapshotModulationTests --preset-library)
+    add_test(NAME SnapshotNestedBridge COMMAND SnapshotModulationTests --nested-bridge "$<TARGET_FILE:SnapshotRecall_VST3>")
+    add_test(NAME RigLoomInstrumentMidi COMMAND SnapshotModulationTests --instrument "$<TARGET_FILE:SnapshotRecall_VST3>")
+endif()

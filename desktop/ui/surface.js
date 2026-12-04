@@ -1,0 +1,366 @@
+'use strict';
+
+const presetDragType='application/x-snapshot-panel-preset';
+const surfacePresets=[];
+function panelDefaultValue(c){return c.type==='button'?c.min:bounded(0,c.min,c.max);}
+for(const [kind,analyzer] of Object.entries(analyzerTypes)){
+  const preset={key:'analyzer-'+kind,type:'analyzer',kind,title:analyzer.name};
+  surfacePresets.push(preset);
+  if(!analyzer.plot)surfacePresets.push({...preset,key:preset.key+'-vertical',orientation:'vertical',title:'Vertical '+analyzer.name});
+}
+for(const min of [0,-100]){
+  const bipolar=min<0;
+  for(const [type,orientation,prefix] of [
+    ['slider','vertical','Vertical'],['slider','horizontal','Horizontal'],['knob','vertical','']
+  ]){
+    surfacePresets.push({key:type+'-'+orientation+'-'+(bipolar?'bi':'uni'),type,orientation,min,max:100,bipolar,
+      title:[prefix,bipolar?'Bipolar':'',names[type]].filter(Boolean).join(' '),value:0});
+  }
+}
+for(const buttonMode of ['toggle','trigger']){
+  surfacePresets.push({key:'button-'+buttonMode,type:'button',buttonMode,min:0,max:100,value:0,
+    title:buttonMode==='toggle'?'Toggle Button':'Trigger Button'});
+}
+for(const [type,name] of [['knob','Knob'],['button','Button'],['slider','Slider']]){
+  for(const channels of [2,4])surfacePresets.push({key:type+'-'+channels,type,channels,title:name+'-'+channels,
+    min:0,max:100,value:0,...(type==='button'?{buttonMode:'toggle'}:{orientation:'vertical'})});
+}
+for(const mode of ['xy','4','8']){
+  surfacePresets.push({key:'vector-'+mode,type:'vector',vectorMode:mode,title:'Vector-'+mode.toUpperCase(),
+    value:0,y:0,min:-100,max:100});
+}
+surfacePresets.push({key:'region',type:'region',title:'区域'});
+
+for(const [kind,title] of [['label','Label'],['comment','Comment']])
+  surfacePresets.push({key:kind,type:'text',kind,title});
+
+function isPanelText(item){return item?.kind==='label'||item?.kind==='comment';}
+function panelTextName(item){return item.kind==='label'?'Label':'Comment';}
+function panelTextField(item){
+  const field=el(item.kind==='label'?'input':'textarea');
+  if(item.kind==='label')field.type='text';else field.rows=4;
+  field.value=item.text;field.setAttribute('aria-label',panelTextName(item)+' 文字');
+  const current=()=>panelItem(state.patch,item.id)?.text??'';
+  liveField(field,()=>field.value,value=>editInspector(p=>{
+    const target=panelItem(p,item.id);
+    if(!target||target.text===value)return false;
+    target.text=value;
+  },{field}),current);
+  return field;
+}
+
+function panelColorField(parent,item){
+  const field=el('fieldset','','panelColors'),row=el('div','','colorSwatches'),custom=el('div','','customColor');
+  field.append(el('legend','颜色'),row,custom);parent.append(field);
+  const picker=el('input'),hex=el('input');
+  picker.type='color';picker.title='自定义颜色';picker.setAttribute('aria-label',picker.title);
+  hex.type='text';hex.maxLength=7;hex.spellcheck=false;hex.placeholder='跟随主题';hex.setAttribute('aria-label','十六进制颜色');
+  custom.append(picker,hex);
+  const isMeter=!!analyzerTypes[item.kind];
+  const defaultToken=isPanelText(item)?'--ink':isMeter?'--wireMod':item.type==='vector'?'--wireAudio':'--link';
+  const presets=[[isPanelText(item)?'默认文字色':isMeter?'默认青绿':item.type==='vector'?'默认琥珀':'默认蓝',''],['绿色','#3CA678'],['琥珀','#C68B37'],['紫色','#A77AD1'],['珊瑚','#CF746B'],['青色','#339CA8']];
+  function select(color,fromHex=false){
+    if(!fromHex)hex.value=color;
+    picker.value=color||getComputedStyle(document.body).getPropertyValue(defaultToken).trim()||'#A8DDFD';
+    for(const b of row.children)b.setAttribute('aria-pressed',String(b.dataset.color===color));
+  }
+  function change(color,fromHex=false){
+    select(color,fromHex);
+    return editInspector(p=>{
+      const target=panelItem(p,item.id);
+      if((target.color??'').toUpperCase()===color)return false;
+      if(color)target.color=color;else delete target.color;
+    },{field});
+  }
+  for(const [name,color] of presets){
+    const b=el('button');b.type='button';b.title=name;b.setAttribute('aria-label',name);b.dataset.color=color;
+    b.style.setProperty('--swatch',color||'var('+defaultToken+')');b.onclick=act(()=>change(color));row.append(b);
+  }
+  picker.oninput=picker.onchange=act(()=>change(picker.value.toUpperCase()));
+  liveField(hex,()=>{
+    const color=hex.value.trim().toUpperCase();
+    return !color||/^#[0-9A-F]{6}$/.test(color)?color:null;
+  },color=>change(color,true),()=>(panelItem(state.patch,item.id)?.color??'').toUpperCase(),'请输入六位十六进制颜色，例如 #3CA678。');
+  select((item.color??'').toUpperCase());
+}
+
+function initControlShelf(){
+  const groupOf=preset=>{
+    if(preset.type==='analyzer')return analyzerTypes[preset.kind].plot?'analyzer':'meter';
+    return preset.type==='text'?'region':preset.type;
+  };
+  for(const type of ['region','slider','knob','button','vector','meter','analyzer']){
+    const group=el('section','','presetGroup'),grid=el('div','','presetGrid');
+    group.append(el('h3',type==='region'?'布局':type==='meter'?'Meters':type==='analyzer'?'Analyzers':type==='slider'?'Slider':names[type]),grid);
+    for(const preset of surfacePresets.filter(p=>groupOf(p)===type)){
+      const tile=el('button','','presetTile');
+      tile.type='button';tile.draggable=true;tile.dataset.preset=preset.key;
+      if(preset.type==='text'){
+        const preview=el('span',preset.title,'textPreview '+preset.kind+'Preview');
+        tile.append(preview);tile.title='添加 '+preset.title;tile.setAttribute('aria-label',tile.title);
+      }else if(type==='region'){
+        const preview=el('span','','regionPreview');preview.setAttribute('aria-hidden','true');
+        preview.append(el('span',preset.title,'regionPreviewTitle'));tile.append(preview);
+        tile.title='区域 · 划分面板空间';tile.setAttribute('aria-label','添加区域');
+      }else if(preset.channels){
+        const preview=el('div','','channelPreview');
+        for(let i=0;i<preset.channels;i++)preview.append(makeSurfaceFace(preset).element);
+        tile.append(preview,el('span',preset.title,'vectorPresetName'));
+        tile.title='添加 '+preset.title;tile.setAttribute('aria-label',tile.title);
+      }else if(type==='vector'){
+        tile.title='添加 '+preset.title;tile.setAttribute('aria-label',tile.title);
+        const preview={...preset,value:35,y:40};
+        tile.append(makeVectorFace(preview).element,el('span',preset.title,'vectorPresetName'));
+      }else if(preset.type==='analyzer'){
+        const face=analysisFace(preset);
+        tile.title='添加 '+preset.title;tile.setAttribute('aria-label',tile.title);
+        face.show(analyzerPreview(preset.kind));
+        tile.append(face.element);
+      }else{
+        const detail=type==='button'?(preset.buttonMode==='trigger'?'Press to trigger, release to reset':'Toggle on or off')
+          :preset.min+'% – '+(preset.min<0?'+':'')+preset.max+'%';
+        tile.title=preset.title+' · '+detail;tile.setAttribute('aria-label','添加 '+tile.title);
+        tile.append(makeSurfaceFace(preset).element);
+      }
+      tile.onclick=act(()=>addSurfacePreset(preset));
+      tile.ondragstart=e=>{e.dataTransfer.setData(presetDragType,preset.key);e.dataTransfer.effectAllowed='copy';};
+      tile.ondragend=()=>$('surfaceCanvas').classList.remove('dropActive');
+      grid.append(tile);
+    }
+    $('controlPresets').append(group);
+  }
+  const box=$('surfaceCanvas');
+  box.addEventListener('dragover',e=>{
+    if(!panelRenderer||!e.dataTransfer.types.includes(presetDragType))return;
+    e.preventDefault();e.dataTransfer.dropEffect='copy';box.classList.add('dropActive');
+  });
+  box.addEventListener('dragleave',e=>{if(!box.contains(e.relatedTarget))box.classList.remove('dropActive');});
+  box.addEventListener('drop',act(async e=>{
+    if(!panelRenderer||!e.dataTransfer.types.includes(presetDragType))return;
+    e.preventDefault();box.classList.remove('dropActive');
+    const preset=surfacePresets.find(p=>p.key===e.dataTransfer.getData(presetDragType));
+    if(!preset)return;
+    const point=panelRenderer.point(e);
+    await activateView('panel');box.focus({preventScroll:true});
+    await addSurfacePreset(preset,point);
+  }));
+  window.addEventListener('blur',releaseSurfaceTriggers);
+  window.addEventListener('pagehide',releaseSurfaceTriggers);
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)releaseSurfaceTriggers();});
+}
+async function addSurfacePreset(preset,point){
+  const id=crypto.randomUUID();
+  await commit(p=>{
+    const {key,title,...settings}=preset;
+    const bounds=newPanelBounds(settings,p,point,$('surfaceCanvas'));
+    if(settings.channels){
+      const groups=p.controlGroups??=[],members=[];
+      let n=1;while(groups.some(g=>g.name===title+' '+n))++n;
+      const name=title+' '+n;
+      const {channels,...scalar}=settings;
+      for(let i=0;i<channels;i++){
+        const channelId=crypto.randomUUID(),channelName=name+' · '+'ABCD'[i];
+        members.push(channelId);
+        p.controls.push({...scalar,id:channelId,name:channelName,defaultName:channelName,autoName:false,maps:[]});
+      }
+      groups.push({id,name,type:settings.type,members,bounds});
+    }else if(settings.type==='text'){
+      (p.texts??=[]).push({id,kind:settings.kind,text:title,bounds});
+    }else if(settings.type==='region'){
+      const regions=p.regions??=[];
+      let n=1;while(regions.some(r=>r.name===title+' '+n))++n;
+      regions.push({id,name:title+' '+n,bounds});
+    }else if(settings.type==='analyzer'){
+      const list=p.analyzers??=[],name=analyzerTypes[settings.kind].name;let n=1;
+      while(list.some(m=>m.name===name+' '+n))++n;
+      const meter={id,name:name+' '+n,kind:settings.kind,source:'',bounds};
+      if(settings.orientation)meter.orientation=settings.orientation;
+      list.push(meter);
+    }else{
+      const name=title+' '+(p.controls.length+1);
+      p.controls.push({...settings,id,name,defaultName:name,autoName:settings.type!=='vector',maps:[],bounds});
+    }
+  },'',()=>setPanelSelection([id],id));
+  $('library').classList.remove('open');
+  if(view==='panel'){
+    const title=$('surfaceCanvas').querySelector('.widget.selected .widgetTitle');
+    title?.focus({preventScroll:true});title?.scrollIntoView({block:'nearest',inline:'nearest'});
+    if(preset.type==='text')panelRenderer?.editText(id);
+  }
+}
+
+function analysisFace({kind,orientation}){
+  if(analyzerTypes[kind].plot)return analysisPlot(kind);
+  const peak=kind!=='loudness',element=el('div','','analysisFace');
+  const fields=kind==='peak'?[['l','L','Left Channel'],['r','R','Right Channel']]:
+    kind==='monoPeak'?[['mono','Mono','Mono Sample Peak']]:loudnessRows;
+  const floor=peak?-60:-48;
+  const vertical=orientation==='vertical';
+  element.classList.toggle('verticalMeter',vertical);
+  const channels=fields.map(([key,label,title])=>{
+    const row=el('div','','analysisRow'),name=el('span',label,'analysisChannel'),value=el('span','','analysisValue');
+    const track=el('span','','analysisTrack'),bar=el('span');track.append(bar);
+    row.title=title;row.append(name,value,track);element.append(row);return {key,row,value,bar};
+  });
+  function show(reading){
+    for(const {key,value,bar} of channels){
+      const db=reading?.[key],valid=Number.isFinite(db);
+      const label=valid?db.toFixed(1):reading?'−∞':'—';
+      if(label!==value.textContent)value.textContent=label;
+      const amount=valid?bounded((db-floor)/-floor,0,1):0;
+      bar.style.transform=(vertical?'scaleY(':'scaleX(')+amount+')';
+      bar.classList.toggle('over',peak&&valid&&db>=0);
+    }
+  }
+  function setVisibility(model){
+    if(kind==='loudness')for(const {key,row} of channels)row.hidden=model['show'+key.toUpperCase()]===false;
+  }
+  if(kind==='monoPeak')element.classList.add('monoPeakFace');
+  show(null);return {element,show,setVisibility};
+}
+
+addSurfaceMaterials(document.querySelector('.faceMaterials'));
+
+const activeSurfaceTriggers=new Set();
+function releaseSurfaceTriggers(){for(const release of activeSurfaceTriggers)release();}
+function bindTrigger(b,c,change){
+  let source=null,pulseTimer;
+  function press(key){
+    if(source!==null)return;
+    source=key;activeSurfaceTriggers.add(release);change(c.max);
+  }
+  function release(){
+    if(source===null)return;
+    source=null;clearTimeout(pulseTimer);activeSurfaceTriggers.delete(release);change(c.min);
+  }
+  b.onpointerdown=e=>{
+    if(e.button!==0||source!==null)return;
+    e.preventDefault();b.focus({preventScroll:true});b.setPointerCapture(e.pointerId);press(e.pointerId);
+  };
+  b.onpointerup=b.onpointercancel=b.onlostpointercapture=e=>{if(source===e.pointerId)release();};
+  b.onkeydown=e=>{
+    if(e.key!=='Enter'&&e.key!==' ')return;
+    e.preventDefault();if(!e.repeat)press(e.key);
+  };
+  b.onkeyup=e=>{if(e.key===source){e.preventDefault();release();}};
+  b.onblur=release;
+  // Accessibility clients can activate a button without delivering a down/up pair.
+  b.onclick=e=>{if(e.detail===0&&source===null){press('activation');pulseTimer=setTimeout(release,80);}};
+}
+function dragStepValue(start,raw,min,max){
+  if(raw<=min)return min;
+  if(raw>=max)return max;
+  const range=max-min,delta=(raw-start)*100/range;
+  const steps=Math.sign(delta)*Math.round(Math.abs(delta));
+  return bounded(start+steps*range/100,min,max);
+}
+function bindFader(input,change){
+  let start=null,last;
+  input.addEventListener('pointerdown',e=>{
+    if(e.isPrimary&&e.button===0)last=start=input.valueAsNumber;
+  });
+  const release=()=>{start=null;};
+  for(const type of ['pointerup','pointercancel','lostpointercapture','blur','keydown'])input.addEventListener(type,release);
+  input.oninput=()=>{
+    if(start===null){change(input.valueAsNumber);return;}
+    const value=dragStepValue(start,input.valueAsNumber,Number(input.min),Number(input.max));
+    input.value=value;
+    if(value!==last){last=value;change(value);}
+  };
+}
+// Number boxes keep native click-to-edit and horizontal text selection.
+function bindVerticalDrag(target,range,change,mode,settle){
+  const textEntry=target.type==='number';
+  if(textEntry)target.classList.add('dragNumber');
+  target.addEventListener('pointerdown',e=>{
+    if(e.button!==0||!e.isPrimary||target.disabled||target.readOnly)return;
+    const {value:initial,min,max,step}=range();
+    if(!Number.isFinite(initial)||!(max>min))return;
+    if(!textEntry){e.preventDefault();target.focus({preventScroll:true});}
+    const canvas=mode??(target.closest('.graphWorld')?'map':null);
+    const dragDistance=150*(canvas?canvasViews[canvas].scale:1);
+    let last=initial,dragging=!textEntry,selecting=false;
+    function move(m){
+      const dy=e.clientY-m.clientY;
+      if(!dragging){
+        const dx=Math.abs(m.clientX-e.clientX);
+        if(selecting||Math.max(dx,Math.abs(dy))<3)return;
+        if(dx>Math.abs(dy)){selecting=true;return;}
+        dragging=true;
+      }
+      if(textEntry)m.preventDefault();
+      const travel=dy/dragDistance;
+      const value=step?bounded(initial+Math.sign(travel)*Math.round(Math.abs(travel)*100)*step,min,max)
+                      :dragStepValue(initial,initial+travel*(max-min),min,max);
+      if(value!==last){last=value;change(value);}
+    }
+    const end=()=>{if(dragging)settle?.();};
+    trackPointer(target,e,move,up=>{move(up);end();},end);
+  });
+}
+function bindKnob(dial,c,change,mode){
+  bindVerticalDrag(dial,()=>c,change,mode);
+  dial.onkeydown=e=>{
+    const step=(c.max-c.min)/(e.shiftKey?1000:100);
+    const keys={ArrowUp:c.value+step,ArrowRight:c.value+step,ArrowDown:c.value-step,ArrowLeft:c.value-step,Home:c.min,End:c.max};
+    if(Object.hasOwn(keys,e.key)){e.preventDefault();change(keys[e.key]);}
+  };
+}
+function makeSurfaceFace(c,change,mode='panel'){
+  const face=el('div','','controlFace '+c.type+'Face '+(c.orientation||'legacy'));
+  const svg=facePart(face,'svg',{viewBox:'0 0 112 78','aria-hidden':'true',focusable:'false'});
+  svg.panelPaint=surfacePaint(c);
+  if(mode==='map')svg.panelPaint.relief=0;
+  const draw=c.type==='slider'?drawFader:c.type==='knob'?drawKnob:drawButton;
+  let paint=draw(svg,c),input,observer,lastValue=c.value,lastMeter=null;
+  if(change){
+    input=el(c.type==='slider'?'input':'button','','faceInput');
+    input.setAttribute('aria-label',c.name);
+    if(c.type==='slider'){
+      input.type='range';input.min=c.min;input.max=c.max;input.step='any';
+      input.setAttribute('aria-orientation',c.orientation==='vertical'?'vertical':'horizontal');
+      bindFader(input,change);
+    }else if(c.type==='knob'){
+      input.type='button';input.setAttribute('role','slider');
+      input.setAttribute('aria-valuemin',c.min);input.setAttribute('aria-valuemax',c.max);
+      input.setAttribute('aria-orientation','vertical');
+      bindKnob(input,c,change,mode);
+    }else{
+      input.type='button';
+      if(c.buttonMode==='trigger')bindTrigger(input,c,change);
+      else input.onclick=()=>change(c.value===c.max?c.min:c.max);
+    }
+    face.append(input);
+    if(mode==='panel')bindParameterReset(input,()=>change(panelDefaultValue(c)));
+  }
+  function display(v){
+    lastValue=v;
+    paint((v-c.min)/(c.max-c.min));
+    if(!input)return;
+    if(c.type==='slider')input.value=v;
+    if(c.type==='knob')input.setAttribute('aria-valuenow',v);
+    if(c.type!=='button')input.setAttribute('aria-valuetext',currentText(v)+(mode==='panel'?'%':''));
+    if(c.type==='button')input.setAttribute('aria-pressed',String(v===c.max));
+  }
+  if(change&&c.type!=='knob'){
+    observer=new ResizeObserver(([entry])=>{
+      const {width:w,height:h}=entry.contentRect;
+      if(w<1||h<1)return;
+      svg.setAttribute('viewBox','0 0 '+w+' '+h);svg.replaceChildren();paint=draw(svg,c,w,h);
+      if(c.type==='slider'){
+        const vertical=c.orientation==='vertical',t=faderTrack(vertical,w,h);
+        Object.assign(input.style,vertical?{left:(t.x-15)+'px',top:(t.y-t.length)+'px',width:'30px',height:t.length+'px'}
+          :{left:t.x+'px',top:Math.max(0,t.y-14)+'px',width:t.length+'px',height:Math.min(28,h)+'px'});
+      }
+      display(lastValue);
+      paint.meter?.(lastMeter);
+    });
+    observer.observe(face);
+  }
+  display(c.value);
+  function meter(reading){
+    if(reading?.value===lastMeter?.value && reading?.low===lastMeter?.low && reading?.high===lastMeter?.high)return;
+    lastMeter=reading;paint.meter?.(reading);
+  }
+  return {element:face,display,meter,disconnect:()=>observer?.disconnect()};
+}

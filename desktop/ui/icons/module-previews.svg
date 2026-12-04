@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+  <symbol id="audioMixer" viewBox="0 0 106 32">
+    <path opacity=".36" d="M16 4v24M33 4v24M50 4v24M65 4v24"/>
+    <path d="M16 10v17M33 20v7M50 13v14"/>
+    <g fill="currentColor" stroke="none">
+      <rect x="10" y="8" width="12" height="4" rx="1.5"/>
+      <rect x="27" y="18" width="12" height="4" rx="1.5"/>
+      <rect x="44" y="11" width="12" height="4" rx="1.5"/>
+    </g>
+    <path opacity=".24" stroke-width="5" d="M77 6v20M86 6v20"/>
+    <path stroke-width="5" d="M77 11v15M86 15v11"/>
+  </symbol>
+  <symbol id="modMixer" viewBox="0 0 106 32">
+    <path d="M7 9h4c3 0 3-5 7-5s4 10 8 10 4-5 7-5h5M7 25h8v-6h9v7h8v-4h6"/>
+    <path opacity=".62" d="M39 9h7c9 0 10 7 19 7M39 22h7c9 0 10-6 19-6"/>
+    <path d="M65 16h21"/>
+    <path fill="currentColor" d="m86 16 5-5 5 5-5 5Z"/>
+  </symbol>
+  <symbol id="utility" viewBox="0 0 106 32">
+    <g opacity=".45">
+      <circle cx="22" cy="16" r="9"/><circle cx="51" cy="16" r="9"/>
+      <path d="M70 10h24M70 22h24"/>
+    </g>
+    <path d="M15.6 22.4A9 9 0 0 1 22 7m0 9v-5M44.6 22.4A9 9 0 0 1 57.4 9.6M51 16l3.5-3.5"/>
+    <g fill="currentColor" stroke="none">
+      <rect x="74" y="6" width="4" height="8" rx="1.5"/><rect x="85" y="18" width="4" height="8" rx="1.5"/>
+    </g>
+  </symbol>
+  <symbol id="gain" viewBox="0 0 106 32">
+    <path opacity=".65" d="M6 16h4q3-8 6 0t6 0t6 0t6 0h6"/>
+    <path fill="currentColor" fill-opacity=".13" d="M42 5v22l17-11Z"/>
+    <path d="M59 16h4q4-20 8 0t8 0t8 0t8 0h4"/>
+  </symbol>
+  <symbol id="msSplit" viewBox="0 0 106 32">
+    <path opacity=".52" d="M16 7h11c16 0 21 18 38 18h6M16 25h11c16 0 21-18 38-18h6"/>
+    <path d="M12 7h59M12 25h59"/>
+    <g fill="currentColor" stroke="none">
+      <circle cx="12" cy="7" r="2.9"/><circle cx="12" cy="25" r="2.9"/>
+      <text x="80" y="12" font-family="Segoe UI,sans-serif" font-weight="600" font-size="13">M</text>
+      <text x="80" y="29" font-family="Segoe UI,sans-serif" font-weight="600" font-size="13">S</text>
+    </g>
+  </symbol>
+  <symbol id="lrSplit" viewBox="0 0 106 32">
+    <path d="M13 16h20c14 0 14-9 26-9h12M33 16c14 0 14 9 26 9h12"/>
+    <g fill="currentColor" stroke="none">
+      <circle cx="13" cy="16" r="3"/><circle cx="33" cy="16" r="2.5"/>
+      <text x="80" y="12" font-family="Segoe UI,sans-serif" font-weight="600" font-size="13">L</text>
+      <text x="80" y="29" font-family="Segoe UI,sans-serif" font-weight="600" font-size="13">R</text>
+    </g>
+  </symbol>
+  <symbol id="bandSplit" viewBox="0 0 106 32">
+    <path opacity=".3" stroke-dasharray="2 3" d="M35 3v24M71 3v24"/>
+    <path fill="currentColor" fill-opacity=".15" d="M19 26c15 0 17-20 30-20h8c13 0 15 20 30 20Z" stroke="none"/>
+    <path opacity=".7" d="M6 6h15c14 0 16 20 30 20M55 26c14 0 16-20 30-20h15"/>
+    <path d="M19 26c15 0 17-20 30-20h8c13 0 15 20 30 20"/>
+  </symbol>
+</svg>

@@ -1,0 +1,221 @@
+.builtins{border-block:1px solid var(--edge);margin:1px 0 6px}
+.builtins summary{display:flex;align-items:center;gap:8px;padding:9px 5px;cursor:pointer;list-style:none}
+.builtins summary::-webkit-details-marker{display:none}.builtins summary i{width:13px;height:13px}
+.builtins[open] summary i{transform:rotate(90deg)}.builtins summary small{margin-left:auto;color:var(--muted)}
+.builtins h3{font-size:12px;color:var(--muted);margin:9px 4px 5px}
+.modShelfGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;margin:0 2px 9px}
+.modTile{display:grid;gap:4px;text-align:left;padding:6px 7px;background:var(--canvas);cursor:grab;min-width:0}
+.modTile span{font-size:11px;line-height:1.3}.modTile svg{width:100%;height:27px}
+.modTile:has(.shelfPreview){grid-template-columns:minmax(0,1fr);justify-content:stretch}
+.modTile .shelfPreview{display:block;background:var(--canvas);color:var(--wireAudio);border-radius:4px;pointer-events:none}
+.modTile .shaperPreview,.modTile[data-kind=modMixer] .shelfPreview{color:var(--wireMod)}
+.shaperPreview .traceLine,.shaperPreview .shelfCurvePoint{stroke:currentColor;stroke-width:1.5;vector-effect:non-scaling-stroke}
+.shaperPreview .traceFill{fill:currentColor;opacity:.08}
+.shaperPreview .traceAxis{stroke:var(--muted);opacity:.23}
+.shelfCurvePoint{fill:var(--canvas)}
+.configCard.modHead{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px}.modHead .field{margin:0}
+.graphWorld{--modNodeWidth:252px}
+.patchNode.modNode,.patchNode.modNode.mappable{width:var(--modNodeWidth);height:auto}
+.modNode.selected{z-index:1}
+.modNode .nodeTitle{height:29px;min-height:29px;padding:0 72px 0 11px}
+.modNode .nodeTitle small{display:none}
+.modReading{position:absolute;right:10px;top:6px;font-size:11px;line-height:16px;color:var(--wireMod);font-variant-numeric:tabular-nums;pointer-events:none}
+.nodeTitle small{max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.port[data-port=target]{top:41px}.port[data-port=target]::before,.port[data-port=value]::before{border-radius:2px;transform:rotate(45deg)}
+.port[data-port=gate]{top:52px}.port[data-port=gate]::before,.port[data-port=reset]::before{border-radius:1px}
+.port[data-port=tap],.port[data-port=reset],.port[data-port=value]{top:24px}.modNode .port[data-port=target]{top:52px}
+.shaperNode .port[data-port=value]{top:52px}
+.gateCable{stroke-dasharray:3 4}.modCable{stroke-dasharray:8 3}.listenCable{stroke-dasharray:2 2}
+.modPanel{--controlAccent:var(--wireMod);--modControlHeight:32px;padding:0 10px 7px;font-size:12px;line-height:1.25}
+.modPanel [hidden]{display:none!important}
+.modWave{background:var(--canvas);border:1px solid var(--edge);border-radius:4px;overflow:hidden}
+.modWave svg{display:block;width:100%;height:46px}
+.modWave .traceLine{stroke:var(--wireAudio);stroke-width:1.5;vector-effect:non-scaling-stroke}
+.modWave .traceFill{fill:var(--wireAudio);opacity:.055}
+.modOptions,.modKnobs{display:flex;gap:5px}.modOptions{flex-wrap:wrap}.modOptions:not(:empty){margin-top:6px}
+.modPanel .field{margin:0;gap:3px;font-size:12px;min-width:0;flex:1}
+.modOptions>.field{flex-basis:70px}
+.modPanel input:not([type=checkbox]),.modPanel select{min-width:0;width:100%;min-height:var(--modControlHeight);font:inherit;font-variant-numeric:tabular-nums;
+  color:var(--ink);background:var(--canvas);border:1px solid var(--edge);border-radius:3px;padding:1px 3px}
+.modPanel select{cursor:pointer}.modPanel input::-webkit-inner-spin-button{appearance:none}
+.modPanel select:focus-visible,.modPanel summary:focus-visible{outline:2px solid var(--link);outline-offset:1px}
+.modKnobs{padding:7px 0 6px;justify-content:space-evenly}
+.modDial{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:1fr auto auto;justify-items:center;align-items:end;min-width:0;width:100%;flex:1;max-width:88px}
+.modCaption,.modValue>span{color:var(--muted)}.modCaption{font-size:12px;line-height:15px;text-align:center}
+.modDial .controlFace{width:min(100%,62px);height:auto;aspect-ratio:68/64;margin:0}
+.modValue{display:flex;align-items:baseline;justify-content:center;gap:2px;min-width:0;max-width:100%;font-size:11px;font-variant-numeric:tabular-nums}
+.modDial .modValue{max-width:calc(100% + 5px);gap:1px}
+.modDial .modValue input{field-sizing:content;width:auto;min-width:3ch;max-width:100%;min-height:24px;text-align:right;padding:0;border-color:transparent;background:transparent}
+.modDial .modValue input:is(:hover,:focus){border-color:var(--border);background:var(--canvas)}
+.modSections{border-top:1px solid var(--edge);display:flex;align-items:flex-start;flex-wrap:wrap;gap:0 10px;padding-top:2px}
+.modSections details{min-width:0}.modSections details[open]{width:100%}
+.modSections summary{display:flex;align-items:center;gap:4px;padding-inline:3px;cursor:pointer;color:var(--muted);list-style:none;font-weight:500;min-height:30px}
+.modSections summary::-webkit-details-marker{display:none}.modSections summary i{width:14px;height:14px}
+.modSections details[open]>summary i{transform:rotate(90deg)}.modSections details[open]>summary{color:var(--ink)}
+.modSectionBody{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:end;gap:5px;padding:3px 0 7px}
+.modSectionBody button{font-size:12px;min-height:var(--modControlHeight);padding:3px 7px}
+.modPointCoords,.modPointActions,.modGateSources{grid-column:1/-1}
+.modPointCoords{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+.modPointActions,.modGateSources{display:flex;flex-wrap:wrap;gap:4px 8px}
+.modNumber .modValue{justify-content:flex-start}
+.gateSource span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gateSource{display:flex;align-items:center;gap:5px;min-width:0;min-height:28px;font-size:12px;cursor:pointer}.gateSource input{width:16px;height:16px;margin:0;flex:none;accent-color:var(--link)}
+.trialGate[aria-pressed=true]{background:var(--accent);color:var(--onAccent)}
+.modPanel[data-kind=trigger] :is(.modOptions,.modKnobs){display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:5px 8px}
+.triggerCaption{font-weight:600;color:var(--ink)}
+.triggerSwitches{display:flex;gap:3px}
+.triggerSwitches button{flex:1;min-width:0;padding-inline:5px}
+.triggerSwitches button[aria-pressed=true]{color:var(--wireGate);background:var(--canvas);border-color:var(--wireGate)}
+.modPanel[data-kind=trigger] .modOptions .triggerSwitches{grid-row:2;grid-column:1/-1}
+.modPanel[data-kind=trigger] .trialGate{justify-self:end;min-height:28px}
+.modPanel[data-kind=trigger] .modKnobs{margin-top:6px;border-top:1px solid var(--edge)}
+.modPanel[data-kind=trigger] .modKnobs :is(.modDial,.field){grid-column:2;grid-row:1 / span 2;justify-self:center;width:100%}
+.modPanel[data-kind=trigger] .modDial .modCaption{display:none}
+.modPanel[data-kind=trigger] .traceLine{stroke:var(--wireGate)}
+.modNode[data-mod-kind=trigger] .port[data-port=gate]{top:24px}
+.modPanel:is([data-kind=transfer],[data-kind=curve]) .curveEditor{height:124px}
+.curveSegmentHit{fill:none;stroke:transparent;stroke-width:12px;vector-effect:non-scaling-stroke;pointer-events:stroke}
+.pointSettings .modPointCoords input{min-width:0;width:100%}
+.modPanel .shaperToggle{min-width:54px;min-height:36px;align-self:center;padding:4px 9px;font-size:13px}
+.shaperToggle[aria-pressed=true]{background:var(--pressed);color:var(--wireMod);border-color:var(--wireMod)}
+.modWave .curveEditor{height:52px;touch-action:none}
+.curvePoint{fill:var(--panel);stroke:var(--link);stroke-width:1.6;cursor:grab}.curvePoint.chosen{fill:var(--link)}
+.mixerChannels{max-height:260px;overflow-y:auto}
+.levelFader{display:grid;grid-template-columns:40px minmax(0,1fr) 45px 18px;align-items:center;gap:5px;min-height:34px}
+.levelFader>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.levelFader small,.mixerEmpty{color:var(--muted)}
+.modPanel .levelFader input[type=number]{text-align:right;padding-inline:3px;min-height:26px}
+.levelFader input[type=range]{accent-color:var(--controlAccent);cursor:ew-resize;margin:0}
+@media(forced-colors:none){
+  .modPanel .levelFader input[type=range]{appearance:none;background:transparent;border:0;padding:0}
+  .levelFader input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:4px;
+    background:var(--canvas);box-shadow:inset 0 1px 2px var(--border),0 1px 0 var(--surfaceHighlight,var(--edge))}
+  .levelFader input[type=range]::-webkit-slider-thumb{appearance:none;height:18px;width:12px;margin-top:-6px;border-radius:4px;
+    border:1px solid var(--border);background:linear-gradient(to right,transparent 40%,var(--controlAccent) 40% 60%,transparent 60%),
+      linear-gradient(135deg,var(--surfaceHighlight,var(--card)),var(--pressed));box-shadow:0 1px 2px var(--edge)}
+}
+.mixerChannel{grid-template-columns:minmax(0,1fr) 45px 18px;gap:0 5px;margin:3px 0 6px}
+.mixerChannel>span{grid-column:1/-1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mixerOutput{border-bottom:1px solid var(--edge)}
+.mixerEmpty{display:block;padding:5px 0 6px}
+.modSections:empty{display:none}
+.mappingGroup{border-top:1px solid var(--edge);padding-top:7px}
+.mappingGroup+.mappingGroup{margin-top:10px}
+.mappingGroup h4{margin:0 0 6px;font-size:12px;overflow-wrap:anywhere}
+.mappingRows{display:grid;gap:6px}
+.modBinding{display:grid;grid-template-columns:minmax(0,1fr) minmax(62px,.85fr) auto;align-items:center;gap:6px}
+.modBinding .mappingParameter{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.modBinding .unitField{position:relative;display:block;margin:0}
+.modBinding .unitField input{display:block;padding-right:23px;font-variant-numeric:tabular-nums;appearance:textfield}
+.modBinding .unitField input::-webkit-inner-spin-button,.modBinding .unitField input::-webkit-outer-spin-button{appearance:none;margin:0}
+.modBinding .unitField span{position:absolute;right:7px;top:50%;transform:translateY(-50%);pointer-events:none}
+.modTile>i{height:27px;width:27px;color:var(--wireMod)}
+
+.splitOutputs{margin:5px 0 0;border-top:1px solid var(--edge)}
+.splitOutput{position:relative;font-variant-numeric:tabular-nums}
+.splitOutput+.splitOutput{border-top:1px solid var(--edge)}
+.splitOutput>.port.output{right:-22px;top:calc(50% - 11px)}
+.modPanel:is([data-kind=gain],[data-kind=bandSplit],[data-kind=utility],[data-kind=lrSplit],[data-kind=msSplit],[data-kind=audioMixer]){--controlAccent:var(--wireAudio)}
+.modPanel[data-kind=utility] .modOptions,.utilityModes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+.modPanel[data-kind=utility] .modKnobs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));justify-items:center;row-gap:5px}
+.modPanel[data-kind=utility] button[data-param]{min-width:0;min-height:34px;padding:3px 4px;font-size:12px}
+.utilityModes{grid-template-columns:repeat(2,minmax(0,1fr));align-items:center}
+.utilityModes .modNumber{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:6px}
+.modReading[data-audio-peak]{color:var(--wireAudio)}
+
+.liveScopeLayer{pointer-events:none;color:var(--wireMod)}
+.liveScope .liveLine,.liveScope .livePeaks{fill:none;stroke:currentColor;stroke-width:1.5px;vector-effect:non-scaling-stroke;stroke-linejoin:round}
+.liveScope .livePeaks{opacity:.65;stroke-width:1px}
+.liveScope .livePoint{fill:currentColor;stroke:var(--canvas);stroke-width:1px;vector-effect:non-scaling-stroke}
+.liveScope svg:not(.curveEditor)>.traceLine,.liveScope .tableFrame{opacity:.2}
+.liveScope .curveEditor .liveLine{opacity:.55;stroke-width:1px}
+
+/* Shared dark finish for built-in nodes. Geometry and signal colours belong to each panel. */
+@media (forced-colors: none) {
+  [data-theme="dark"] .patchNode[data-mod-kind] {
+    --node-surface: var(--surfaceBase);
+    --node-text: #f0f0ee;
+    --node-label: var(--surfaceLabel);
+    --node-well: var(--surfaceWell);
+    --node-raised: -2px -2px 4px #555759, 2px 3px 5px #292a2c;
+    --node-recessed: inset 2px 2px 4px #1d1f20, inset -1px -1px 2px #414446, 0 1px 0 #ffffff12;
+    color: var(--node-text);
+    background: linear-gradient(140deg, var(--surfaceTop), var(--node-surface) 48%, var(--surfaceBottom));
+    border-color: #505254 #323335 #2b2c2e #4c4e50;
+    border-radius: 13px;
+    box-shadow: inset 1px 1px 1px #ffffff13, inset -1px -1px 2px #0003, 3px 5px 9px #0006;
+
+    &.selected { border-color: var(--link); }
+    & .nodeTitle { color: var(--node-text); border-radius: 12px 12px 0 0; }
+    & .nodeTitle:hover { background: #ffffff08; }
+    & .modCaption, & .modValue > span,
+    & .field, & .modSections summary, & .mixerChannel small, & .mixerEmpty { color: var(--node-label); }
+    & .modReading {
+      padding: 0 6px;
+      border-radius: 8px;
+      background: var(--node-well);
+      box-shadow: inset 1px 1px 2px #202123, 0 1px 0 #ffffff16;
+    }
+
+    & .modWave {
+      border-color: #303234 #414446 #555658 #343638;
+      border-radius: 7px;
+      background-color: var(--node-well);
+      background-image: linear-gradient(#acbdbd09 1px, transparent 1px),
+                        linear-gradient(90deg, #acbdbd09 1px, transparent 1px);
+      background-size: 25% 50%;
+      box-shadow: var(--node-recessed);
+    }
+    & .modWave:has(.curveEditor) { background-image: none; }
+    & .curvePoint:not(.chosen) { fill: var(--node-well); }
+    & .traceAxis { stroke: #555b5b; }
+    & .traceLine { stroke: var(--wireMod); }
+    & .traceFill { fill: var(--wireMod); opacity: .07; }
+
+    & .modDial .controlFace::before {
+      content: "";
+      position: absolute;
+      left: 50%;
+      top: 53%;
+      width: 59%;
+      aspect-ratio: 1;
+      transform: translate(-50%, -50%);
+      border-radius: 50%;
+      background: linear-gradient(145deg, #545658, #393a3c 84%);
+      box-shadow: -2px -2px 3px var(--surfaceHighlight), 2px 3px 4px var(--surfaceShadow), inset 1px 1px 1px #ffffff14;
+      pointer-events: none;
+    }
+    & .controlFace svg { position: relative; }
+    & .dialRim, & .capBody { fill: none; stroke: none; }
+    & .dialBed { stroke: #292b2d; }
+    & .dialMark { stroke: #d6efeb; }
+    & .modValue input { color: var(--node-text); }
+
+    & .modPanel select, & .modPanel input[type="number"]:not(.modDial input),
+    & .modDial .modValue input:is(:hover, :focus) {
+      background-color: var(--node-well);
+      border-color: #343638;
+      border-radius: 6px;
+      color: var(--node-text);
+      box-shadow: var(--node-recessed);
+    }
+    & .modPanel select { padding-inline-start: 6px; }
+    & .modSectionBody button {
+      color: var(--node-text);
+      border-radius: 12px;
+      border-color: #ffffff0d;
+      background: linear-gradient(145deg, #4b4d4f, #3e4042);
+      box-shadow: var(--node-raised);
+    }
+    & .modSectionBody button:enabled:hover { background: #505254; }
+    & .modSectionBody button:enabled:active, & .trialGate[aria-pressed="true"] {
+      color: var(--wireMod);
+      background: var(--node-well);
+      box-shadow: var(--node-recessed);
+    }
+    & .splitOutputs, & .splitOutput + .splitOutput { border-top-color: #303234; }
+    & .gateSource input { accent-color: var(--wireMod); }
+    & .modSections { border-top-color: #2d2e30; box-shadow: inset 0 1px #ffffff0d; }
+    & .modSections details[open] > summary { color: var(--node-text); }
+  }
+}

@@ -1,0 +1,6 @@
+/dist/
+/releases/
+/build/
+**/bin/
+**/obj/
+.vs/

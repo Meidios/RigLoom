@@ -1,0 +1,30 @@
+# Invoked on the private desktop used by EditModeWindows.py.
+param([long]$Window, [string]$Expected, [string]$Choice, [string]$Action, [string]$ErrorFile, [string]$ToggleGpuFrom, [string]$TogglePreferVst3From)
+$ErrorActionPreference = 'Stop'
+try {
+    Add-Type -AssemblyName UIAutomationClient
+    $dialog = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]$Window)
+    function FindControl([string]$id) {
+        $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty, $id)
+        $dialog.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+    }
+    $selection = [Windows.Automation.SelectionItemPattern]::Pattern
+    if (-not (FindControl $Expected).GetCurrentPattern($selection).Current.IsSelected) {
+        throw "Expected $Expected to be selected."
+    }
+    (FindControl $Choice).GetCurrentPattern($selection).Select()
+    if ($ToggleGpuFrom) {
+        $gpu=(FindControl 'GpuAcceleration').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+        if ($gpu.Current.ToggleState.ToString() -ne $ToggleGpuFrom) { throw "Unexpected GPU acceleration preference." }
+        $gpu.Toggle()
+    }
+    if ($TogglePreferVst3From) {
+        $formats=(FindControl 'PreferVst3').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+        if ($formats.Current.ToggleState.ToString() -ne $TogglePreferVst3From) { throw "Unexpected VST3 preference." }
+        $formats.Toggle()
+    }
+    (FindControl $Action).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+} catch {
+    $_.ToString() | Set-Content -LiteralPath $ErrorFile
+    exit 1
+}

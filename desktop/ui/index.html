@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self'"><title>RigLoom</title><link rel="stylesheet" href="studio.css"><link rel="stylesheet" href="patch.css"><link rel="stylesheet" href="surface.css"><link rel="stylesheet" href="modulation.css"><link rel="stylesheet" href="workspace.css"><link rel="stylesheet" href="band-split.css"><link rel="stylesheet" href="vector.css"><script src="surface-art.js" defer></script><script src="canvas-view.js" defer></script><script src="patch.js" defer></script><script src="graph-edit.js" defer></script><script src="graph-io.js" defer></script><script src="node-editors.js" defer></script><script src="library.js" defer></script><script src="vector.js" defer></script><script src="analysis-plot.js" defer></script><script src="surface.js" defer></script><script src="panel-edit.js" defer></script><script src="panel-layout.js" defer></script><script src="modulation.js" defer></script><script src="band-split.js" defer></script><script src="transfer-tools.js" defer></script><script src="mod-panel.js" defer></script><script src="studio.js" defer></script></head>
+<body>
+<svg aria-hidden="true" class="faceMaterials" width="0" height="0"></svg>
+<header><div class="brand"><i data-icon="square-stack"></i><h1 id="title">未命名快照</h1><span id="dirty" hidden>未保存</span></div>
+<div class="workspaceToolbar" role="group" aria-label="画布工具">
+<div class="row"><button id="libraryToggle" class="icon" title="Plugin Library" aria-label="Plugin Library"><i data-icon="panel-left"></i></button>
+<div class="viewTabs" role="group" aria-label="工作区"><button id="mapTab" aria-controls="mapPane" aria-pressed="true">Routing</button><button id="panelTab" aria-controls="panelPane" aria-pressed="false">Panel</button></div></div>
+<div class="viewStatus"><button id="nodePanels" type="button" aria-label="Show Plugin Editors" aria-controls="chain" aria-pressed="true"><i data-icon="plugin-panel" aria-hidden="true"></i><span id="nodePanelLabel">Plugin Editor</span><span class="switchTrack" aria-hidden="true"></span></button>
+<button id="dualView" class="icon" type="button" aria-label="双视图" aria-pressed="false" aria-controls="mapPane panelPane" title="双视图 · 并排显示 Routing 和应用面板"><i data-icon="columns-2" aria-hidden="true"></i></button><button id="gridSnap" class="icon" type="button" aria-label="Routing 网格吸附" aria-controls="chain" aria-pressed="true" title="Routing 网格吸附 · 8 px"><i data-icon="magnet" aria-hidden="true"></i></button></div>
+</div>
+<nav><button id="settings" class="icon" title="设置" aria-label="设置"><i data-icon="settings"></i></button><button id="new" title="新建快照" aria-label="新建"><i data-icon="file-plus-2"></i><span>新建</span></button><button id="open" title="加载预设" aria-label="加载预设"><i data-icon="folder-open"></i><span>加载预设</span></button>
+<div id="saveTools"><button id="saveMenuButton" class="icon primary" aria-label="快照保存菜单" aria-haspopup="menu" aria-expanded="false" aria-controls="saveMenu"><i data-icon="save"></i></button>
+<div id="saveMenu" class="graphMenu" role="menu" aria-labelledby="saveMenuButton" hidden>
+<button id="save" role="menuitem" aria-keyshortcuts="Control+S">保存<kbd>Ctrl+S</kbd></button>
+<button id="saveAs" role="menuitem" aria-keyshortcuts="Control+Shift+S">另存为...<kbd>Ctrl+Shift+S</kbd></button>
+</div></div></nav></header>
+<main>
+<aside id="library" aria-label="Plugin Library"><section id="pluginShelf" class="shelf"><div class="heading"><h2>Plugin Library</h2><button class="icon" id="scan" title="增量扫描插件目录" aria-label="增量扫描插件目录"><i data-icon="refresh-cw"></i></button></div>
+<div class="librarySearch"><label class="search"><i data-icon="search"></i><input id="search" type="search" placeholder="Search plugins" aria-label="Search plugins"></label><button class="icon" id="favoriteFilter" title="只显示收藏" aria-label="只显示收藏" aria-pressed="false"><i data-icon="star"></i></button></div>
+<div class="subhead"><select id="libraryGrouping" aria-label="插件分组方式"><option value="category">按类型</option><option value="vendor">按厂家</option></select><span id="moduleCount">Plugins: 0</span><div class="row"><button id="multiMode" aria-pressed="false">多选</button><button class="icon" id="createGroup" title="新建自定义分组" aria-label="新建自定义分组"><i data-icon="folder-plus"></i></button></div></div>
+<div id="bulkTools" hidden><span id="bulkCount" aria-live="polite"></span><button id="assignSelected">归入分组</button></div>
+<p id="scanStatus" class="meta" role="status" hidden></p>
+<div id="modules" class="scroll" aria-label="Local Plugins"></div></section>
+<section id="controlShelf" class="shelf" hidden><div class="heading"><h2>Controls</h2></div><div id="controlPresets" class="scroll" aria-label="Control Presets"></div></section></aside>
+<section class="workspace">
+<div id="canvasDeck" class="canvasDeck">
+<section id="mapPane" class="canvasPane" aria-label="Routing">
+<div class="canvasArea"><div id="chain" class="scroll workCanvas map" tabindex="0" aria-label="Routing Canvas" aria-description="Drag between input and output ports"></div><div id="notice" role="status" hidden></div>
+<div id="mapTools" class="patchTools" hidden><span id="wireHint" class="paneHint" role="status"></span><button id="unlink" hidden>Disconnect</button></div></div>
+</section>
+<div id="canvasSplit" role="separator" tabindex="0" aria-label="Routing 画布宽度" aria-orientation="vertical" aria-controls="mapPane panelPane" aria-valuemin="20" aria-valuemax="80" aria-valuenow="50" aria-valuetext="50%" title="拖动调整两侧宽度" hidden></div>
+<section id="panelPane" class="canvasPane" aria-label="应用面板" hidden>
+<div class="canvasArea"><div id="surfaceCanvas" class="scroll workCanvas panelCanvas" tabindex="0" aria-label="应用面板画布" aria-description="拖动空白处框选，拖动标题移动，拖动边缘调整大小"></div>
+<div id="panelTools" class="patchTools" hidden><span id="panelHint" class="paneHint" role="status"></span></div></div>
+</section>
+</div>
+</section>
+<aside id="inspector"><div class="heading"><h2 id="inspectorTitle">Node Parameters</h2><i data-icon="sliders-horizontal"></i></div><div id="params" class="scroll"></div></aside>
+</main>
+<dialog id="libraryDialog" aria-labelledby="libraryDialogTitle">
+<form id="libraryForm"><h2 id="libraryDialogTitle"></h2>
+<label class="field" id="groupChoiceField">所属分组<select id="groupChoice"></select></label>
+<label class="field" id="groupNameField">分组名称<input id="groupName" maxlength="64" autocomplete="off"></label>
+<p id="groupError" role="alert" hidden></p>
+<div class="libraryActions"><button type="button" id="deleteGroup" hidden>删除分组</button><button type="button" id="cancelGroup">取消</button><button class="primary" type="submit">保存</button></div></form></dialog>
+<dialog id="classes"><h2>选择插件</h2><div id="types"></div><button id="cancel">取消</button></dialog>
+<dialog id="exportReview" aria-labelledby="exportTitle" aria-describedby="exportExplanation">
+<form method="dialog">
+<h2 id="exportTitle"></h2><p id="exportExplanation"></p>
+<ul id="exportIssues" class="scroll" aria-label="Audio Ports to Review"></ul>
+<div class="exportActions"><button id="reviewConnections" value="review" autofocus>返回检查连线</button><button id="ignoreWarnings" class="primary" value="export">忽略警告并保存</button></div>
+</form></dialog>
+</body></html>

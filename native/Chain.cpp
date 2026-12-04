@@ -1,0 +1,477 @@
+#include "Chain.h"
+namespace vstools {
+Chain::Chain(bool compensate) : compensateBypass(compensate) { formats.addDefaultFormats(); layout = serialLayout(slots); rebuild(); }
+
+FileSearchPath Chain::roots() {
+    FileSearchPath paths;
+    paths.add(File::getSpecialLocation(File::globalApplicationsDirectory).getChildFile("Common Files/VST3"));
+    paths.add(File(SystemStats::getEnvironmentVariable("LOCALAPPDATA", "")).getChildFile("Programs/Common/VST3"));
+    auto programFiles = File::getSpecialLocation(File::globalApplicationsDirectory);
+    paths.add(programFiles.getChildFile("VstPlugins"));
+    paths.add(programFiles.getChildFile("Steinberg/VstPlugins"));
+    StringArray extra;
+    File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("Snapshot Tool/roots.txt").readLines(extra);
+    for (const auto& path : extra)
+        if (File::isAbsolutePath(path.trim())) paths.addIfNotAlreadyThere(File(path.trim()));
+    return paths;
+}
+
+static bool isBridge(int uid, const String& format, const String& vendor) {
+    // The effect and instrument keep their original class IDs across the vendor rename.
+    return format == "VST3" && (uid == 483787257 || uid == 415889668)
+        && (vendor == "Meidios" || vendor == "Snapshot Tools");
+}
+
+File Chain::bridgeModule() {
+    const auto binary = File::getSpecialLocation(File::currentExecutableFile);
+    if (binary.hasFileExtension("vst3")) {
+        // A DAW can install the bundle anywhere. Resolve nested instances to the loaded copy.
+        const auto contents = binary.getParentDirectory().getParentDirectory();
+        const auto bundle = contents.getParentDirectory();
+        const auto module=contents.getFileName().equalsIgnoreCase("Contents") && bundle.hasFileExtension("vst3") ? bundle : binary;
+        return module;
+    }
+    for (auto folder=binary.getParentDirectory();folder!=folder.getParentDirectory();folder=folder.getParentDirectory()) {
+        if (folder.hasFileExtension("vst3")) return folder;
+        if (folder==binary.getParentDirectory() || folder==binary.getParentDirectory().getParentDirectory()) {
+            const auto bundle=folder.getChildFile("RigLoom.vst3");
+            if (bundle.exists()) return bundle;
+        }
+    }
+    return {};
+}
+
+bool Chain::isModule(const File& file) {
+    return file.hasFileExtension("vst3")
+#if JUCE_PLUGINHOST_VST
+        || file.hasFileExtension("dll")
+#endif
+        ;
+}
+
+Array<PluginDescription> Chain::inspect(const File& file) {
+    bool trusted = false;
+    auto paths = roots();
+    for (int i = 0; i < paths.getNumPaths(); ++i) trusted |= file.isAChildOf(paths[i]);
+    require(isModule(file) && (trusted || file == bridgeModule()), "Select an effect from a configured plug-in folder.");
+    Array<PluginDescription> result;
+    for (auto* format : formats.getFormats()) {
+        if (!format->fileMightContainThisPluginType(file.getFullPathName())) continue;
+        OwnedArray<PluginDescription> types;
+        format->findAllTypesForFile(types, file.getFullPathName());
+        for (auto* type : types) {
+            // VST3 moduleinfo omits bus counts. Bridge has a fixed stereo input and output.
+            if (isBridge(type->uniqueId, type->pluginFormatName, type->manufacturerName))
+                { type->numInputChannels = type->isInstrument ? 0 : 2; type->numOutputChannels = 2; }
+            if (type->isInstrument || type->pluginFormatName == "VST3" || type->numOutputChannels > 0)
+                result.add(*type);
+        }
+    }
+    return result;
+}
+
+void Chain::configure(AudioPluginInstance& fx, bool instrument) {
+    auto layout = fx.getBusesLayout();
+    for (auto& bus : layout.inputBuses) bus = AudioChannelSet::disabled();
+    for (auto& bus : layout.outputBuses) bus = AudioChannelSet::disabled();
+    require(!layout.outputBuses.isEmpty(), "Plug-in needs an audio output.");
+    if (!instrument && !layout.inputBuses.isEmpty()) layout.inputBuses.set(0, AudioChannelSet::stereo());
+    layout.outputBuses.set(0, AudioChannelSet::stereo());
+    if (!fx.setBusesLayout(layout)) {
+        if (instrument) {
+            if (!layout.inputBuses.isEmpty()) layout.inputBuses.set(0, AudioChannelSet::stereo());
+            if (!fx.setBusesLayout(layout)) {
+                layout.outputBuses.set(0, AudioChannelSet::mono());
+                if (!layout.inputBuses.isEmpty()) layout.inputBuses.set(0, AudioChannelSet::disabled());
+                require(fx.setBusesLayout(layout), "Instrument needs a stereo or mono main output.");
+            }
+        } else {
+            // Some inserts have fixed auxiliary buses that cannot be disabled independently.
+            auto withAux = fx.getBusesLayout();
+            if (!withAux.inputBuses.isEmpty()) withAux.inputBuses.set(0, AudioChannelSet::stereo());
+            withAux.outputBuses.set(0, AudioChannelSet::stereo());
+            require(fx.setBusesLayout(withAux), "Effect does not support a stereo insert.");
+        }
+    }
+    fx.setRateAndBufferSizeDetails(sampleRate, blockSize);
+    if (active) fx.prepareToPlay(sampleRate, blockSize);
+}
+std::unique_ptr<Slot> Chain::instantiate(const PluginDescription& type) {
+    String error;
+    auto fx = formats.createPluginInstance(type, sampleRate, blockSize, error);
+    require(fx != nullptr, type.name + ": " + error);
+    auto resolved = type;
+    resolved.isInstrument |= fx->getTotalNumInputChannels() == 0 && fx->acceptsMidi();
+    configure(*fx, resolved.isInstrument);
+    return std::make_unique<Slot>(Slot{resolved, std::move(fx), false});
+}
+// A legacy or newly created patch can still be showing OUT at its automatic layout position.
+static void preserveOutputPosition(var& model, const var& point) {
+    auto* positions = model["positions"].getDynamicObject();
+    if (point.isObject() && !positions->hasProperty("OUT")) positions->setProperty("OUT", point);
+}
+void Chain::add(const File& file, int uid, const var& position, const var& outputPosition, const var& insertEdge) {
+    const ScopedLock edit(editLock);
+    require(slots.size() < maxSlots, "Chain limit: 64 effects.");
+    for (const auto& type : inspect(file)) {
+        if (type.uniqueId != uid) continue;
+        Slots next = slots;
+        auto model = layout.clone();
+        // Insert into the final cable of a simple chain. In a branched patch a new module starts unconnected.
+        bool serial = JSON::toString(layout["links"]) == JSON::toString(serialLayout(slots)["links"]);
+        next.push_back(instantiate(type));
+        if (next.back()->type.isInstrument) {
+            auto& links = *model["links"].getArray();
+            if (slots.empty()) links.removeIf([](const var& e){return e["from"].toString()=="IN" && e["to"].toString()=="OUT";});
+            const String downstream = insertEdge.isVoid() ? "OUT" : insertEdge["to"].toString();
+            links.add(object({{"from",next.back()->id},{"to",downstream}}));
+            if (!model["midiLinks"].isArray()) model.getDynamicObject()->setProperty("midiLinks", Array<var>{});
+            model["midiLinks"].getArray()->add(object({{"from","IN"},{"to",next.back()->id}}));
+        } else if (!insertEdge.isVoid()) {
+            auto& links=*model["links"].getArray();
+            const auto from=insertEdge["from"].toString(),to=insertEdge["to"].toString();
+            auto it=std::find_if(links.begin(),links.end(),[&](const var& edge){return edge["from"]==var(from) && edge["to"]==var(to) && (int)edge["fromPort"]==(int)insertEdge["fromPort"];});
+            require(it!=links.end(),String::fromUTF8("The audio connection has changed. Drag again."));
+            auto downstream=it->clone();downstream.getDynamicObject()->setProperty("from",next.back()->id);
+            auto upstream=object({{"from",from},{"to",next.back()->id}});
+            if(it->hasProperty("fromPort"))upstream.getDynamicObject()->setProperty("fromPort",(*it)["fromPort"]);
+            downstream.getDynamicObject()->removeProperty("fromPort");
+            *it=upstream;
+            links.add(downstream);
+        }
+        if (!position.isVoid()) {
+            if(insertEdge.isVoid())preserveOutputPosition(model, outputPosition);
+            model["positions"].getDynamicObject()->setProperty(next.back()->id, position);
+            prepareLayout(next, model);
+        } else if (!next.back()->type.isInstrument && serial && insertEdge.isVoid()) model.getDynamicObject()->setProperty("links",serialLayout(next)["links"]);
+        replaceNodes(std::move(next),std::move(model));
+        return;
+    }
+    require(false, "Effect class is unavailable.");
+}
+Slot& Chain::at(int index) {
+    require(isPositiveAndBelow(index, (int) slots.size()), "Select a valid effect.");
+    return *slots[(size_t) index];
+}
+std::shared_ptr<Slot> Chain::findSlot(const String& id) {
+    const ScopedLock guard(editLock);
+    for(const auto& slot:slots)if(slot->id==id)return slot;
+    return nullptr;
+}
+NodeClipboard Chain::copyNodes(const var& positions) {
+    const ScopedLock edit(editLock);
+    NodeClipboard result;
+    auto* points = positions.getDynamicObject();
+    require(points != nullptr, "Select effects to copy.");
+    size_t bytes = 0;
+    for (const auto& slot : slots) {
+        if (!points->hasProperty(slot->id)) continue;
+        const auto& point = points->getProperty(slot->id);
+        CopiedNode node{slot->type, slot->id, {}, slot->bypass, {(int)point["x"], (int)point["y"]}};
+        node.editorScale=layout["editorScales"].getProperty(slot->id,1.);
+        slot->fx->getStateInformation(node.state);
+        bytes += node.state.getSize();
+        require(bytes <= maxState, "Copied plug-in state exceeds 64 MiB.");
+        result.nodes.push_back(std::move(node));
+    }
+    if(auto* mods=layout["mods"].getArray())for(const auto& mod:*mods){
+        auto id=mod["id"].toString();
+        if(points->hasProperty(id))result.mods.add(object({{"definition",mod.clone()},{"position",points->getProperty(id).clone()}}));
+    }
+    require(!result.nodes.empty() || !result.mods.isEmpty(), "Select nodes to copy.");
+    for (const auto& link : *layout["links"].getArray())
+        if (points->hasProperty(link["from"].toString()) && points->hasProperty(link["to"].toString()))
+            result.links.add(link.clone());
+    if(auto* links=layout["midiLinks"].getArray())for(const auto& link:*links)
+        if((link["from"].toString()=="IN" || points->hasProperty(link["from"].toString())) && points->hasProperty(link["to"].toString()))
+            result.midiLinks.add(link.clone());
+    if(auto* routes=layout["modRoutes"].getArray())for(const auto& r:*routes)
+        if(points->hasProperty(r["from"].toString()) && points->hasProperty(r["to"].toString()))result.routes.add(r.clone());
+    auto bases=object({});
+    {const ScopedLock guard(lock);plan->modulation.writeBases(bases);}
+    if(auto* values=bases["modBases"].getArray())for(const auto& b:*values)
+        if(points->hasProperty(b["node"].toString()))result.bases.add(b.clone());
+    return result;
+}
+var Chain::pasteNodes(const NodeClipboard& clipboard, Point<int> position, const var& outputPosition) {
+    const ScopedLock edit(editLock);
+    require(!clipboard.nodes.empty() || !clipboard.mods.isEmpty(), "Copy nodes first.");
+    require(slots.size() + clipboard.nodes.size() <= maxSlots, "Chain limit: 64 effects.");
+    Point<int> origin{65536,65536};
+    for (const auto& node : clipboard.nodes)
+        origin = {jmin(origin.x, node.position.x), jmin(origin.y, node.position.y)};
+    for(const auto& entry:clipboard.mods){
+        const auto& p=entry["position"];origin={jmin(origin.x,(int)p["x"]),jmin(origin.y,(int)p["y"])};
+    }
+    Slots next = slots;
+    auto model = layout.clone();
+    StringPairArray ids;
+    preserveOutputPosition(model, outputPosition);
+    Array<var> added;
+    for (const auto& node : clipboard.nodes) {
+        auto slot = instantiate(node.type);
+        if (!node.state.isEmpty()) slot->fx->setStateInformation(node.state.getData(), (int)node.state.getSize());
+        slot->bypass = node.bypass;
+        ids.set(node.sourceId, slot->id);
+        for(const auto& b:clipboard.bases)if(b["node"].toString()==node.sourceId){
+            auto& params=slot->fx->getParameters();
+            for(int j=0;j<params.size();++j)if(parameterKey(*slot,j)==b["key"].toString())params[j]->setValueNotifyingHost((float)b["value"]);
+        }
+        added.add(slot->id);
+        if(node.editorScale!=1.){
+            if(!model["editorScales"].isObject())model.getDynamicObject()->setProperty("editorScales",object({}));
+            model["editorScales"].getDynamicObject()->setProperty(slot->id,node.editorScale);
+        }
+        const auto p = position + (node.position - origin);
+        model["positions"].getDynamicObject()->setProperty(slot->id, object({{"x",p.x},{"y",p.y}}));
+        next.push_back(std::move(slot));
+    }
+    for(const auto& entry:clipboard.mods)ids.set(entry["definition"]["id"].toString(),Uuid().toString());
+    if(!clipboard.mods.isEmpty() && !model["mods"].isArray())model.getDynamicObject()->setProperty("mods",Array<var>{});
+    for(const auto& entry:clipboard.mods){
+        auto def=entry["definition"].clone();auto id=ids[def["id"].toString()];auto* obj=def.getDynamicObject();
+        obj->setProperty("id",id);
+        if(def.hasProperty("listen")){
+            auto source=def["listen"].toString();
+            if(!ids.containsKey(source))obj->removeProperty("listenPort");
+            obj->setProperty("listen",ids.getValue(source,source.isEmpty()?"":"IN"));
+        }
+        Array<var> gates;
+        if(auto* sources=def["gates"].getArray())for(const auto& g:*sources){
+            auto gate=g.toString();if(gate.startsWithChar('@'))gates.add(gate);
+            else if(ids.containsKey(gate))gates.add(ids[gate]);
+        }
+        obj->setProperty("gates",gates);model["mods"].getArray()->add(def);
+        const auto& p=entry["position"];
+        model["positions"].getDynamicObject()->setProperty(id,object({{"x",position.x+(int)p["x"]-origin.x},{"y",position.y+(int)p["y"]-origin.y}}));
+        added.add(id);
+    }
+    if(!clipboard.routes.isEmpty() && !model["modRoutes"].isArray())model.getDynamicObject()->setProperty("modRoutes",Array<var>{});
+    for(const auto& r:clipboard.routes){
+        auto link=r.clone();link.getDynamicObject()->setProperty("from",ids[r["from"].toString()]);
+        link.getDynamicObject()->setProperty("to",ids[r["to"].toString()]);model["modRoutes"].getArray()->add(link);
+    }
+    for (const auto& original : clipboard.links){
+        auto link=original.clone();link.getDynamicObject()->setProperty("from",ids[original["from"].toString()]);
+        link.getDynamicObject()->setProperty("to",ids[original["to"].toString()]);model["links"].getArray()->add(link);
+    }
+    if (!clipboard.midiLinks.isEmpty() && !model["midiLinks"].isArray()) model.getDynamicObject()->setProperty("midiLinks",Array<var>{});
+    for (const auto& link:clipboard.midiLinks)
+        model["midiLinks"].getArray()->add(object({{"from",ids.getValue(link["from"].toString(),"IN")},{"to",ids[link["to"].toString()]}}));
+    prepareLayout(next, model);
+    replaceNodes(std::move(next), std::move(model));
+    return object({{"chain", summary()}, {"patch", patch()}, {"ids", added}});
+}
+void Chain::replaceNodes(Slots next, var model) {
+    auto nextPlan = std::make_unique<RoutePlan>(next,model,blockSize,sampleRate);
+    const ScopedLock guard(lock);
+    installPlan(std::move(nextPlan),model);slots.swap(next);layout=std::move(model);
+}
+void Chain::remove(int i) {
+    const ScopedLock edit(editLock);
+    auto id=at(i).id;
+    auto old=slots[i];
+    Slots next=slots; next.erase(next.begin()+i);
+    auto model=layout.clone();
+    model["links"].getArray()->removeIf([&](const var& edge){
+        return edge["from"].toString()==id || edge["to"].toString()==id;
+    });
+    if(auto* links=model["midiLinks"].getArray())links->removeIf([&](const var& e){return e["from"].toString()==id || e["to"].toString()==id;});
+    for (auto& c : *model["controls"].getArray())
+        c["maps"].getArray()->removeIf([&](const var& m){return m["node"].toString()==id;});
+    model["positions"].getDynamicObject()->removeProperty(id);
+    if(auto* scales=model["editorScales"].getDynamicObject())scales->removeProperty(id);
+    if(auto* meters=model["analyzers"].getArray())for(auto& m:*meters)
+        if(m["source"].toString()==id)m.getDynamicObject()->setProperty("source","");
+    if(auto* routes=model["modRoutes"].getArray())routes->removeIf([&](const var& r){return r["to"].toString()==id;});
+    if(auto* mods=model["mods"].getArray())for(auto& m:*mods)
+        if(m["listen"].toString()==id)m.getDynamicObject()->setProperty("listen","IN");
+    prepareLayout(next,model);
+    replaceNodes(std::move(next),std::move(model));
+    old->fx->releaseResources();
+}
+void Chain::move(int from, int to) {
+    const ScopedLock edit(editLock);
+    at(from); at(to);
+    bool serial = JSON::toString(layout["links"]) == JSON::toString(serialLayout(slots)["links"]);
+    Slots next=slots;
+    next.erase(next.begin()+from); next.insert(next.begin()+to,slots[from]);
+    auto model=layout.clone();
+    if (serial) model.getDynamicObject()->setProperty("links",serialLayout(next)["links"]);
+    replaceNodes(std::move(next),std::move(model));
+}
+void Chain::bypass(int i, bool enabled) {
+    const ScopedLock edit(editLock);
+    const ScopedLock guard(lock);
+    auto& slot=at(i);
+    if (slot.bypass==enabled) return;
+    slot.bypass=enabled;
+    try { rebuild(); } catch (...) { slot.bypass=!enabled; throw; }
+    slot.resetMidi=slot.type.isInstrument || slot.fx->acceptsMidi() || slot.fx->producesMidi();
+}
+var Chain::summary() {
+    const ScopedLock guard(editLock);
+    Array<var> result;
+    for (const auto& s : slots)
+        result.add(object({{"id", s->id}, {"name", s->type.name}, {"vendor", s->type.manufacturerName}, {"format", s->type.pluginFormatName}, {"bypass", s->bypass},
+                           {"instrument",s->type.isInstrument},{"midiIn",s->type.isInstrument || s->fx->acceptsMidi()},{"midiOut",s->fx->producesMidi()}}));
+    return result;
+}
+std::unique_ptr<XmlElement> Chain::snapshot(const String& title) {
+    const ScopedLock guard(editLock);
+    const ScopedLock processing(lock);
+    auto doc = std::make_unique<XmlElement>("VSPST");
+    auto model=layout.clone();plan->modulation.writeBases(model);
+    const bool musical=layout["midiLinks"].size()>0 || std::any_of(slots.begin(),slots.end(),[](const auto& s){return s->type.isInstrument;});
+    const auto* mods=layout["mods"].getArray();
+    const bool mixed=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){
+        const auto kind=m["kind"].toString();return kind=="audioMixer" || kind=="modMixer";
+    });
+    const bool utility=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return isAudioUtility(m["kind"].toString());});
+    const bool stereoUtility=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"].toString()=="utility";});
+    const bool shaper=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return Modulation::isShaperKind(m["kind"].toString());});
+    const bool outputTrim=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){
+        if(m["kind"].toString()=="modMixer")return (double)m.getProperty("outputDepth",1.)!=1.;
+        for(auto key:{"outputGainDb","leftGainDb","rightGainDb","midGainDb","sideGainDb"})
+            if((double)m.getProperty(key,0.)!=0.)return true;
+        return false;
+    });
+    doc->setAttribute("version",outputTrim?10:plan->usesShaperAudio?9:stereoUtility?8:shaper?7:utility?6:mixed?5:musical?4:plan->modulation.size()>0 || plan->modulation.tempo!=120?3:2);
+    doc->createNewChildElement("Patch")->addTextElement(JSON::toString(model,true));
+    doc->setAttribute("name", title);
+    for (const auto& slot : slots) {
+        const auto& type = slot->type;
+        auto* item = doc->createNewChildElement("Effect");
+        item->setAttribute("id", slot->id);
+        item->setAttribute("module", File(type.fileOrIdentifier).getFileName());
+        item->setAttribute("uid", type.uniqueId);
+        item->setAttribute("name", type.name);
+        item->setAttribute("vendor", type.manufacturerName);
+        item->setAttribute("format", type.pluginFormatName);
+        item->setAttribute("bypass", slot->bypass);
+        MemoryBlock state;
+        slot->fx->getStateInformation(state);
+        item->addTextElement(Base64::toBase64(state.getData(), state.getSize()));
+    }
+    return doc;
+}
+bool Chain::restore(const XmlElement& doc) {
+    const ScopedLock edit(editLock);
+    int version = doc.getIntAttribute("version");
+    require(doc.hasTagName("VSPST") && version>=1 && version<=10, "Unsupported snapshot version.");
+    require(doc.getNumChildElements() <= maxSlots + (version >= 2 ? 1 : 0), "Too many effects.");
+    auto paths = roots();
+    Slots replacement;
+    const XmlElement* patchElement = nullptr;
+    StringArray ids;
+    for (auto* item : doc.getChildIterator()) {
+        if (item->hasTagName("Patch") && version >= 2 && !patchElement) { patchElement=item; continue; }
+        require(item->hasTagName("Effect") && item->hasAttribute("uid"), "Invalid effect entry.");
+        const auto module = item->getStringAttribute("module");
+        require(module.isNotEmpty() && !module.containsAnyOf("\\/:*?\"<>|") && isModule(File("C:/").getChildFile(module)), "Invalid module name.");
+        std::unique_ptr<Slot> slot;
+        const auto uid = item->getIntAttribute("uid");
+        const auto format = item->getStringAttribute("format"), vendor = item->getStringAttribute("vendor");
+        const bool rigLoom = isBridge(uid, format, vendor);
+        auto loadMatching = [&](const File& file) {
+            for (const auto& type : inspect(file)) {
+                if (type.uniqueId != uid || type.pluginFormatName != format) continue;
+                if (type.manufacturerName == vendor || (rigLoom && isBridge(uid, format, type.manufacturerName))) {
+                    slot = instantiate(type);
+                    return;
+                }
+            }
+        };
+        const auto local = rigLoom ? bridgeModule() : File();
+        if (local != File()) {
+            loadMatching(local);
+        } else {
+            for (int i = 0; i < paths.getNumPaths() && !slot; ++i) {
+                for (const auto& file : paths[i].findChildFiles(File::findFilesAndDirectories, true, module, File::FollowSymlinks::no)) {
+                    loadMatching(file);
+                    if (slot) break;
+                }
+            }
+        }
+        require(slot != nullptr, "Missing effect: " + item->getStringAttribute("name") + " (" + module + ")");
+        MemoryOutputStream bytes;
+        require(Base64::convertFromBase64(bytes, item->getAllSubText()), "Invalid effect state.");
+        if (bytes.getDataSize()) slot->fx->setStateInformation(bytes.getData(), (int) bytes.getDataSize());
+        if (version >= 2) {
+            slot->id = item->getStringAttribute("id");
+            require(slot->id.isNotEmpty() && slot->id!="IN" && slot->id!="OUT" && !ids.contains(slot->id), "Invalid node identifier.");
+            ids.add(slot->id);
+        }
+        slot->bypass = item->getBoolAttribute("bypass");
+        replacement.push_back(std::move(slot));
+    }
+    require(version == 1 || patchElement != nullptr, "Missing patch graph.");
+    auto candidate = version == 1 ? serialLayout(replacement) : JSON::parse(patchElement->getAllSubText());
+    const bool migratedRange=prepareLayout(replacement,candidate,true);
+    bool released=releaseSavedTriggers(replacement,candidate);
+    auto nextPlan = std::make_unique<RoutePlan>(replacement,candidate,blockSize,sampleRate);
+    { const ScopedLock guard(lock);installPlan(std::move(nextPlan),candidate,true);slots.swap(replacement);layout=std::move(candidate); }
+    for (auto& old : replacement) old->fx->releaseResources();
+    return released || migratedRange;
+}
+void Chain::prepare(double rate, int block) {
+    const ScopedLock edit(editLock);
+    const ScopedLock guard(lock);
+    sampleRate = rate; blockSize = jmax(1, block); active = true;
+    for (auto& s : slots) { s->fx->releaseResources(); configure(*s->fx,s->type.isInstrument); }
+    rebuild();
+    dryDelay.reset();
+}
+void Chain::release() {
+    const ScopedLock edit(editLock);
+    const ScopedLock guard(lock);
+    for (auto& s : slots) s->fx->releaseResources();
+    active = false;
+}
+void BypassDelay::prepare(int samples) {
+    if (samples == history.getNumSamples()) return;
+    require(samples <= 32 * 1024 * 1024, "Bypass latency exceeds available delay storage.");
+    history.setSize(2, samples);
+    reset();
+}
+void BypassDelay::process(AudioBuffer<float>& audio, bool bypassed) {
+    // Keep dry history while wet so the first bypassed block stays aligned with DAW compensation.
+    const int delay = history.getNumSamples();
+    for (int offset = 0; delay > 0 && offset < audio.getNumSamples();) {
+        const int count = jmin(delay - cursor, audio.getNumSamples() - offset);
+        for (int ch = 0; ch < audio.getNumChannels(); ++ch) {
+            auto* input = audio.getWritePointer(ch, offset);
+            auto* past = history.getWritePointer(ch, cursor);
+            if (bypassed) std::swap_ranges(input, input + count, past);
+            else FloatVectorOperations::copy(past, input, count);
+        }
+        cursor = (cursor + count) % delay;
+        offset += count;
+    }
+}
+void Chain::process(AudioBuffer<float>& audio, AudioPlayHead* head, bool bypassed, MidiBuffer* events,const std::function<void(int)>& advance,int remaining) {
+    ScopedNoDenormals noDenormals;
+    std::optional<ScopedLock> edit;
+    if(advance)edit.emplace(editLock);
+    const ScopedLock guard(lock);
+    if (!active) return;
+    if(bypassed && advance)advance(audio.getNumSamples());
+    if (compensateBypass) dryDelay.process(audio, bypassed);
+    if (!events) midi.clear();
+    if (!bypassed) {
+        if(wasBypassed)plan->releaseMidi=true;
+        plan->render(audio,slots,events?*events:midi,head,blockSize,advance,remaining);
+    } else if(events && !wasBypassed && !plan->stages.back().midiSources.empty()) {
+        midi.clear();
+        for(int ch=1;ch<=16;++ch){
+            midi.addEvent(MidiMessage::controllerEvent(ch,64,0),0);
+            midi.addEvent(MidiMessage::allNotesOff(ch),0);
+        }
+        midi.addEvents(*events,0,-1,0);
+        events->swapWith(midi);
+    }
+    wasBypassed=bypassed;
+}
+int Chain::latency() { const ScopedLock guard(lock); return plan->latency; }
+double Chain::tail() { const ScopedLock guard(lock); return plan->tailLength(slots); }
+}

@@ -1,0 +1,84 @@
+/* RigLoom chrome shares the light direction and materials of the AD face. */
+@media (forced-colors: none) {
+  body[data-theme="dark"] {
+    --raised-face: linear-gradient(145deg, var(--surfaceTop), var(--surfaceBase) 46%, var(--surfaceBottom));
+    --inset-face: linear-gradient(155deg, var(--surfaceShadow), var(--surfaceWell) 48%, var(--panel));
+    --raised-edge: inset 1px 1px 1px #ffffff15, inset -1px -1px 1px #0003,
+      2px 3px 5px #0004, -1px -1px 3px #ffffff06;
+    --inset-edge: inset 2px 2px 4px #0005, inset -1px -1px 2px #ffffff16;
+    --button-bevel: linear-gradient(150deg, #ffffff0e, transparent 48%, #00000014);
+    color-scheme: dark;
+    caret-color: var(--link);
+  }
+
+  [data-theme="dark"] header {
+    background: linear-gradient(175deg, var(--surfaceBase), var(--chrome));
+    box-shadow: inset 0 1px 0 #ffffff12, inset 0 -1px 0 #0004;
+  }
+  [data-theme="dark"] aside {
+    background: linear-gradient(130deg, var(--chrome), var(--panel) 55%);
+    box-shadow: inset 1px 1px 1px #ffffff0c, inset -1px -1px 1px #0003;
+  }
+  [data-theme="dark"] .workspace {
+    background: linear-gradient(145deg, var(--panel), var(--bg));
+  }
+  [data-theme="dark"] .workCanvas {
+    box-shadow: -1px -1px 2px #0007, 1px 1px 1px #ffffff14;
+  }
+  [data-theme="dark"] :is(.configCard,.paramHead,.modTile,.patchNode:not(.modNode):not(.bypassed)) {
+    background: var(--raised-face);
+    box-shadow: var(--raised-edge);
+  }
+  [data-theme="dark"] .modTile:hover { border-color: var(--muted); }
+  [data-theme="dark"] .modTile:active { box-shadow: var(--inset-edge); }
+  [data-theme="dark"] .patchNode.bypassed {
+    background: var(--inset-face);
+    box-shadow: var(--inset-edge);
+  }
+  [data-theme="dark"] .patchNode.selected:not(.modNode) {
+    border-color: var(--link);
+    box-shadow: inset 0 0 0 1px var(--selection), var(--raised-edge);
+  }
+
+  /* List rows and canvas controls keep their own hit areas and state artwork. */
+  [data-theme="dark"] :where(nav,.workspaceToolbar,.heading,.subhead,.librarySearch,.patchTools,.configCard,
+    .paramHead,.libraryActions,.exportActions,#bulkTools,#classes) button:not(:where(
+    .graphMenu button,.colorSwatches button,.viewTabs button)) {
+    background-image: var(--button-bevel);
+    box-shadow: var(--raised-edge);
+  }
+  [data-theme="dark"] :where(nav,.workspaceToolbar,.heading,.subhead,.librarySearch,.patchTools,.configCard,
+    .paramHead,.libraryActions,.exportActions,#bulkTools,#classes) button:enabled:active:not(:where(
+    .graphMenu button,.colorSwatches button)) {
+    box-shadow: var(--inset-edge);
+  }
+  [data-theme="dark"] .viewTabs {
+    background: var(--inset-face);
+    box-shadow: var(--inset-edge);
+  }
+  [data-theme="dark"] .viewTabs button[aria-pressed="true"] {
+    background: var(--raised-face);
+    box-shadow: var(--raised-edge);
+  }
+  [data-theme="dark"] .switchTrack {
+    box-shadow: inset 1px 1px 2px #0006;
+  }
+  [data-theme="dark"] .switchTrack::after { box-shadow: 1px 1px 2px #0005; }
+
+  [data-theme="dark"] :is(.search,.parameterSearch,.parameterMenu input,#libraryGrouping,
+    .configCard select,.configCard input:not([type="checkbox"],[type="range"],[type="color"]),
+    #libraryDialog input,#libraryDialog select,#exportIssues) {
+    background-color: var(--surfaceWell);
+    background-image: var(--inset-face);
+    box-shadow: var(--inset-edge);
+  }
+  [data-theme="dark"] :is(.graphMenu,dialog,#notice) {
+    background: var(--raised-face);
+    box-shadow: inset 1px 1px 1px #ffffff18, 3px 6px 14px #0006;
+  }
+  [data-theme="dark"] .graphMenu button:is(:focus-visible,:enabled:hover) {
+    background: var(--hover);
+    box-shadow: inset 1px 1px 1px #ffffff14;
+  }
+  [data-theme="dark"] ::selection { background: var(--accent); color: var(--canvas); }
+}
