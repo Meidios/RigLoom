@@ -40,6 +40,7 @@ internal sealed class EditorChild(nint parent) : IDisposable {
         lifetime.Start();
     }
     nint Hook(nint hwnd, int msg, nint sender, nint data, ref bool handled) {
+        if (msg == 0x8000 + 76) { desk?.RequestHistory(sender != 0); handled = true; }
         if (msg == 0x8000 + 75) { desk?.PresetBrowserClosed(); handled = true; }
         if (msg == 0x8000 + 74 && GetClientRect(parent,out var parentRect) && GetClientRect(hwnd,out var current)) {
             if (current.Right!=parentRect.Right || current.Bottom!=parentRect.Bottom)

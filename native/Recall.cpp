@@ -9,6 +9,7 @@
 #include "PanelAutomation.h"
 #include "PanelWindowBounds.h"
 #include "PanelSnapshots.h"
+#include "TextPattern.h"
 #include "VectorPad.h"
 using namespace vstools;
 
@@ -82,6 +83,7 @@ public:
             bindAutomation(chain.panelControls(), slotOrder, fromProject);
             sourceFile = origin;
             presetEdited=fromProject && doc->getBoolAttribute("rigLoomPresetEdited");
+            clearEditHistory();
             preview=fromProject ? JSON::parse(doc->getStringAttribute("rigLoomPreview")) : var();
             saved = stateChanged ? String() : source; controlsEdited=false;unresolvedProject=false;
             error.clear(); setLatencySamples(chain.latency()); ++generation; ++revision;
@@ -417,6 +419,90 @@ public:
     var editCommand(const var& request) {
         const ScopedLock guard(control);
         const auto cmd=request["cmd"].toString();
+        if(cmd=="undo" || cmd=="redo"){
+            auto& from=cmd=="undo"?undoSteps:redoSteps;
+            auto& to=cmd=="undo"?redoSteps:undoSteps;
+            if(!from.empty()){
+                flushAutomation();
+                const auto& step=from.back();
+                const auto reverse=inverseEdit(step.request);
+                executeEdit(step.request.clone());
+                pushStep(to,reverse,historyRevision);
+                historyRevision=step.revision;from.pop_back();historyGroup.clear();
+                presetEdited=historyRevision!=cleanRevision;
+            }
+            return object({{"patch",chain.patch()},{"chain",chain.summary()},
+                {"dirty",presetEdited || transition->get()!=savedTransition},{"floatingEditors",studio->run(object({{"cmd","floatingEditors"}}))}});
+        }
+        const auto token=request["historyGroup"].toString();
+        const auto group=token.isNotEmpty() && (cmd=="editPatch" || cmd=="controlValue")
+            ?token+":"+cmd+":"+request["id"].toString():String();
+        const bool merged=group.isNotEmpty() && group==historyGroup;
+        if(!merged && (cmd=="editPatch" || cmd=="controlValue"))flushAutomation();
+        auto inverse=merged || (bool)request["momentary"]?var():inverseEdit(request);
+        const bool previouslyEdited=presetEdited;
+        auto result=executeEdit(request);
+        if(cmd=="restore")clearEditHistory();
+        else if(cmd=="savedFile"){cleanRevision=historyRevision;historyGroup.clear();}
+        else if(!inverse.isVoid()){
+            const bool unchanged=cmd=="editPatch"?JSON::toString(inverse["patch"],true)==JSON::toString(result,true)
+                :(cmd=="controlValue" || cmd=="bypass" || cmd=="parameter") && inverse["value"]==request["value"] && inverse["y"]==request["y"];
+            if(unchanged){presetEdited=previouslyEdited;return result;}
+            pushStep(undoSteps,inverse,historyRevision);redoSteps.clear();
+            historyRevision=++nextHistoryRevision;historyGroup=group;
+        }
+        return result;
+    }
+    struct HistoryStep { var request; uint64 revision; size_t bytes; };
+    std::vector<HistoryStep> undoSteps,redoSteps;
+    uint64 historyRevision=0,nextHistoryRevision=0,cleanRevision=0;
+    String historyGroup;
+    void clearEditHistory(){
+        undoSteps.clear();redoSteps.clear();historyGroup.clear();
+        historyRevision=++nextHistoryRevision;cleanRevision=presetEdited?0:historyRevision;
+    }
+    static void pushStep(std::vector<HistoryStep>& steps,const var& request,uint64 revision){
+        const auto& graph=request["graph"];
+        size_t bytes=JSON::toString(graph.isVoid()?request:graph["patch"],true).getNumBytesAsUTF8();
+        if(const auto* removed=graph["removed"].getDynamicObject())
+            for(const auto& item:removed->getProperties())
+                if(auto* data=item.value["state"].getBinaryData())bytes+=data->getSize();
+        steps.push_back({request,revision,bytes});
+        size_t total=0,keep=steps.size();
+        while(keep>0 && steps.size()-keep<100){
+            const auto size=steps[keep-1].bytes;
+            if(keep<steps.size() && total+size>64u*1024*1024)break;
+            total+=size;--keep;
+        }
+        steps.erase(steps.begin(),steps.begin()+static_cast<std::ptrdiff_t>(keep));
+    }
+    var inverseEdit(const var& request){
+        const auto cmd=request["cmd"].toString();
+        if(cmd=="editPatch")return object({{"cmd","editPatch"},{"patch",chain.patch()},{"changed",request["changed"]}});
+        if(cmd=="controlValue"){
+            const auto id=request["id"].toString();const auto pos=chain.panelPosition(id);
+            auto inverse=object({{"cmd",cmd},{"id",id},{"value",pos.x}});
+            if(request.hasProperty("y"))inverse.getDynamicObject()->setProperty("y",pos.y);
+            return inverse;
+        }
+        const int index=(int)request["index"];
+        if(cmd=="bypass")return object({{"cmd",cmd},{"index",index},{"value",chain.at(index).bypass}});
+        if(cmd=="parameter"){
+            const int id=(int)request["id"];auto& params=chain.at(index).fx->getParameters();
+            require(isPositiveAndBelow(id,params.size()),"Invalid parameter.");
+            return object({{"cmd",cmd},{"index",index},{"id",id},{"value",chain.parameterBase(params[id])}});
+        }
+        if(cmd=="remove" && request["ids"].isArray()){
+            const auto& ids=*request["ids"].getArray();
+            if(std::none_of(ids.begin(),ids.end(),[&](const var& id){return chain.findSlot(id.toString())!=nullptr;}))
+                return object({{"cmd","editPatch"},{"patch",chain.patch()}});
+        }
+        if(cmd=="add" || cmd=="remove" || cmd=="move" || cmd=="pasteNodes" || cmd=="duplicateNodes" || cmd=="historyChain")
+            return object({{"cmd","historyChain"},{"graph",chain.captureHistoryGraph(request)}});
+        return {};
+    }
+    var executeEdit(const var& request) {
+        const auto cmd=request["cmd"].toString();
         if (cmd=="editContext") return object({{"source",sourceFile.getFullPathName()},{"name",name},{"preview",preview},{"dirty",presetEdited || transition->get()!=savedTransition}});
         if (cmd=="controlValue") {
             if(request.hasProperty("y"))changeVector(request["id"].toString(),(double)request["value"],(double)request["y"],generation);
@@ -430,7 +516,7 @@ public:
             presetEdited=true; preview=request["preview"].clone();
         } else {
             flushAutomation();
-            const bool structure=cmd=="editPatch" || cmd=="pasteNodes" || cmd=="duplicateNodes" || cmd=="remove" || cmd=="restore";
+            const bool structure=cmd=="editPatch" || cmd=="pasteNodes" || cmd=="duplicateNodes" || cmd=="remove" || cmd=="restore" || cmd=="historyChain";
             const auto before=structure ? chain.panelControls() : var();
             const auto changedControl=request["changed"].toString();
             if (cmd=="editPatch") {
@@ -590,6 +676,8 @@ public:
         : art(skin), id(model["id"].toString()), kind(model["kind"].toString()), peak(kind=="peak" || kind=="monoPeak"),
           connected(model["source"].toString().isNotEmpty()), vertical(model["orientation"].toString()=="vertical"), bar(accent) {
         setName(model["name"].toString()); setInterceptsMouseClicks(false,false);
+        if(kind=="spectrum")for(int hz:{100,1000,10000})
+            frequencyTicks.emplace_back(hz,art.call("frequencyText",{hz}).toString());
         if(kind=="peak")rows=StringArray{"l","r"};
         else if(kind=="monoPeak")rows.add("mono");
         else if(kind=="loudness"){
@@ -687,9 +775,13 @@ private:
                 const float y=-db/90.f;horizontal(y);
                 if(b.getHeight()>48){g.setColour(muted);g.drawText(String(db),(int)b.getX()+2,(int)(b.getY()+b.getHeight()*y)-12,24,12,Justification::centredLeft);}
             }
-            for(int hz:{100,1000,10000})if(hz<top){
+            for(const auto& [hz,label]:frequencyTicks)if(hz<top){
                 const float x=(float)(std::log(hz/20.)/std::log(top/20.));vertical(x);
-                if(b.getWidth()>140){g.setColour(muted);g.drawText(hz==100?"100":hz==1000?"1k":"10k",(int)(b.getX()+b.getWidth()*x)+2,(int)b.getBottom()-12,24,12,Justification::centredLeft);}
+                if(b.getWidth()>140){
+                    constexpr int width=44;
+                    const int left=roundToInt(b.getX()+jlimit(0.f,b.getWidth()-width,b.getWidth()*x-width*.5f));
+                    g.setColour(muted);g.drawText(label,left,(int)b.getBottom()-12,width,12,Justification::centred);
+                }
             }
         }
         auto trace=[&](const var& values,Colour ink,bool fill){
@@ -709,6 +801,7 @@ private:
     }
     PanelArtwork& art; String id,kind; bool peak,connected,vertical; Colour bar; Label title; StringArray rows; std::array<var,3> values;
     var plotFrame;
+    std::vector<std::pair<int,String>> frequencyTicks;
 };
 
 static bool isParameterReset(const MouseEvent& e) {
@@ -1041,13 +1134,25 @@ public:
         setName(model["name"].toString());title.setText(getName(),dontSendNotification);
         art.styleLabel(title,13,art.colour("ink"),true); addAndMakeVisible(title);
         const auto kind=model["kind"].toString();
-        if(!isAudioUtility(kind) && kind!="audioMixer" && kind!="modMixer")trace=art.drawing(art.call("bridgeModTrace",{model,art.theme}));
+        sampler=isSamplerKind(kind);
+        if(sampler)sampleName=model["sample"]["name"].toString();
+        if(kind=="textModulator"){
+            auto preview=model.clone();
+            const TextPattern pattern(model["text"].toString());
+            Array<var> values,rests;
+            for(auto v:pattern.values)values.add(v);
+            for(bool rest:pattern.rests)rests.add(rest);
+            preview.getDynamicObject()->setProperty("textRests",rests);
+            preview.getDynamicObject()->setProperty("textValues",values);
+            trace=art.drawing(art.call("bridgeModTrace",{preview,art.theme}));
+        }else if(!isAudioUtility(kind) && kind!="audioMixer" && kind!="modMixer")trace=art.drawing(art.call("bridgeModTrace",{model,art.theme}));
         const bool envelope=kind=="adsr" || kind=="ad" || kind=="ar" || kind=="segments";
-        bipolar=!isAudioUtility(kind) && !envelope && kind!="trigger" && kind!="follower" && kind!="audioMixer" && (!model.hasProperty("bipolar") || (bool)model["bipolar"]);
-        oscillator=kind=="lfo" || kind=="curves" || kind=="wavetable" || kind=="sh";
-        if(kind=="trigger" && model.getProperty("mode","free").toString()!="free"){
+        bipolar=!sampler && !isAudioUtility(kind) && !envelope && kind!="trigger" && kind!="textModulator" && kind!="follower" && kind!="spectrumFollower" && kind!="audioMixer" && (bool)model.getProperty("bipolar",kind!="random");
+        oscillator=kind=="lfo" || kind=="curves" || kind=="wavetable" || kind=="sh" || kind=="random";
+        if(sampler || (kind=="trigger" && model.getProperty("mode","free").toString()!="free")){
             button.momentary=true;button.setTriggeredOnMouseDown(true);button.setWantsKeyboardFocus(true);
-            button.setButtonText("Trigger");button.setTitle(model["name"].toString()+" · Note On");
+            button.setButtonText(sampler?String::fromUTF8("试听"):String("Trigger"));button.setTitle(model["name"].toString()+" · Note On");
+            if(sampler)button.setEnabled(sampleName.isNotEmpty() && !(bool)model["bypass"]);
             button.setLookAndFeel(&art);
             button.setColour(TextButton::buttonColourId,art.colour("card")); button.setColour(TextButton::buttonOnColourId,art.colour("accent"));
             button.setColour(TextButton::textColourOffId,art.colour("ink")); button.setColour(TextButton::textColourOnId,Colours::black);
@@ -1058,6 +1163,11 @@ public:
     ~ModReadout() override {button.onStateChange=nullptr;if(held)owner.audition(id,false,generation);}
     void update(const var& levels,bool rendered){
         const auto& reading=levels[Identifier(id)];
+        if(sampler){
+            const double next=rendered?(double)reading.getProperty("position",-1.):-1.;
+            if(playhead!=next){playhead=next;repaint();}
+            return;
+        }
         const double now=Time::getMillisecondCounterHiRes();
         if(rendered)lastRender=now;
         if((bool)reading["signal"] || (bool)reading["gatePulse"])lastSignal=now;
@@ -1090,6 +1200,14 @@ public:
         const auto wave=inner.removeFromTop(jlimit(0,38,scope.getHeight()-29));
         if(trace && !wave.isEmpty()) trace->draw(g,showTrace?.2f:1.f,RectanglePlacement(RectanglePlacement::stretchToFit)
                                       .getTransformToFit(Rectangle<float>(106,32),wave.toFloat()));
+        if(sampler){
+            if(playhead>=0 && !wave.isEmpty()){
+                g.setColour(art.colour("ink"));g.drawVerticalLine(wave.getX()+roundToInt(playhead*wave.getWidth()),(float)wave.getY(),(float)wave.getBottom());
+            }
+            g.setFont(art.fonts->font(11));g.setColour(art.colour("muted"));
+            g.drawText(sampleName.isEmpty()?String::fromUTF8("未加载采样"):sampleName,reading,Justification::centredLeft);
+            return;
+        }
         if(showTrace && filled && !wave.isEmpty()){
             const auto plot=wave.toFloat().reduced(2.f);
             auto y=[&](float v){return plot.getBottom()-plot.getHeight()*jlimit(0.f,1.f,bipolar?(1+v)*.5f:v);};
@@ -1120,6 +1238,7 @@ private:
     int head=0,filled=0;
     double lastRender=-1.e10,lastSignal=-1.e10;
     bool oscillator=false,showTrace=false;
+    bool sampler=false;String sampleName;double playhead=-1.;
     Label title;SurfaceButton button;bool held=false,bipolar=false,gate=false;double value=0;
 };
 
@@ -1148,6 +1267,14 @@ public:
             processor.updateHostDisplay(AudioProcessor::ChangeDetails().withNonParameterStateChanged(true));
         };
         addChildComponent(snapshotToggle);addChildComponent(snapshotPanel);
+        for(auto* b:{&undo,&redo}){
+            const bool forward=b==&redo;
+            b->setTitle(forward?"Redo":"Undo");b->setTooltip(forward?"Redo (Ctrl+Shift+Z)":"Undo (Ctrl+Z)");
+            b->setEdgeIndent(6);b->setMouseClickGrabsKeyboardFocus(false);
+            b->addShortcut(KeyPress('Z',ModifierKeys::ctrlModifier|(forward?ModifierKeys::shiftModifier:0),0));
+            b->onClick=[this,forward]{if(workspace)workspace->requestHistory(forward);};
+            addChildComponent(*b);
+        }
         presetBrowser.onLoad = [this](const File& file) {
             if (browsingInEditMode()) finishPresetSelection(file);
             else loadSnapshot(file);
@@ -1210,7 +1337,7 @@ public:
         } else refresh();
     }
     ~RecallEditor() override {
-        stopTimer();
+        stopTimer();stopSharingan();
         setConstrainer(freeWindowBounds);
         auto& view=processor.editorView;
         if (workspaceVisible || restoring) view.workspace=getLocalBounds().getBottomRight();
@@ -1252,6 +1379,10 @@ public:
         edit.setButtonText(browsingInEditMode() ? "Back to Edit Mode" : editing ? "Back" : "Edit");
         edit.setBounds(bar.removeFromLeft(editing ? 130 : compact ? 80 : 116));
         bar.removeFromLeft(6);
+        for(auto* b:{&undo,&redo}){
+            b->setVisible(workspaceVisible && editing && !browsingInEditMode());
+            if(b->isVisible()){b->setBounds(bar.removeFromLeft(32));bar.removeFromLeft(4);}
+        }
         if (presets.isVisible()) presets.setBounds(bar.removeFromRight(compact ? 54 : 70));
         if (load.isVisible()) {
             if (presets.isVisible()) bar.removeFromRight(6);
@@ -1355,6 +1486,40 @@ private:
         const auto available=display ? getLocalArea(nullptr,display->userArea.reduced(16,32)) : Rectangle<int>(1240,820);
         return {jlimit(430,1240,available.getWidth()),jlimit(280,820,available.getHeight())};
     }
+    void stopSharingan(){
+        if(!sharingan)return;
+        sharingan->disconnect();sharingan.reset();
+        const ScopedLock lock(processor.control);
+        processor.studio->run(object({{"cmd","canvasEditors"},{"enabled",false}}));
+    }
+    void syncSharingan(){
+        if(mirrorCards.empty() || !panel.isShowing() || processor.editorView.editing || !getPeer()){
+            stopSharingan();return;
+        }
+        if(sharingan && mirrorGeneration!=processor.generation)stopSharingan();
+        if(!sharingan){
+            if(mirrorFailed)return;
+            mirrorGeneration=processor.generation;
+            sharingan=std::make_unique<EmbeddedEditor>([this](const var& req)->var{
+                const auto cmd=req["cmd"].toString();
+                if(cmd=="appearance")return object({{"mode",appearance->current()},{"dark",usesDarkPalette()},{"gpu",appearance->gpuEnabled()}});
+                if(cmd=="editorBoot")return object({{"active",true},{"sharingan",true},{"dark",usesDarkPalette()}});
+                if(cmd=="editorPresented")return {};
+                if(cmd=="editorError"){editorError=req["message"].toString();mirrorFailed=true;return {};}
+                const ScopedLock guard(processor.control);
+                require(!processor.editorView.editing && mirrorGeneration==processor.generation,"Sharingan source changed.");
+                static const StringArray allowed{"chain","patch","parameters","editContext","floatingEditors","editPatch","bypass","modGate","importSample","snapSample","stopSample","graphStatus","canvasEditors","canvasEditorStatus"};
+                require(allowed.contains(cmd),"Unavailable Sharingan command.");
+                return processor.editCommand(req);
+            });
+            panel.addAndMakeVisible(*sharingan);
+            sharingan->setBounds(mirrorBounds);
+            try{sharingan->start(Chain::bridgeModule().getChildFile("Contents/Resources/Editor/RigLoom Editor.exe"),colour("canvas"));}
+            catch(const std::exception& e){editorError=String::fromUTF8(e.what());mirrorFailed=true;stopSharingan();refresh();return;}
+        }
+        if(!sharingan->running()||mirrorFailed){mirrorFailed=true;stopSharingan();return;}
+        sharingan->setBounds(mirrorBounds);sharingan->clipToCards(mirrorCards);
+    }
     void ensureWorkspace() {
         if (workspace) return;
         const auto session=++sessionNumber;
@@ -1395,6 +1560,7 @@ private:
             if (cmd=="browsePresets") { beginPresetSelection(); return {}; }
             if (cmd=="presetChoice") return object({{"selected",chosenPreset.getFullPathName()},{"created",createdPreset.getFullPathName()}});
             auto result=processor.editCommand(request);
+            undo.setEnabled(!processor.undoSteps.empty());redo.setEnabled(!processor.redoSteps.empty());
             editGeneration=processor.generation;
             return result;
         });
@@ -1407,6 +1573,7 @@ private:
         auto& view=processor.editorView;
         if (!view.editing) view.application=suspendedPanelSize.value_or(getLocalBounds().getBottomRight());
         suspendedPanelSize.reset();setConstrainer(freeWindowBounds);
+        stopSharingan();mirrorFailed=false;
         view.editing=true;
         processor.morphing=false;
         snapshotToggle.setEnabled(false);snapshotPanel.setEnabled(false);
@@ -1530,6 +1697,7 @@ private:
         return RigLoomAppearance::usesDarkPalette(appearance->current(),Desktop::getInstance().isDarkModeActive());
     }
     void timerCallback() override {
+        syncSharingan();
         const bool nextDark=usesDarkPalette();
         if (nextDark!=dark) {
             dark=nextDark;
@@ -1537,6 +1705,7 @@ private:
                 artwork.theme=theme[dark ? "dark" : "light"];
                 applyChromeColours();
             } else refresh();
+            if(sharingan)sharingan->applyTheme(dark,colour("canvas"));
             if (workspace) workspace->applyTheme(dark,colour("canvas"));
         }
         if (!workspace && getPeer() && isShowing()) {
@@ -1631,10 +1800,11 @@ private:
     void rebuildContent() {
         const bool openingProject=seen<0 || viewGeneration!=processor.generation;
         seen = processor.revision.load();
+        mirrorCards.clear();mirrorBounds={};if(openingProject)mirrorFailed=false;
         widgets.clear(); artwork.theme=theme[dark ? "dark" : "light"];
         auto model=processor.chain.patch();
         const bool hasMods=model["mods"].size()>0;
-        const bool hasPanel=model["controls"].size()>0 || model["regions"].size()>0 || model["analyzers"].size()>0 || model["texts"].size()>0;
+        const bool hasPanel=model["controls"].size()>0 || model["regions"].size()>0 || model["analyzers"].size()>0 || model["texts"].size()>0 || model["mirrors"].size()>0;
         bool emptyProject=false;
         if(!hasMods && !hasPanel){
             const auto rows=processor.chain.summary();
@@ -1677,6 +1847,14 @@ private:
                 addItem(std::make_unique<SurfaceAnalyzer>(artwork,m,itemColour(m,"wireMod")),m["bounds"]);
             if(const auto* texts=model["texts"].getArray())for(const auto& item:*texts)
                 addItem(std::make_unique<SurfaceText>(artwork,item,itemColour(item,"ink")),item["bounds"]);
+            if(const auto* mirrors=model["mirrors"].getArray())for(const auto& m:*mirrors){
+                const auto& r=m["bounds"];
+                Rectangle<int> bounds((int)r["x"],(int)r["y"],(int)r["width"],(int)r["height"]);
+                mirrorCards.push_back(bounds);mirrorBounds=mirrorBounds.getUnion(bounds);extent=extent.getUnion(bounds);
+            }
+            for(auto& r:mirrorCards)r-=mirrorBounds.getPosition();
+            mirrorBounds-=extent.getPosition();
+            if(sharingan)sharingan->toFront(false);
             if(!extent.isEmpty()){
                 // Move the rendered group to its own origin. The snapshot keeps its Studio coordinates.
                 for(const auto& w:widgets)w->setTopLeftPosition(w->getPosition()-extent.getPosition());
@@ -1711,6 +1889,13 @@ private:
             button->setColour(TextButton::textColourOffId, colour("ink"));
         }
         snapshotPanel.applyTheme();
+        for(auto* b:{&undo,&redo}){
+            b->setLookAndFeel(dark?&artwork:nullptr);b->setColour(TextButton::buttonColourId,colour("card"));
+            const auto svg=b==&undo?String::fromUTF8(BinaryData::undo2_svg,BinaryData::undo2_svgSize)
+                                   :String::fromUTF8(BinaryData::redo2_svg,BinaryData::redo2_svgSize);
+            auto drawing=Drawable::createFromSVG(*parseXML(svg.replace("currentColor","#"+colour("ink").toDisplayString(false))));
+            b->setImages(drawing.get());
+        }
         snapshotToggle.setLookAndFeel(dark ? &artwork : nullptr);
         snapshotToggle.setColour(TextButton::buttonColourId,colour("card"));
         snapshotToggle.setColour(TextButton::buttonOnColourId,colour("accent"));
@@ -1736,12 +1921,17 @@ private:
     PanelArtwork artwork;
     TextButton mode,edit,presets,load;
     DrawableButton snapshotToggle{"Snapshot",DrawableButton::ImageOnButtonBackground};
+    DrawableButton undo{"Undo",DrawableButton::ImageOnButtonBackground},redo{"Redo",DrawableButton::ImageOnButtonBackground};
     SnapshotPanel snapshotPanel{processor,artwork};
     static constexpr int drawerSpace=196;
     DrawableButton bypass{"Bypass", DrawableButton::ImageOnButtonBackground};
     std::unique_ptr<ButtonParameterAttachment> bypassAttachment;
     TooltipWindow tooltips{this, 850};
-    std::unique_ptr<EmbeddedEditor> workspace;
+    std::unique_ptr<EmbeddedEditor> sharingan,workspace;
+    Rectangle<int> mirrorBounds;
+    std::vector<Rectangle<int>> mirrorCards;
+    uint64 mirrorGeneration=0;
+    bool mirrorFailed=false;
     Point<int> openingSize;
     bool workspaceVisible=false,exitPending=false,warmAttempted=false,shellReady=false;
     File chosenPreset,createdPreset;

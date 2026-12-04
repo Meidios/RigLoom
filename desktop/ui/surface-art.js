@@ -57,6 +57,12 @@ function addSurfaceMaterials(svg,t=webPanelTheme){
   }
 }
 function roundTenth(value){return Math.sign(value)*Math.round(Math.abs(value)*10)/10;}
+function frequencyReading(hz){
+  return hz>1000?{text:String(roundTenth(hz/1000)),unit:'kHz'}:{text:String(roundTenth(hz)),unit:'Hz'};
+}
+function frequencyText(hz){
+  const {text,unit}=frequencyReading(hz);return text+' '+unit;
+}
 function currentText(value){return roundTenth(value).toFixed(1);}
 function facePart(parent,tag,attributes){
   const n=document.createElementNS(svgNS,tag);
@@ -230,7 +236,67 @@ function shaperResponse(m,x){
     case 'curve':return 2*curveAt(m.points,(1+x)*.5)-1;
   }
 }
+// Algorithm v1 mirrors the native compiler. Hash normalized UTF-16 code units.
+function textScore(text){
+  const values=[],glyphs=[],rests=[];
+  const segmenter=new Intl.Segmenter('und',{granularity:'grapheme'});
+  for(const {segment} of segmenter.segment(text)){
+    const glyph=segment.normalize('NFC');
+    const stop=['.','。','\n','\r','\r\n'].includes(glyph);
+    const rest=stop || /^[,，\p{White_Space}]$/u.test(glyph);
+    let value=0;
+    if(/^[0-9０-９]$/u.test(glyph))value=Number(glyph.normalize('NFKC'))/9;
+    else if(!rest){
+      let hash=2166136261;
+      for(let i=0;i<glyph.length;i++)hash=Math.imul(hash^glyph.charCodeAt(i),16777619);
+      hash=Math.imul(hash^(hash>>>16),0x85ebca6b);
+      value=((hash^(hash>>>13))>>>0)/4294967295;
+    }
+    values.push(value);glyphs.push(segment);rests.push(rest);
+    if(stop){values.push(0);glyphs.push(segment);rests.push(true);}
+  }
+  return {values,glyphs,rests};
+}
+// Keep the 32-bit mix, bit fields and interpolation in sync with TextPattern::stepAt.
+function textChaosStep(base,rest,tick,chaos,seed=1){
+  if(!chaos || rest)return {first:base,last:base,firstSpan:1};
+  let bits=Math.trunc(base*4294967295)^tick^Math.imul(Math.floor(tick/4294967296),0x9e3779b9)^0xa511e9b3;
+  bits^=Math.imul(seed^1,0x27d4eb2d);
+  bits=Math.imul(bits^(bits>>>16),0x85ebca6b);
+  bits=Math.imul(bits^(bits>>>13),0xc2b2ae35);
+  bits^=bits>>>16;
+  const first=base+chaos*((bits&2047)/2047-base);
+  const split=Math.max(0,Math.min(1,(chaos-.5)*4-3*(bits>>>22)/1023));
+  return {first,last:first+split*(((bits>>>11)&2047)/2047-first),firstSpan:1-.5*split};
+}
+function textCurvePath(values,glide,rests,chaos=0,start=0,seed=1){
+  const count=values.length;
+  if(!count)return 'M2 29 H104';
+  const y=v=>(29-v*26).toFixed(2);
+  const x=i=>(2+102*i/count).toFixed(2);
+  const step=(index,tick)=>textChaosStep(values[index],rests?.[index],tick,chaos,seed);
+  const points=['M2 '+y(step(count-1,start-1).last)];
+  for(let i=0;i<count;++i){
+    const {first,last,firstSpan}=step(i,start+i);
+    points.push('L'+x(i+glide*firstSpan)+' '+y(first),'H'+x(i+firstSpan));
+    if(firstSpan<1)points.push('L'+x(i+firstSpan+glide*(1-firstSpan))+' '+y(last),'H'+x(i+1));
+  }
+  return points.join(' ');
+}
 function traceAt(m,t){
+  if(m.kind==='random'){
+    const sequence=[.32,.84,.14,.53,.71,.23,.91,.45],feedback=m.correlation??0;
+    const position=Math.min(t*sequence.length,sequence.length-.000001),index=Math.floor(position);
+    let from=sequence[0],to=from;
+    for(let i=1;i<=index;i++){
+      from=to;const previous=feedback<0?1-from:from;
+      to=sequence[i]+Math.abs(feedback)*(previous-sequence[i]);
+    }
+    const phase=m.slew?Math.min(1,(position-index)/m.slew):1;
+    const value=from+(to-from)*phase*phase*(3-2*phase),amount=m.amount??1;
+    return m.bipolar ? .5+(value-.5)*amount : value*amount;
+  }
+  if(m.kind==='invert')return 1-t;
   if(m.kind==='trigger')return m.mode==='envelope'?(t<.5?1:0):(t*3)%1<.5?1:0;
   if(shaperIds.includes(m.kind))return .5+.5*shaperResponse(m,t*2-1);
   if(m.points)return curveAt(m.points,t);
@@ -241,6 +307,7 @@ function traceAt(m,t){
     const index=(m.index??0)*3,i=Math.min(2,Math.floor(index));return v[i]+(v[i+1]-v[i])*(index-i);
   }
   if(m.kind==='sh')return [.28,.71,.42,.42,.87,.14,.57,.33][Math.min(7,Math.floor(t*8))];
+  if(m.kind==='spectrumFollower')return .12+.7*Math.exp(-9*Math.abs(t-.24))+.38*Math.exp(-11*Math.abs(t-.58))+.1*Math.abs(Math.sin(52*t))*(1-t);
   if(m.kind==='follower')return Math.min(1,.92*Math.exp(-6*Math.abs(t-.2))+.62*Math.exp(-8*Math.abs(t-.64)));
   const a=Math.max(4,m.attack??10),d=Math.max(4,m.decay??160),r=Math.max(4,m.release??200);
   const sus=m.kind==='ar'?1:m.sustain??.65,hold=Math.max(35,(a+d+r)*.35);
@@ -250,11 +317,49 @@ function traceAt(m,t){
   if(m.kind==='adsr'&&at<a+d)return 1-(1-sus)*(at-a)/d;
   return sus*Math.min(1,(end-at)/r);
 }
+function samplePeakPath(peaks,width,height){
+  if(!Array.isArray(peaks))return '';
+  const count=Math.min(peaks.length,128),paths=[];
+  for(let i=0;i<count;++i){
+    const h=(height*.46)*Math.max(0,Math.min(1,Number(peaks[i])||0));
+    paths.push('M'+(i+.5)*width/count+' '+(height/2-h)+'v'+(h*2));
+  }
+  return paths.join(' ');
+}
+function sampleWavePath(sample,width,height){
+  const bins=sample?.extrema;
+  if(!Array.isArray(bins)||bins.length<2)return '';
+  const count=Math.floor(bins.length/2),top=[],bottom=[];
+  for(let i=0;i<count;i++){
+    const x=(i+.5)*width/count;
+    const y=value=>height*(.5-.46*Math.max(-1,Math.min(1,value/127)));
+    top.push(x+' '+y(bins[2*i+1]));bottom.push(x+' '+y(bins[2*i]));
+  }
+  return 'M'+top.join(' L')+' L'+bottom.reverse().join(' L')+' Z';
+}
 function modTrace(m,paint=defaultPanelPaint,phase=0){
   const svg=document.createElementNS(svgNS,'svg');svg.setAttribute('viewBox','0 0 106 32');
   svg.panelPaint=paint;svg.setAttribute('aria-hidden','true');svg.setAttribute('preserveAspectRatio','none');
   const at=t=>phase?((t===1?.999999:t)+phase)%1:t;
-  facePart(svg,'path',{class:'traceAxis',d:'M2 16 H104'});
+  facePart(svg,'path',{class:'traceAxis',d:m.kind==='textModulator'?'M2 29 H104':'M2 16 H104'});
+  if(m.kind==='sampler'||m.kind==='tinySampler'){
+    const ink=paint.t.wireAudio??paint.accent,shape=sampleWavePath(m.sample,106,32);
+    facePart(svg,'path',{d:shape||samplePeakPath(m.sample?.peaks,106,32),fill:shape?ink:'none',stroke:ink,'stroke-width':.6});
+    if(m.kind==='sampler'&&m.sample){
+      for(const [key,fallback,loop] of [['start',0,false],['end',1,false],['loopIn',m.start??0,true],['loopOut',m.end??1,true]]){
+        if(loop&&m.playback!=='loop')continue;
+        const x=.5+105*(m[key]??fallback);
+        facePart(svg,'path',{d:'M'+x+' '+(loop?19:0)+'v13',stroke:loop?(paint.t.wireMod??ink):ink,'stroke-width':1.3});
+      }
+    }
+    return svg;
+  }
+  if(m.kind==='textModulator'){
+    const score=m.textValues?{values:m.textValues,rests:m.textRests}:textScore(m.text??'');
+    const path=textCurvePath(score.values,m.glide??0,score.rests,m.chaos,m.textCycleStart,m.seed);
+    facePart(svg,'path',{class:'traceLine',d:path,fill:'none',stroke:paint.accent});
+    return svg;
+  }
   if(m.kind==='wavetable'){
     for(const index of [.38,.72,1]){
       const frame={...m,index},stack=Array.from({length:70},(_,i)=>{

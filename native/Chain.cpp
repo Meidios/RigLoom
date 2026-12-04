@@ -1,4 +1,5 @@
 #include "Chain.h"
+#include <set>
 namespace vstools {
 Chain::Chain(bool compensate) : compensateBypass(compensate) { formats.addDefaultFormats(); layout = serialLayout(slots); rebuild(); }
 
@@ -263,32 +264,94 @@ var Chain::pasteNodes(const NodeClipboard& clipboard, Point<int> position, const
     return object({{"chain", summary()}, {"patch", patch()}, {"ids", added}});
 }
 void Chain::replaceNodes(Slots next, var model) {
-    auto nextPlan = std::make_unique<RoutePlan>(next,model,blockSize,sampleRate);
+    auto nextPlan = std::make_unique<RoutePlan>(next,model,blockSize,sampleRate,&samples);
     const ScopedLock guard(lock);
     installPlan(std::move(nextPlan),model);slots.swap(next);layout=std::move(model);
 }
-void Chain::remove(int i) {
+var Chain::captureHistoryGraph(const var& edit) {
+    const ScopedLock guard(editLock);
+    Array<var> order;auto removed=object({});
+    const auto cmd=edit["cmd"].toString();
+    const auto* ids=edit["ids"].getArray();
+    const auto* retained=edit["graph"]["order"].getArray();
+    for(int i=0;i<(int)slots.size();++i){
+        const auto& slot=slots[i];order.add(slot->id);
+        const bool removing=cmd=="remove" && (ids?ids->contains(slot->id):i==(int)edit["index"]);
+        if(!removing && !(retained && !retained->contains(slot->id)))continue;
+        MemoryBlock state;slot->fx->getStateInformation(state);
+        removed.getDynamicObject()->setProperty(slot->id,object({{"description",slot->type.createXml()->toString()},
+            {"bypass",slot->bypass},{"state",var(state)}}));
+    }
+    return object({{"order",order},{"removed",removed},{"patch",layout.clone()}});
+}
+void Chain::restoreHistoryGraph(const var& graph) {
+    const ScopedLock guard(editLock);
+    Slots next;
+    const auto* order=graph["order"].getArray();
+    require(order && order->size()<=maxSlots && graph["patch"].isObject(),"Invalid history graph.");
+    for(const auto& id:*order){
+        auto slot=findSlot(id.toString());
+        if(!slot){
+            const auto& record=graph["removed"][Identifier(id.toString())];PluginDescription type;
+            auto xml=parseXML(record["description"].toString());auto* data=record["state"].getBinaryData();
+            require(xml && type.loadFromXml(*xml) && data,"Missing plug-in history.");
+            slot=instantiate(type);slot->id=id.toString();slot->bypass=(bool)record["bypass"];
+            if(data->getSize())slot->fx->setStateInformation(data->getData(),(int)data->getSize());
+        }
+        next.push_back(std::move(slot));
+    }
+    auto model=graph["patch"].clone();prepareLayout(next,model);
+    Slots retired;
+    for(const auto& slot:slots)if(std::find(next.begin(),next.end(),slot)==next.end())retired.push_back(slot);
+    replaceNodes(std::move(next),std::move(model));
+    for(const auto& slot:retired)slot->fx->releaseResources();
+}
+void Chain::removeNodes(const Array<var>& ids) {
     const ScopedLock edit(editLock);
-    auto id=at(i).id;
-    auto old=slots[i];
-    Slots next=slots; next.erase(next.begin()+i);
+    std::set<String> requested,removed,removedPlugins;
+    for(const auto& id:ids)if(id.isString())requested.insert(id.toString());
+    Slots next,retired;
+    for(const auto& slot:slots){
+        if(requested.count(slot->id)){retired.push_back(slot);removedPlugins.insert(slot->id);}
+        else next.push_back(slot);
+    }
+    removed=removedPlugins;
+    if(auto* mods=layout["mods"].getArray())for(const auto& m:*mods){
+        const auto id=m["id"].toString();
+        if(requested.count(id))removed.insert(id);
+    }
+    if(removed.empty())return;
+    const auto deleted=[&](const var& id){return removed.count(id.toString())!=0;};
     auto model=layout.clone();
-    model["links"].getArray()->removeIf([&](const var& edge){
-        return edge["from"].toString()==id || edge["to"].toString()==id;
-    });
-    if(auto* links=model["midiLinks"].getArray())links->removeIf([&](const var& e){return e["from"].toString()==id || e["to"].toString()==id;});
-    for (auto& c : *model["controls"].getArray())
-        c["maps"].getArray()->removeIf([&](const var& m){return m["node"].toString()==id;});
-    model["positions"].getDynamicObject()->removeProperty(id);
-    if(auto* scales=model["editorScales"].getDynamicObject())scales->removeProperty(id);
-    if(auto* meters=model["analyzers"].getArray())for(auto& m:*meters)
-        if(m["source"].toString()==id)m.getDynamicObject()->setProperty("source","");
-    if(auto* routes=model["modRoutes"].getArray())routes->removeIf([&](const var& r){return r["to"].toString()==id;});
-    if(auto* mods=model["mods"].getArray())for(auto& m:*mods)
-        if(m["listen"].toString()==id)m.getDynamicObject()->setProperty("listen","IN");
+    for(auto key:{"links","midiLinks","modRoutes"})if(auto* edges=model[key].getArray())
+        edges->removeIf([&](const var& e){return deleted(e["from"]) || deleted(e["to"]);});
+    const auto deletedTarget=[&](const var& map){return deleted(map["node"]);};
+    for(auto& c:*model["controls"].getArray())c["maps"].getArray()->removeIf(deletedTarget);
+    if(auto* bases=model["modBases"].getArray())bases->removeIf(deletedTarget);
+    for(const auto& id:removed){
+        model["positions"].getDynamicObject()->removeProperty(id);
+        if(auto* scales=model["editorScales"].getDynamicObject())scales->removeProperty(id);
+    }
+    if(auto* mirrors=model["mirrors"].getArray())for(auto& m:*mirrors)
+        if(deleted(m["source"]))m.getDynamicObject()->setProperty("source","");
+    if(auto* meters=model["analyzers"].getArray())for(auto& m:*meters)if(deleted(m["source"])){
+        m.getDynamicObject()->setProperty("source","");
+        m.getDynamicObject()->removeProperty("sourcePort");
+    }
+    if(auto* mods=model["mods"].getArray()){
+        mods->removeIf([&](const var& m){return deleted(m["id"]);});
+        for(auto& m:*mods){
+            if(auto* gates=m["gates"].getArray())gates->removeIf(deleted);
+            if(deleted(m["listen"])){
+                const bool plugin=removedPlugins.count(m["listen"].toString())!=0;
+                m.getDynamicObject()->setProperty("listen",plugin?"IN":"");
+                m.getDynamicObject()->removeProperty("listenPort");
+            }
+        }
+    }
     prepareLayout(next,model);
     replaceNodes(std::move(next),std::move(model));
-    old->fx->releaseResources();
+    for(const auto& slot:retired)slot->fx->releaseResources();
 }
 void Chain::move(int from, int to) {
     const ScopedLock edit(editLock);
@@ -319,11 +382,18 @@ var Chain::summary() {
 }
 std::unique_ptr<XmlElement> Chain::snapshot(const String& title) {
     const ScopedLock guard(editLock);
-    const ScopedLock processing(lock);
     auto doc = std::make_unique<XmlElement>("VSPST");
+    samples.write(*doc,layout["mods"]);
+    const ScopedLock processing(lock);
     auto model=layout.clone();plan->modulation.writeBases(model);
     const bool musical=layout["midiLinks"].size()>0 || std::any_of(slots.begin(),slots.end(),[](const auto& s){return s->type.isInstrument;});
     const auto* mods=layout["mods"].getArray();
+    const bool hasText=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"].toString()=="textModulator";});
+    bool usesTextSeed=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"].toString()=="textModulator" && (int)m.getProperty("seed",1)!=1;});
+    bool usesTextChaos=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"].toString()=="textModulator" && (double)m["chaos"]>0.;});
+    const bool hasSpectrumFollower=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"].toString()=="spectrumFollower";});
+    const bool hasRandom=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"].toString()=="random";});
+    const bool hasInvert=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"].toString()=="invert";});
     const bool mixed=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){
         const auto kind=m["kind"].toString();return kind=="audioMixer" || kind=="modMixer";
     });
@@ -336,7 +406,40 @@ std::unique_ptr<XmlElement> Chain::snapshot(const String& title) {
             if((double)m.getProperty(key,0.)!=0.)return true;
         return false;
     });
-    doc->setAttribute("version",outputTrim?10:plan->usesShaperAudio?9:stereoUtility?8:shaper?7:utility?6:mixed?5:musical?4:plan->modulation.size()>0 || plan->modulation.tempo!=120?3:2);
+    bool builtinMapping=false;
+    if(mods)for(const auto& c:*layout["controls"].getArray())for(const auto& m:*c["maps"].getArray()){
+        if(m["key"].toString()=="index")continue; // Wavetable Position is supported by older readers.
+        const auto target=std::find_if(mods->begin(),mods->end(),[&](const var& mod){return mod["id"]==m["node"];});
+        if(target!=mods->end()){
+            builtinMapping=true;
+            if(m["key"].toString()=="chaos")usesTextChaos=true;
+            if(m["key"].toString()=="seed" && (*target)["kind"].toString()=="textModulator")usesTextSeed=true;
+        }
+    }
+    const bool builtinBypass=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return (bool)m["bypass"];});
+    bool parameterModulation=false;
+    if(const auto* routes=model["modRoutes"].getArray())for(const auto& r:*routes){
+        const auto key=r["key"].toString();
+        if(key=="index" || key=="input" || key=="mix")continue;
+        if(mods && std::any_of(mods->begin(),mods->end(),[&](const var& m){return m["id"]==r["to"];})){parameterModulation=true;break;}
+    }
+    const bool namedGain=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"].toString()=="gain" && m["name"].toString()=="Gain";});
+    const bool hasSampler=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return isSamplerKind(m["kind"].toString());});
+    bool extendedSampler=hasSampler && std::any_of(mods->begin(),mods->end(),[](const var& m){
+        return isSamplerKind(m["kind"].toString()) && (m["loopStyle"].toString()=="pingpong" || (bool)m["invertPolarity"]
+            || (double)m["loopCrossfade"]>0 || (double)m.getProperty("keyTrack",1.)!=1. || (double)m.getProperty("velocityAmount",1.)!=1.);
+    });
+    if(hasSampler){
+        const auto mapped=[](const var& list){
+            const auto* items=list.getArray();
+            return items && std::any_of(items->begin(),items->end(),[](const var& item){
+                const auto key=item["key"].toString();return key=="keyTrack" || key=="velocityAmount" || key=="loopCrossfade";
+            });
+        };
+        extendedSampler|=mapped(model["modRoutes"]);
+        for(const auto& control:*model["controls"].getArray())extendedSampler|=mapped(control["maps"]);
+    }
+    doc->setAttribute("version",extendedSampler?22:hasSampler?21:parameterModulation || namedGain?20:usesTextSeed?19:usesTextChaos?18:layout["mirrors"].size()>0?17:hasText?16:hasSpectrumFollower?15:hasRandom?14:hasInvert?13:builtinBypass?12:builtinMapping?11:outputTrim?10:plan->usesShaperAudio?9:stereoUtility?8:shaper?7:utility?6:mixed?5:musical?4:plan->modulation.size()>0 || plan->modulation.tempo!=120?3:2);
     doc->createNewChildElement("Patch")->addTextElement(JSON::toString(model,true));
     doc->setAttribute("name", title);
     for (const auto& slot : slots) {
@@ -358,13 +461,15 @@ std::unique_ptr<XmlElement> Chain::snapshot(const String& title) {
 bool Chain::restore(const XmlElement& doc) {
     const ScopedLock edit(editLock);
     int version = doc.getIntAttribute("version");
-    require(doc.hasTagName("VSPST") && version>=1 && version<=10, "Unsupported snapshot version.");
-    require(doc.getNumChildElements() <= maxSlots + (version >= 2 ? 1 : 0), "Too many effects.");
+    require(doc.hasTagName("VSPST") && version>=1 && version<=22, "Unsupported snapshot version.");
+    const XmlElement* bank=version>=21?doc.getChildByName("Samples"):nullptr;
+    require(doc.getNumChildElements() <= maxSlots + (version >= 2 ? 1 : 0) + (bank?1:0), "Too many effects.");
     auto paths = roots();
     Slots replacement;
     const XmlElement* patchElement = nullptr;
     StringArray ids;
     for (auto* item : doc.getChildIterator()) {
+        if(item==bank)continue;
         if (item->hasTagName("Patch") && version >= 2 && !patchElement) { patchElement=item; continue; }
         require(item->hasTagName("Effect") && item->hasAttribute("uid"), "Invalid effect entry.");
         const auto module = item->getStringAttribute("module");
@@ -407,12 +512,20 @@ bool Chain::restore(const XmlElement& doc) {
     }
     require(version == 1 || patchElement != nullptr, "Missing patch graph.");
     auto candidate = version == 1 ? serialLayout(replacement) : JSON::parse(patchElement->getAllSubText());
+    bool renamedGain=false;
+    if(version<20)if(auto* mods=candidate["mods"].getArray())for(auto& m:*mods)
+        if(m["kind"].toString()=="gain" && m["name"].toString()=="Gain"){
+            m.getDynamicObject()->setProperty("name","VCA");renamedGain=true;
+        }
     const bool migratedRange=prepareLayout(replacement,candidate,true);
     bool released=releaseSavedTriggers(replacement,candidate);
-    auto nextPlan = std::make_unique<RoutePlan>(replacement,candidate,blockSize,sampleRate);
+    SampleBank imported;
+    imported.read(bank,candidate["mods"]);
+    auto nextPlan = std::make_unique<RoutePlan>(replacement,candidate,blockSize,sampleRate,&imported);
+    samples.merge(imported);
     { const ScopedLock guard(lock);installPlan(std::move(nextPlan),candidate,true);slots.swap(replacement);layout=std::move(candidate); }
     for (auto& old : replacement) old->fx->releaseResources();
-    return released || migratedRange;
+    return released || migratedRange || renamedGain;
 }
 void Chain::prepare(double rate, int block) {
     const ScopedLock edit(editLock);

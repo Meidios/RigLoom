@@ -2,6 +2,20 @@
 
 // Numeric specifications use display units. scale converts the stored value to display units.
 const modNumbers={
+  sampleGain:{key:'gainDb',label:'Gain',unit:'dB',min:-60,max:24,initial:0},
+  tune:{label:'Tune',unit:'st',min:-48,max:48,initial:0},
+  rootNote:{label:'Root Note',min:0,max:127,initial:60,step:1},
+  keyTrack:{label:'Key Track',unit:'%',min:0,max:100,scale:100,initial:100},
+  velocityAmount:{label:'Velocity',unit:'%',min:0,max:100,scale:100,initial:100,hint:'Velocity to Gain'},
+  loopCrossfade:{label:'Crossfade',unit:'%',min:0,max:50,scale:100,initial:0,hint:'Overlap at the loop seam, as a percentage of the Loop range'},
+  start:{label:'Start',unit:'%',min:0,max:100,scale:100,initial:0},
+  end:{label:'End',unit:'%',min:0,max:100,scale:100,initial:100},
+  loopIn:{label:'Loop Start',unit:'%',min:0,max:100,scale:100,initial:0},
+  loopOut:{label:'Loop End',unit:'%',min:0,max:100,scale:100,initial:100},
+  sampleAttack:{key:'attack',label:'Attack',unit:'ms',min:0,max:60000,initial:0,log:true},
+  sampleDecay:{key:'decay',label:'Decay',unit:'ms',min:0,max:60000,initial:0,log:true},
+  sampleSustain:{key:'sustain',label:'Sustain',unit:'%',min:0,max:100,scale:100,initial:100},
+  sampleRelease:{key:'release',label:'Release',unit:'ms',min:0,max:60000,initial:50,log:true},
   order:{label:'Order',min:1,max:32,initial:1},
   drive:{key:'driveDb',label:'Drive',unit:'dB',min:0,max:40,initial:0},
   transferDrive:{key:'driveDb',label:'Drive',unit:'dB',min:-24,max:24,initial:0},
@@ -14,6 +28,11 @@ const modNumbers={
   attack:{label:'Attack',unit:'ms',min:0,max:60000,initial:10,log:true},
   decay:{label:'Decay',unit:'ms',min:0,max:60000,initial:160,log:true},
   sustain:{label:'Sustain',unit:'%',min:0,max:100,initial:65,scale:100},
+  lowHz:{label:'Low',unit:'Hz',min:20,max:20000,initial:45,log:true},
+  highHz:{label:'High',unit:'Hz',min:20,max:20000,initial:120,log:true},
+  floorDb:{label:'Floor',unit:'dBFS',min:-96,max:0,initial:-48},
+  ceilingDb:{label:'Ceiling',unit:'dBFS',min:-96,max:0,initial:-12},
+  spectrumRelease:{key:'release',label:'Release',unit:'ms',min:0,max:60000,initial:160,log:true},
   release:{label:'Release',unit:'ms',min:0,max:60000,initial:200,log:true},
   duration:{label:'Duration',unit:'ms',min:1,max:60000,initial:1000,log:true},
   followerSmooth:{key:'smooth',label:'Smoothing',unit:'ms',min:0,max:2000,initial:12,log:true},
@@ -22,8 +41,14 @@ const modNumbers={
   hold:{label:'Hold',unit:'ms',min:0,max:2000,initial:35,log:true},
   rate:{label:'Rate',unit:'Hz',min:.01,max:50,initial:1,log:true},
   phase:{label:'Phase',unit:'°',min:0,max:360,initial:0,scale:360},
-  index:{label:'Wavetable Position',unit:'%',min:0,max:100,initial:0,scale:100},
+  index:{label:'Position',unit:'%',min:0,max:100,initial:0,scale:100},
   smooth:{label:'Smoothing',unit:'ms',min:0,max:2000,initial:0,log:true},
+  chaos:{label:'Chaos',unit:'%',min:0,max:100,initial:0,scale:100,hint:'逐步增加每轮的幅度变化，超过 50% 后部分字符会在步内再次变化。'},
+  glide:{label:'Glide',unit:'%',min:0,max:100,initial:0,scale:100},
+  randomSlew:{key:'slew',label:'Smoothing',unit:'%',min:0,max:100,initial:0,scale:100},
+  randomRate:{key:'rate',label:'Rate',unit:'Hz',min:.02,max:50,initial:1,log:true},
+  correlation:{label:'Correlation',unit:'%',min:-100,max:100,initial:0,scale:100,hint:'Feedback / Correlation: negative values favour opposite levels; +100% holds the last value.'},
+  amount:{label:'Amount',unit:'%',min:0,max:100,initial:100,scale:100},
   seed:{label:'Seed',min:0,max:2147483647,initial:1,step:1},
   width:{label:'Gate Length',unit:'%',min:1,max:99,initial:50,scale:100}
 };
@@ -37,7 +62,73 @@ function syncModOptions(select,choices){
   select.replaceChildren(...choices.map(([value,label])=>new Option(label,String(value))));
   select.dataset.choices=signature;
 }
-function createModPanel(initial,port){
+const textSeedHistoryLimit=64;
+function textSeedStack(mod,key){
+  if(!Array.isArray(mod[key]))return [];
+  const seeds=mod[key].slice(-textSeedHistoryLimit).filter(seed=>
+    Number.isInteger(seed) && seed>=0 && seed<=2147483647);
+  // A typed or mapped Seed may already match the last auditioned value.
+  while(seeds.length && seeds[seeds.length-1]===(mod.seed??1))seeds.pop();
+  return seeds;
+}
+function pushCurrentTextSeed(mod,key){
+  const seeds=textSeedStack(mod,key);
+  seeds.push(mod.seed??1);
+  mod[key]=seeds.slice(-textSeedHistoryLimit);
+}
+function createTextPanel(scope,options,save,current){
+  const field=el('textarea');
+  field.rows=2;field.placeholder='输入文字、数字或标点';field.spellcheck=false;field.dataset.param='text';
+  field.setAttribute('aria-label','调制文字');options.append(field);
+  scope.title='将 Trigger 接到 Gate / Reset，每个字符一步。数字 0–9 指定强度，逗号停一步，句号和换行停两步。';
+  const strip=el('div','','textPlayback'),left=el('span'),mark=el('mark'),right=el('span');
+  strip.append(left,mark,right);scope.append(strip);
+  let text,glide,chaos,seed,cycleStart=0,score,cursor,index=-1,composing=false,pending=0,lastRender=-Infinity;
+  function paint(next,amount,variation,nextSeed,start){
+    if(text===next && glide===amount && chaos===variation && seed===nextSeed && cycleStart===start)return;
+    if(text!==next)score=textScore(next);
+    text=next;glide=amount;chaos=variation;seed=nextSeed;cycleStart=start;
+    const svg=modTrace({kind:'textModulator',textValues:score.values,textRests:score.rests,glide,chaos,seed,textCycleStart:start});
+    cursor=facePart(svg,'path',{class:'textCursor',visibility:'hidden'});
+    scope.querySelector('svg')?.remove();scope.prepend(svg);
+    strip.hidden=true;index=-1;
+  }
+  function update(m){
+    if(!pending&&!composing && field.value!==m.text)field.value=m.text??'';
+    if(!composing)paint(field.value,m.glide??0,m.chaos??0,m.seed??1,field.value===text && m.chaos?cycleStart:0);
+  }
+  async function submit(){
+    if(composing)return;
+    const next=field.value;
+    paint(next,current()?.glide??0,current()?.chaos??0,current()?.seed??1,0);
+    ++pending;
+    try{await save('text',next,field);}
+    finally{--pending;if(current())update(current());}
+  }
+  field.addEventListener('compositionstart',()=>{composing=true;});
+  field.addEventListener('compositionend',act(async()=>{composing=false;await submit();}));
+  field.oninput=act(e=>{if(!e.isComposing)return submit();});
+  field.onkeydown=e=>e.stopPropagation();
+  return {update,showActivity(m,reading,rendered,now){
+    if(!cursor)return;
+    if(rendered)lastRender=now;
+    else if(now-lastRender<160)return;
+    const visible=rendered && !pending && !m.bypass && reading.position>=0 && score.values.length>0;
+    if(visible && chaos && reading.textCycleStart!==undefined)paint(text,glide,chaos,seed,reading.textCycleStart);
+    cursor.setAttribute('visibility',visible?'visible':'hidden');
+    strip.hidden=!visible;
+    if(!visible)return;
+    const x=2+102*reading.position;cursor.setAttribute('d','M'+x+' 1V31');
+    const step=Math.min(score.glyphs.length-1,Math.floor(reading.position*score.glyphs.length+1e-9));
+    if(index===step)return;
+    index=step;
+    left.textContent=score.glyphs.slice(Math.max(0,index-4),index).join('');
+    mark.textContent=score.glyphs[index];
+    right.textContent=score.glyphs.slice(index+1,index+5).join('');
+  }};
+}
+
+function createModPanel(initial,port,mirrored=false){
   const {id,kind}=initial,spec=modKinds[kind],lfo=spec.group==='LFO',updates=[];
   const element=el('div','','modPanel'),scope=el('div','','modWave'),options=el('div','','modOptions');
   const knobs=el('div','','modKnobs');
@@ -46,10 +137,20 @@ function createModPanel(initial,port){
   function save(key,value,field){
     return editInspector(p=>{
       const m=modById(id,p);if(!m||m[key]===value)return false;
+      if(kind==='textModulator' && key==='seed')delete m.seedForward;
       if(key==='mode'&&kind==='segments'&&value!=='once'){
         if(m.points.length<3)return false;
         m.loopEnd=bounded(m.loopEnd,1,m.points.length-2);
         m.loopStart=bounded(m.loopStart,0,m.loopEnd-1);
+      }
+      if(kind==='spectrumFollower'){
+        if(key==='lowHz')value=Math.min(value,(m.highHz??120)-.1);
+        if(key==='highHz')value=Math.max(value,(m.lowHz??45)+.1);
+        if(key==='floorDb')value=Math.min(value,(m.ceilingDb??-12)-.1);
+        if(key==='ceilingDb')value=Math.max(value,(m.floorDb??-48)+.1);
+      }
+      if(kind==='sampler'&&['start','end','loopIn','loopOut'].includes(key)){
+        setSampleMarker(m,key,value);return;
       }
       m[key]=value;
     },{field});
@@ -81,20 +182,75 @@ function createModPanel(initial,port){
     const wrap=el('div','',dial?'modDial':'modNumber'),caption=el('span',label,'modCaption');
     const entry=el('label','','modValue'),input=el('input');input.type='number';input.step=step;input.min=min;input.max=max;input.dataset.param=key;
     const accessible=label+(unit?' ('+unit+')':'');input.setAttribute('aria-label',accessible);wrap.title=modNumbers[name].hint??accessible;
-    entry.append(input);if(unit)entry.append(el('span',unit));wrap.append(caption);parent.append(wrap);
+    const suffix=unit?el('span',unit):null;
+    entry.append(input);if(suffix)entry.append(suffix);wrap.append(caption);parent.append(wrap);
+    const noteName=name==='rootNote'?el('span','','sampleNoteName'):null;
+    if(noteName)entry.append(noteName);
+    const pan=name==='pan';
+    const panReadout=pan?el('span','','panReadout'):null;
+    if(panReadout){
+      entry.classList.add('panValue');panReadout.setAttribute('aria-hidden','true');entry.append(panReadout);
+    }
     const start=log?Math.log(min||1):min,end=log?Math.log(max+(min===0?1:0)):max;
-    const position=v=>log?(Math.log(v+(min===0?1:0))-start)/(end-start):(v-min)/(max-min);
+    const signed=pan||name==='correlation';
+    const position=v=>signed?v:log?(Math.log(v+(min===0?1:0))-start)/(end-start):(v-min)/(max-min);
     const physical=t=>log?Math.exp(start+t*(end-start))-(min===0?1:0):min+t*(max-min);
-    const model={type:'knob',name:accessible,min:0,max:1,value:position(initial)};
-    let face,slider,pending=0,lastShown;
+    const model={type:'knob',name:accessible,min:signed?min:0,max:signed?max:1,value:position(initial)};
+    let face,slider,pending=0,lastShown,lastUnit;
     const read=m=>m[key]===undefined?initial:m[key]*scale;
-    const format=v=>step===1?String(v):currentText(v);
-    function display(v){
-      if(face&&v!==lastShown){
-        model.value=position(v);face.display(model.value);
-        slider.setAttribute('aria-valuenow',v);slider.setAttribute('aria-valuetext',format(v)+' '+unit);lastShown=v;
+    const envelopeTime=(spec.group==='Envelopes'||spec.sampler)&&unit==='ms';
+    const seconds=v=>envelopeTime&&v>1000;
+    const randomRate=name==='randomRate';
+    const frequency=unit==='Hz';
+    const shownUnit=v=>randomRate&&current()?.unit==='bar'?(v<.1?'% bar':'bar'):
+      frequency?(key==='rate'&&v<.1?'mHz':frequencyReading(v).unit):seconds(v)?'s':unit;
+    const divisor=u=>u==='s'||u==='kHz'?1000:u==='mHz'?.001:u==='% bar'?.01:1;
+    const format=v=>{
+      const u=shownUnit(v);
+      if(u==='Hz'||u==='kHz')return frequencyReading(v).text;
+      return step===1?String(Math.trunc(v)):currentText(v/divisor(u));
+    };
+    function fieldText(v){
+      if(envelopeTime||frequency){
+        const u=shownUnit(v);
+        if(suffix.textContent!==u){
+          suffix.textContent=u;input.min=min/divisor(u);input.max=max/divisor(u);
+          wrap.title=label+' ('+u+')';input.setAttribute('aria-label',wrap.title);
+        }
       }
-      if(document.activeElement!==input)input.value=format(v);
+      const text=format(v);
+      if(frequency){
+        wrap.title=label+' · '+text+' '+shownUnit(v)+(modNumbers[name].hint?' — '+modNumbers[name].hint:'');
+        if(slider)slider.setAttribute('aria-label',label);
+      }
+      return text;
+    }
+    function readField(){
+      if(spec.sampler){
+        const value=validNumber(input);
+        return value===null?null:value*(envelopeTime&&suffix.textContent==='s'?1000:1);
+      }
+      if(frequency){
+        const value=validNumber(input);return value===null?null:value*divisor(suffix.textContent);
+      }
+      if(!envelopeTime)return step===1?validNumber(input):decimalValue(input);
+      const value=validNumber(input);
+      return value===null?null:roundTenth(value*(suffix.textContent==='s'?1000:1));
+    }
+    function display(v){
+      if(noteName)noteName.textContent=['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'][v%12]+(Math.floor(v/12)-1);
+      if(face&&(v!==lastShown||shownUnit(v)!==lastUnit)){
+        model.value=position(v);face.display(model.value);
+        lastUnit=shownUnit(v);
+        let valueText=format(v)+' '+lastUnit;
+        if(panReadout){
+          const balance=roundTenth(v);
+          valueText=balance===0?'Center':Math.abs(balance)+' % '+(balance<0?'L':'R');
+          panReadout.textContent=valueText;
+        }
+        slider.setAttribute('aria-valuenow',v);slider.setAttribute('aria-valuetext',valueText);lastShown=v;
+      }
+      if(document.activeElement!==input)input.value=fieldText(v);
     }
     function refresh(m){wrap.hidden=!visible(m);if(!pending)display(read(m));}
     const write=async v=>{
@@ -102,18 +258,26 @@ function createModPanel(initial,port){
       try{await save(key,v/scale,input);}
       finally{--pending;if(current())refresh(current());}
     };
-    const fromDial=t=>bounded(physical(bounded(t,0,1)),min,max);
+    const fromDial=t=>bounded(signed?t:physical(bounded(t,0,1)),min,max);
     if(dial){
       face=makeSurfaceFace(model,t=>act(()=>write(fromDial(t)))(),'map');
       slider=face.element.querySelector('button');slider.setAttribute('aria-valuemin',min);slider.setAttribute('aria-valuemax',max);
+      if(envelopeTime)slider.setAttribute('aria-label',label);
       face.element.querySelector('svg').setAttribute('viewBox','22 8 68 64');wrap.append(face.element);
     }
     wrap.append(entry);updates.push(refresh);
-    liveField(input,()=>step===1?validNumber(input):decimalValue(input),write,()=>format(current()?read(current()):initial),accessible+' must be between '+min+' and '+max+'.',
-      {defaultValue:initial,face:slider,...(dial?{range:()=>model,convert:fromDial}:{value:()=>read(current())})});
+    const limits=frequency?(min<.1?roundTenth(min*1000)+' mHz':frequencyText(min))+' and '+frequencyText(max):min+' and '+max;
+    liveField(input,readField,write,()=>fieldText(current()?read(current()):initial),randomRate?'Rate is outside the selected time base range.':accessible+' must be between '+limits+'.',
+      {defaultValue:initial,face:slider,format:fieldText,...(dial?{range:()=>model,convert:fromDial}:
+        frequency?{range:()=>({min,max,value:read(current())})}:{value:()=>read(current())})});
+    // Keep the unit stable while typing. Enter or blur commits the completed number.
+    if(envelopeTime||frequency)input.addEventListener('change',()=>{
+      const value=readField();if(value!==null)input.value=fieldText(value);
+    });
+    return display;
   }
   let bandView,pointSettings,triggerSettings;
-  const clocked=m=>!!triggerSource(m);
+  const clocked=m=>kind==='random'?!!m.gates?.length:!!triggerSource(m);
   if(kind==='trigger'){
     function switches(parent,key,label,items){
       const group=el('div','','triggerSwitches');group.setAttribute('role','group');group.setAttribute('aria-label',label);
@@ -149,17 +313,125 @@ function createModPanel(initial,port){
     if(kind==='transfer')choice(options,'inputRange','Range',[['bipolar','Bipolar'],['clip','Unipolar · Clip'],['reflect','Unipolar · Reflect']],'bipolar');
   }
   if(kind==='lfo')choice(options,'wave','Waveform',[['sine','Sine'],['triangle','Triangle'],['saw','Sawtooth'],['square','Square']],'sine');
-  if(kind==='follower')updates.push(audioSourceField(options,'Audio Source','listen',p=>modById(id,p),'IN'));
+  if(spec.audioTap)updates.push(audioSourceField(options,'Audio Source','listen',p=>modById(id,p),'IN'));
   if(kind==='segments')choice(options,'mode','Mode',m=>m.points.length<3?[['once','One-Shot']]:
     [['once','One-Shot'],['hold','Hold'],['loop','Loop'],['pingpong','Ping-Pong']],'once');
   if(lfo){
-    choice(options,'unit','Time Base',[['hz','Hz'],['beat','Beats']],'hz',v=>v,m=>!clocked(m));
-    choice(options,'bipolar','Polarity',[[true,'Bipolar'],[false,'Unipolar']],true,v=>v==='true');
+    const bases=[['hz','Hz'],['beat','Beats']];
+    if(kind==='random')bases.push(['bar','Bars']);
+    choice(options,'unit','Time Base',bases,'hz',v=>v,m=>!clocked(m));
+    choice(options,'bipolar','Polarity',[[true,'Bipolar'],[false,'Unipolar']],kind!=='random',v=>v==='true');
     choice(options,'beats','Beat Division',beatDivisions,1,Number,m=>!clocked(m)&&m.unit==='beat');
   }
+  if(kind==='random')numeric(knobs,'randomRate',true,m=>!clocked(m)&&m.unit!=='beat');
   for(const name of spec.knobs)numeric(knobs,name,true,m=>name!=='rate'||(!clocked(m)&&m.unit!=='beat'));
   if(kind==='sh')numeric(knobs,'seed',false);
-  if(spec.curve){
+  if(kind==='invert'){
+    scope.title='Invert modulation polarity';options.remove();knobs.remove();
+  }
+  if(spec.sampler){
+    function toggle(parent,key,label,hint){
+      const b=action(label,()=>save(key,!current()?.[key],b));b.title=hint;b.dataset.param=key;
+      bindParameterReset(b,()=>save(key,false,b));parent.append(b);
+      updates.push(m=>b.setAttribute('aria-pressed',String(!!m[key])));return b;
+    }
+    const load=button('加载采样','folder-open',async()=>{
+      const sample=await request('chooseSample');
+      if(sample)await save('sample',sample,load);
+    });
+    const trial=el('button');trial.type='button';trial.append(icon('play'));
+    trial.title='试听';trial.setAttribute('aria-label','试听');
+    bindTrigger(trial,{min:0,max:1},v=>request('modGate',{id,high:!!v}).catch(ex=>notice(ex.message,true)));
+    const stop=button('停止','square',()=>request('stopSample',{id}));
+    const filename=el('span','','sampleFilename'),format=el('small','','sampleFormat');
+    const info=el('span','','sampleFileInfo'),bar=el('div','','sampleFileBar');
+    const transport=el('div','','sampleTransport');transport.append(trial,stop);
+    info.append(filename,format);load.append(info);load.classList.add('sampleFile');
+    bar.append(load,transport);scope.before(bar);
+    updates.push(m=>{
+      const s=m.sample;
+      filename.textContent=s?.name??'加载采样';load.title=s?'更换采样 · '+s.name:'加载采样';
+      format.textContent=s?.rate?[s.channels===1?'Mono':'Stereo',frequencyText(s.rate),sampleTimeText(s.frames/s.rate)].join(' · '):'';
+      format.hidden=!format.textContent;
+      trial.disabled=stop.disabled=!m.sample||m.bypass;
+    });
+    bandView=createSampleWave(scope,kind==='sampler',save);
+    updates.push(bandView.update);
+    if(kind==='sampler'){
+      const playback=el('div','','sampleModes');playback.setAttribute('role','group');playback.setAttribute('aria-label','Playback');options.append(playback);
+      for(const [value,label] of [['gate','Gate'],['once','One-Shot'],['loop','Loop']]){
+        const b=action(label,()=>save('playback',value,b));b.dataset.mode=value;playback.append(b);
+        bindParameterReset(b,()=>save('playback','gate',b));
+        updates.push(m=>b.setAttribute('aria-pressed',String((m.playback??'gate')===value)));
+      }
+      toggle(options,'reverse','Reverse','Reverse playback');
+      const snap=toggle(options,'snapZero','','编辑标记时贴近左声道最近的零交叉点');
+      snap.append(icon('magnet'));snap.setAttribute('aria-label','Snap to Zero');
+      const loopRow=el('div','','sampleLoopOptions');options.after(loopRow);
+      choice(loopRow,'loopStyle','Loop Direction',[['wrap','Wrap'],['pingpong','Ping-Pong']],'wrap');
+      const seam=el('span','','sampleSeam');loopRow.append(seam);
+      updates.push(m=>{
+        loopRow.hidden=m.playback!=='loop';
+        const s=m.sample,range=sampleRange(m);
+        if(s?.rate&&m.loopStyle!=='pingpong'){
+          const frames=Math.round(range.loopOut*s.frames)-Math.round(range.loopIn*s.frames);
+          seam.textContent='Crossfade · '+sampleTimeText(frames>1?frames*(m.loopCrossfade??0)/s.rate:0);
+        }else seam.textContent='';
+      });
+      numeric(knobs,'loopCrossfade',true,m=>m.playback==='loop'&&m.loopStyle!=='pingpong');
+      pointSettings=el('section','','configCard sampleSettings');
+      for(const [title,fields] of [['Playback',['start','end','loopIn','loopOut']],['Pitch & Velocity',['rootNote','keyTrack','velocityAmount']],['Amp Envelope',['sampleAttack','sampleDecay','sampleSustain','sampleRelease']]]){
+        const detail=el('div','','sampleParameters');pointSettings.append(el('h3',title),detail);
+        for(const name of fields)numeric(detail,name,false,m=>name.startsWith('loop')?m.playback==='loop':name!=='sampleRelease'||m.playback!=='once');
+      }
+    }else{
+      options.remove();toggle(knobs,'invertPolarity','Invert Polarity','反转左右声道的极性');
+    }
+  }else if(kind==='textModulator'){
+    const seedRow=el('div','','textSeedRow');
+    knobs.after(seedRow);
+    numeric(seedRow,'seed',false);
+    function historyButton(label,from,to){
+      const button=action(label,()=>editInspector(p=>{
+        const mod=modById(id,p);
+        if(!mod)return false;
+        const seeds=textSeedStack(mod,from);
+        if(!seeds.length)return false;
+        pushCurrentTextSeed(mod,to);
+        mod.seed=seeds.pop();
+        if(seeds.length)mod[from]=seeds;else delete mod[from];
+      }));
+      button.type='button';button.title=label+' Seed';button.setAttribute('aria-label',button.title);
+      updates.push(m=>{button.disabled=textSeedStack(m,from).length===0;});
+      return button;
+    }
+    const previous=historyButton('上一个','seedHistory','seedForward');
+    const next=historyButton('下一个','seedForward','seedHistory');
+    const shuffle=action('随机',()=>editInspector(p=>{
+      const mod=modById(id,p);
+      if(!mod)return false;
+      const draw=new Uint32Array(1);
+      do{crypto.getRandomValues(draw);}while((draw[0]&0x7fffffff)===(mod.seed??1));
+      pushCurrentTextSeed(mod,'seedHistory');
+      delete mod.seedForward;
+      mod.seed=draw[0]&0x7fffffff;
+    }));
+    shuffle.type='button';shuffle.title='随机换 Seed';shuffle.setAttribute('aria-label',shuffle.title);
+    seedRow.append(previous,next,shuffle);
+    bandView=createTextPanel(scope,options,save,current);
+    updates.push(bandView.update);
+  }else if(kind==='spectrumFollower'){
+    choice(options,'mode','Mode',[['level','Band Level'],['share','Band Share']],'level');
+    const cuts=el('div','','spectrumCuts');options.after(cuts);
+    const showLow=numeric(cuts,'lowHz',false),showHigh=numeric(cuts,'highHz',false);
+    pointSettings=el('section','','configCard spectrumRange');
+    pointSettings.append(el('h3','Band Level Range'));
+    const range=el('div','','modSectionBody');pointSettings.append(range);
+    numeric(range,'floorDb',false);numeric(range,'ceilingDb',false);
+    updates.push(m=>pointSettings.hidden=m.mode==='share');
+    bandView=createSpectrumBand(scope,id,(lo,hi)=>{showLow(lo);showHigh(hi);});
+    updates.push(bandView.update);
+  }else if(spec.curve){
     pointSettings=el('div','','configCard pointSettings');
     updates.push(createModCurve(scope,pointSettings,initial));
     if(kind==='segments'){
@@ -206,7 +478,7 @@ function createModPanel(initial,port){
       }
     }
   }else updates.push(m=>updateNodeTrace(scope,m));
-  if(kind==='trigger'||lfo||(spec.group==='Envelopes'&&kind!=='follower')){
+  if(kind==='trigger'||(lfo&&kind!=='random')||(spec.group==='Envelopes'&&!spec.audioTap)){
     triggerSettings=el('section','','configCard');
     triggerSettings.append(el('h3',kind==='trigger'?'Panel Triggers':'Legacy Trigger'));
     const gate=el('div','','modSectionBody');triggerSettings.append(gate);
@@ -216,7 +488,7 @@ function createModPanel(initial,port){
     updates.push(m=>{
       const buttons=state.patch.controls.filter(c=>c.type==='button').map(c=>[c.id,c.name]);
       const choices=kind==='trigger'?buttons:[['@play','Transport Start'],['@beat','Beat Pulse'],...buttons,
-        ...state.patch.mods.filter(n=>n.kind==='follower').map(n=>[n.id,n.name+' · Gate'])];
+        ...(state.patch.mods??[]).filter(n=>n.kind==='follower').map(n=>[n.id,n.name+' · Gate'])];
       triggerSettings.hidden=kind==='trigger'?(!buttons.length||m.mode==='free'):clocked(m)||!(m.phaseMode||m.gates.length);
       const next=JSON.stringify(choices);
       if(next!==signature){
@@ -246,11 +518,11 @@ function createModPanel(initial,port){
     }
   }
   function selectPanel(){
-    if(!nodeSelection.has(id)||nodeSelection.size>1){selectNodes([id],id);act(renderParams)();}
+    if(!mirrored&&(!nodeSelection.has(id)||nodeSelection.size>1)){selectNodes([id],id);act(renderParams)();}
   }
   element.addEventListener('pointerdown',e=>{if(e.button===0)selectPanel();},true);
   element.addEventListener('focusin',selectPanel);
-  element.oncontextmenu=e=>{if(e.target.closest('input,select'))e.stopPropagation();};
+  element.oncontextmenu=e=>{if(e.target.closest('input,textarea,select'))e.stopPropagation();};
   const showActivity=bandView?.showActivity??(spec.audio||spec.mixer?null:createLiveScope(scope,initial));
   return {element,showActivity,pointSettings,triggerSettings,update(m){for(const refresh of updates)refresh(m);}};
 
@@ -264,44 +536,86 @@ function createModPanel(initial,port){
   }
 }
 
+function createScopeSweep(layer){
+  // ScopeWindow supplies a min/max pair per 8 ms of audio. Keep each column at
+  // its time position and overwrite it on the next sweep.
+  const columns=128,binMs=8;
+  const peaks=facePart(layer,'path',{class:'livePeaks'}),line=facePart(layer,'path',{class:'liveLine'});
+  const point=facePart(layer,'circle',{r:1.65,class:'livePoint',visibility:'hidden'});
+  const points=[],ranges=[],pending=[];
+  let head=0,frame=0,clock=0;
+  function reset(){
+    cancelAnimationFrame(frame);frame=0;head=0;
+    points.length=ranges.length=pending.length=0;
+    line.setAttribute('d','');peaks.setAttribute('d','');point.setAttribute('visibility','hidden');
+  }
+  function paint(now){
+    frame=0;
+    if(document.hidden||!layer.isConnected){reset();return;}
+    const available=pending.length/2;
+    // Catch up after a delayed host reply without replaying a stale backlog.
+    const count=Math.min(available,Math.max(Math.floor((now-clock)/binMs),available-8));
+    if(count>0){
+      let x,y;
+      for(let i=0;i<count;++i){
+        x=(2+102*head/(columns-1)).toFixed(2);
+        const low=pending[2*i],high=pending[2*i+1];
+        y=((low+high)/2).toFixed(2);
+        points[head]=x+' '+y;ranges[head]=low===high?'':'M'+x+' '+low.toFixed(2)+'V'+high.toFixed(2);
+        head=(head+1)%columns;
+      }
+      pending.splice(0,count*2);
+      // Leave a small gap ahead of the cursor between successive sweeps.
+      const fresh=points.slice(0,head).join(' '),previous=points.slice(head+2).join(' ');
+      line.setAttribute('d',(fresh?'M'+fresh:'')+(previous?'M'+previous:''));
+      peaks.setAttribute('d',ranges.slice(0,head).join('')+ranges.slice(head+2).join(''));
+      faceAttrs(point,{cx:x,cy:y,visibility:'visible'});
+      clock=Math.min(now,clock+count*binMs);
+    }
+    if(pending.length)frame=requestAnimationFrame(paint);
+  }
+  return {reset,append(trace,normalize,now){
+    if(!trace.length)return;
+    for(const v of trace)pending.push(29-26*normalize(v));
+    if(pending.length>2*columns)pending.splice(0,pending.length-2*columns);
+    if(!frame){clock=now;frame=requestAnimationFrame(paint);}
+  }};
+}
+
 function createLiveScope(host,model){
-  const history=[],curve=modKinds[model.kind].curve,oscillator=modKinds[model.kind].group==='LFO';
-  let svg,layer,line,peaks,point,lastAudio=-Infinity,lastSignal=-Infinity;
+  const curve=modKinds[model.kind].curve,oscillator=modKinds[model.kind].group==='LFO';
+  let svg,layer,line,point,sweep,lastAudio=-Infinity,lastSignal=-Infinity;
   return (m,reading,rendered,now)=>{
     if(rendered)lastAudio=now;
     if(rendered&&(reading.signal||reading.gatePulse||reading.position>=0))lastSignal=now;
-    const active=now-lastAudio<160 && (curve?reading.position>=0:oscillator||now-lastSignal<1024);
+    const recent=now-lastAudio<160;
+    if(curve&&recent&&!rendered)return;
+    const active=recent && (curve?reading.position>=0:oscillator||now-lastSignal<1024);
     if(!active){
-      if(layer)layer.style.display='none';
-      host.classList.remove('liveScope');history.length=0;return;
+      if(layer&&host.classList.contains('liveScope')){
+        layer.style.display='none';host.classList.remove('liveScope');sweep?.reset();
+      }
+      return;
     }
+    if(!curve&&!reading.trace.length&&!host.classList.contains('liveScope'))return;
     if(svg!==host.firstElementChild){
       svg=host.firstElementChild;if(!svg)return;
       layer=facePart(svg,'g',{class:'liveScopeLayer','aria-hidden':'true'});
-      peaks=facePart(layer,'path',{class:'livePeaks'});line=facePart(layer,'path',{class:'liveLine'});
-      point=facePart(layer,'circle',{r:curve?2.7:1.65,class:'livePoint'});
+      if(curve){
+        line=facePart(layer,'path',{class:'liveLine'});point=facePart(layer,'circle',{r:2.7,class:'livePoint'});
+      }else sweep=createScopeSweep(layer);
     }
     layer.style.display='';host.classList.add('liveScope');
     const normalized=v=>{
       if(m.kind==='transfer' && m.inputRange && m.inputRange!=='bipolar')return bounded(m.inputRange==='reflect'?Math.abs(v):v,0,1);
-      return bounded(shaperIds.includes(m.kind)||(oscillator && m.bipolar!==false)?(v+1)/2:v,0,1);
+      return bounded(m.kind==='invert'||shaperIds.includes(m.kind)||(oscillator && m.bipolar!==false)?(v+1)/2:v,0,1);
     };
     if(curve){
       const bottom=svg.viewBox.baseVal.height-5;
       const x=6+208*reading.position,y=bottom-(bottom-5)*normalized(reading.positionValue);
       line.setAttribute('d','M'+x+' 5V'+bottom);faceAttrs(point,{cx:x,cy:y});return;
     }
-    if(!reading.trace.length && history.length)return;
-    history.push(...reading.trace);if(history.length>256)history.splice(0,history.length-256);
-    const y=v=>(29-26*normalized(v)).toFixed(2);
-    let path='',ranges='';
-    for(let i=0;i<history.length;i+=2){
-      const x=(104-102*(history.length-i-2)/254).toFixed(2),lo=history[i],hi=history[i+1];
-      path+=(i?'L':'M')+x+' '+y((lo+hi)/2);
-      if(hi!==lo)ranges+='M'+x+' '+y(lo)+'V'+y(hi);
-    }
-    line.setAttribute('d',path);peaks.setAttribute('d',ranges);
-    faceAttrs(point,{cx:104,cy:y(reading.value)});
+    sweep.append(reading.trace,normalized,now);
   };
 }
 
@@ -340,7 +654,7 @@ function createLevelFader(audio,read,write){
 
 function createMixerChannels(host,id,audio){
   const rows=new Map(),empty=el('span',audio?'Connect an audio output':'Connect a modulation output','mixerEmpty');host.append(empty);
-  const inputs=p=>audio?p.links:p.modRoutes??[];
+  const inputs=p=>audio?p.links:(p.modRoutes??[]).filter(r=>r.key==='mix');
   const value=r=>audio?r.gainDb??0:r.depth*100;
   return ()=>{
     const routes=inputs(state.patch).filter(r=>r.to===id),active=new Set();empty.hidden=!!routes.length;
@@ -490,6 +804,18 @@ function createModCurve(scope,body,initial){
     const coord=v=>bounded(grid?Math.round(v*grid)/grid:v,0,1);
     return {x:coord((p.x-6)/208),y:coord((bottom-p.y)/span)};
   }
+  function shiftPointMappings(p,index,delta){
+    if(kind!=='curve')return;
+    function shift(map,target){
+      if(target!==id||!/^point\d+$/.test(map.key))return true;
+      const i=Number(map.key.slice(5))-1;
+      if(delta<0&&i===index)return false;
+      if(i>=index){map.key='point'+(i+delta+1);map.label='Point Output '+(i+delta+1);}
+      return true;
+    }
+    for(const control of p.controls)control.maps=control.maps.filter(map=>shift(map,map.node));
+    if(p.modRoutes)p.modRoutes=p.modRoutes.filter(map=>shift(map,map.to));
+  }
   function insert(pt){
     return editInspector(p=>{
       const m=modById(id,p);if(!m||m.points.length>=64)return false;
@@ -503,6 +829,7 @@ function createModCurve(scope,body,initial){
       }
       m.points.forEach((_,index)=>rememberPosition(m.points,index));
       m.points.splice(i,0,{...pt,bend:0,origin:{x:pt.x,y:pt.y}});chosen=i;
+      shiftPointMappings(p,i,1);
       if(i<=m.loopStart)++m.loopStart;if(i<=m.loopEnd)++m.loopEnd;
     });
   }
@@ -527,6 +854,7 @@ function createModCurve(scope,body,initial){
       const m=modById(id,p);if(!m||i<=0||i>=m.points.length-1)return false;
       m.points.forEach((_,index)=>rememberPosition(m.points,index));
       m.points.splice(i,1);chosen=i-1;
+      shiftPointMappings(p,i,-1);
       if(i<=m.loopStart)m.loopStart=Math.max(0,m.loopStart-1);
       if(i<=m.loopEnd)m.loopEnd=Math.max(1,m.loopEnd-1);
       if(kind==='segments'){

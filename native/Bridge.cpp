@@ -175,6 +175,16 @@ public:
             return {};
         }
         if (cmd == "patch") return chain.patch();
+        if (cmd == "importSample") return chain.importSample(File(request["path"].toString()));
+        if (cmd == "snapSample") return chain.snapSample(request["asset"].toString(),request["value"],request["low"],request["high"]);
+        if (cmd == "stopSample") {chain.stopSample(request["id"].toString());return {};}
+        if (cmd == "historyChain") {
+            const auto prior=chain.summary();chain.restoreHistoryGraph(request["graph"]);
+            for(int i=0;i<prior.size();++i){
+                auto id=prior[i]["id"].toString();if(!chain.findSlot(id))canvasEditors.erase(id);
+            }
+            return {};
+        }
         if (cmd == "exportConnections") return chain.exportConnections();
 #ifndef RIGLOOM_HOSTED
         if (cmd == "declaredTypes") return declaredTypes(File(request["path"].toString()));
@@ -233,7 +243,17 @@ public:
             return result;
         }
         if (cmd == "add") chain.add(File(request["path"].toString()), (int) request["uid"], request["position"], request["outputPosition"], request["insertEdge"]);
-        else if (cmd == "remove") { auto id=chain.at(index).id;chain.remove(index);canvasEditors.erase(id); }
+        else if (cmd == "remove") {
+            if(request.hasProperty("ids")){
+                const auto* ids=request["ids"].getArray();
+                require(ids!=nullptr,"Expected routing node IDs.");
+                chain.removeNodes(*ids);
+                for(const auto& id:*ids)canvasEditors.erase(id.toString());
+                return object({{"chain",chain.summary()},{"patch",chain.patch()}});
+            }
+            const auto id=chain.at(index).id;
+            chain.removeNodes({id});canvasEditors.erase(id);
+        }
         else if (cmd == "move") chain.move(index, (int) request["to"]);
         else if (cmd == "bypass") chain.bypass(index, (bool) request["value"]);
         else if (cmd == "editor") {
@@ -241,6 +261,24 @@ public:
             auto owner=reinterpret_cast<HWND>(static_cast<intptr_t>((juce::int64)request["owner"]));
             canvasEditors.open(chain.findSlot(id),owner);
         } else if (cmd == "parameters") {
+            if((bool)request["builtinCatalog"]){
+                auto result=object({});
+                for(const auto& s:builtinControls){
+                    auto entry=object({{"key",s.key},{"name",s.name},{"min",s.low},{"max",s.high},
+                        {"scale",StringArray{"linear","log","toggle","integer","cut","point","choice","choice"}[(int)s.scale]}});
+                    if(s.scale==BuiltinControl::division || s.scale==BuiltinControl::triggerDivision){
+                        Array<var> values;for(double value:s.divisions())values.add(value);
+                        entry.getDynamicObject()->setProperty("choices",values);
+                    }
+                    for(const auto& kind:StringArray::fromTokens(s.kinds,"|","")){
+                        if(kind.isEmpty())continue;
+                        auto* catalog=result.getDynamicObject();
+                        if(!catalog->hasProperty(kind))catalog->setProperty(kind,Array<var>{});
+                        catalog->getProperty(kind).getArray()->add(entry);
+                    }
+                }
+                return result;
+            }
             Array<var> values;
             auto& params = chain.at(index).fx->getParameters();
             for (int i = 0; i < params.size(); ++i) {

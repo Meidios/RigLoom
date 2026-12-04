@@ -15,7 +15,7 @@ function panelPixel(value){return roundToStep(value,snapGrid.panel?gridStep:1);}
 function savedBounds(c,index){
   return c.bounds??{x:16+index%3*160,y:16+Math.floor(index/3)*160,width:144,height:144};
 }
-function panelItem(p,id){return p.controls.find(c=>c.id===id)??p.controlGroups?.find(g=>g.id===id)??p.regions?.find(r=>r.id===id)??p.analyzers?.find(m=>m.id===id)??p.texts?.find(t=>t.id===id);}
+function panelItem(p,id){return p.controls.find(c=>c.id===id)??p.controlGroups?.find(g=>g.id===id)??p.regions?.find(r=>r.id===id)??p.analyzers?.find(m=>m.id===id)??p.texts?.find(t=>t.id===id)??p.mirrors?.find(m=>m.id===id);}
 function visiblePanelControls(p){
   const groups=p.controlGroups??[];
   if(!groups.length)return p.controls;
@@ -30,6 +30,7 @@ function newPanelBounds(c,patch,point,box){
   let width=144,height=144;
   if(c.type==='slider'){const vertical=c.orientation==='vertical';width=vertical?112:208;height=vertical?192:112;}
   if(c.type==='vector'){width=192;height=216;}
+  if(c.type==='sharingan'){width=320;height=288;}
   if(c.type==='text'){width=c.kind==='label'?176:240;height=c.kind==='label'?32:104;}
   if(c.type==='button'){width=128;height=112;}
   if(c.channels){width=c.type==='button'?184:240;height=(c.channels===4?2:1)*(c.type==='slider'?150:c.type==='knob'?106:72)+40;}
@@ -43,7 +44,7 @@ function newPanelBounds(c,patch,point,box){
   if(region){width=352;height=256;}
   const at=(x,y)=>({x:bounded(panelPixel(x),0,panelMaxPosition),y:bounded(panelPixel(y),0,panelMaxPosition),width,height});
   if(point)return at(point.x,point.y);
-  const controlRects=visiblePanelControls(patch).map(savedBounds).concat((patch.analyzers??[]).map(m=>m.bounds),(patch.texts??[]).map(t=>t.bounds)),regionRects=regions.map(r=>r.bounds);
+  const controlRects=visiblePanelControls(patch).map(savedBounds).concat((patch.analyzers??[]).map(m=>m.bounds),(patch.texts??[]).map(t=>t.bounds),(patch.mirrors??[]).map(m=>m.bounds)),regionRects=regions.map(r=>r.bounds);
   function freeSpace(obstacles,left,top,right,bottom){
     const occupied=obstacles.slice().sort((a,b)=>a.x-b.x);
     const rows=new Set([top,...occupied.map(r=>Math.ceil((r.y+r.height+8)/gridStep)*gridStep).filter(y=>y>top)]);
@@ -70,13 +71,15 @@ function newPanelBounds(c,patch,point,box){
   }
   panelRenderer?.viewport.capture();
   const view=canvasViews.panel,left=Math.max(0,panelPixel(view.x+16)),top=Math.max(0,panelPixel(view.y+16));
-  const right=Math.max(left+width,view.x+box.clientWidth/view.scale-16);
+  // In Routing-only view the hidden Panel will occupy the current canvas width when opened.
+  const viewportWidth=box.clientWidth||$('chain').clientWidth;
+  const right=Math.max(left+width,view.x+viewportWidth/view.scale-16);
   return freeSpace(region?regionRects:controlRects.concat(regionRects),left,top,right,Infinity);
 }
 function resetSurfaceCanvas(){
   panelRenderer?.destroy();panelRenderer=null;Object.assign(canvasViews.panel,{x:0,y:0,scale:1});
   selectedChannelId=null;
-  const first=(state.patch&&visiblePanelControls(state.patch)[0]?.id)??state.patch?.analyzers?.[0]?.id??state.patch?.texts?.[0]?.id??state.patch?.regions?.[0]?.id;
+  const first=(state.patch&&visiblePanelControls(state.patch)[0]?.id)??state.patch?.analyzers?.[0]?.id??state.patch?.texts?.[0]?.id??state.patch?.mirrors?.[0]?.id??state.patch?.regions?.[0]?.id;
   setPanelSelection(first?[first]:[]);
 }
 function panelLayoutFields(box,c){
@@ -123,6 +126,7 @@ function createSurfaceCanvas(box){
   function place(entry,r){
     entry.rect=r;
     const style=entry.card.style;style.left=r.x+'px';style.top=r.y+'px';style.width=r.width+'px';style.height=r.height+'px';
+    if(entry.mirror){entry.mirror.update();scheduleCanvasEditors();}
   }
   function paintSelection(){
     world.classList.toggle('multiSelect',panelSelection.size>1);
@@ -307,6 +311,8 @@ function createSurfaceCanvas(box){
     card.dataset.control=c.id;title.type='button';card.append(title);
     if(region){
       title.id='region-'+c.id;card.setAttribute('aria-labelledby',title.id);
+    }else if(c.kind==='sharingan'){
+      entry.mirror=createSharingan(card,c);
     }else if(isPanelText(c)){
       card.classList.add('panelText',c.kind==='label'?'panelLabel':'panelComment');
       entry.textBody=el('span','','textBody');title.append(entry.textBody);
@@ -350,20 +356,21 @@ function createSurfaceCanvas(box){
   }
   function update(cameraCaptured=false){
     if(!cameraCaptured)viewport.capture();
-    const {regions=[],analyzers=[],texts=[]}=state.patch,items=[...regions,...visiblePanelControls(state.patch),...analyzers,...texts],ids=new Set(items.map(c=>c.id));
+    const {regions=[],analyzers=[],texts=[],mirrors=[]}=state.patch,items=[...regions,...visiblePanelControls(state.patch),...analyzers,...texts,...mirrors],ids=new Set(items.map(c=>c.id));
     const bypassed=new Set(state.chain.filter(node=>node.bypass).map(node=>node.id));
     const targets=new Set((state.patch.modRoutes??[]).filter(r=>r.depth!==0&&!bypassed.has(r.to)).map(r=>JSON.stringify([r.to,r.key])));
     meterEntries=[];analysisEntries=[];vectorEntries=[];
     hint.hidden=items.length>0;
     if([...panelSelection].some(id=>!ids.has(id)))setPanelSelection([...panelSelection].filter(id=>ids.has(id)));
     for(const [id,entry] of cards)if(!ids.has(id)){removeCard(entry);cards.delete(id);drafts.delete(id);}
-    const faceSignature=c=>[c.id,c.type,c.kind,c.min,c.max,c.orientation,c.buttonMode,c.vectorMode];
+    const faceSignature=c=>[c.id,c.type,c.kind,c.min,c.max,c.orientation,c.buttonMode,c.vectorMode,c.kind==='sharingan'?c.source:null];
     items.forEach((c,i)=>{
       const region=i<regions.length,signature=region?'region':JSON.stringify(c.members?c.members.map(id=>faceSignature(panelItem(state.patch,id))):faceSignature(c));
       let entry=cards.get(c.id);
       if(!entry||entry.signature!==signature){if(entry)removeCard(entry);entry=makeCard(c,signature,region);cards.set(c.id,entry);}
       Object.assign(entry.model,c,{color:c.color});
-      if(entry.textBody){
+      if(entry.mirror)entry.title.textContent=entry.mirror.name();
+      else if(entry.textBody){
         entry.textBody.textContent=c.text||panelTextName(c);
         entry.title.title=panelTextName(c)+' · 双击编辑文字，拖动移动';
         entry.title.setAttribute('aria-label',c.text||panelTextName(c));
@@ -422,7 +429,10 @@ function createSurfaceCanvas(box){
       else entry.face.element.removeAttribute('title');
     }
   }
-  return {viewport,update,point,editText,paintSelection,showMeters,openKeyboardMenu,cancelDrag:()=>cancelGesture?.(),
+  return {viewport,update,point,editText,paintSelection,showMeters,
+    showMirrors(status){for(const e of cards.values())e.mirror?.activity(status);},
+    updateMirrorSource(id){for(const e of cards.values())if(e.mirror&&e.model.source===id)e.mirror.update();},
+    get hasMirrors(){return !!state.patch.mirrors?.some(m=>modById(m.source));},openKeyboardMenu,cancelDrag:()=>cancelGesture?.(),
     get isDragging(){return !!cancelGesture;},get hasMeters(){return meterEntries.length>0||analysisEntries.length>0||vectorEntries.length>0;},
     destroy(){viewport.destroy();cancelGesture?.();for(const e of cards.values())removeCard(e);}};
 }

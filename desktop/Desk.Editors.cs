@@ -21,7 +21,7 @@ public partial class Desk {
 
     // Native plug-in children receive their own Win32 input, outside the WebView DOM.
     void FilterEditorInput(ref MSG msg, ref bool handled) {
-        if (handled || !ready || closing) return;
+        if (handled || !ready || closing || mirrorRuntime) return;
         const int mouseWheel = 0x020a, control = 0x0008;
         if (msg.message == mouseWheel || (CanvasWheel != 0 && msg.message == CanvasWheel)) {
             long keys = msg.wParam.ToInt64();

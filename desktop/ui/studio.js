@@ -4,6 +4,17 @@ const bridge = window.chrome.webview;
 const pending = new Map();
 let serial = 0, selected = -1, loading = false;
 let state = { name: '', dirty: false, modules: [], categoryLanguage:'en', chain: [] };
+const historySession=crypto.randomUUID();
+let gestureNumber=0,historyPointer=false;
+const historyGroup=()=>historyPointer || document.activeElement?.matches('input:not([type=range]),textarea')
+  ?historySession+'/'+gestureNumber:'';
+document.addEventListener('pointerdown',()=>{++gestureNumber;historyPointer=true;},true);
+for(const end of ['pointerup','pointercancel'])window.addEventListener(end,()=>{historyPointer=false;});
+window.addEventListener('blur',()=>{historyPointer=false;});
+document.addEventListener('focusin',()=>{if(!historyPointer)++gestureNumber;},true);
+document.addEventListener('keydown',e=>{
+  if(!e.target.matches?.('input:not([type=range]),textarea') || e.ctrlKey || e.key==='Enter')++gestureNumber;
+},true);
 function request(cmd, args = {}) {
   const id = ++serial;
   return new Promise((resolve, reject) => {
@@ -29,6 +40,8 @@ bridge.addEventListener('message', ({data}) => {
   } else if (data.presetSaved) {
     $('title').textContent=state.name=data.presetSaved;
     state.dirty=false; $('dirty').hidden=true;
+  } else if (data.historyShortcut) {
+    act(()=>replayHistory(data.historyShortcut))();
   } else if (data.saveShortcut) {
     saveSnapshot(data.saveShortcut);
   } else if (data.editorNotice) { notice(data.editorNotice); }
@@ -65,10 +78,50 @@ function icon(name) { const node=el('i'); paintIcon(node,name); node.setAttribut
 function button(label, name, action) {
   const b=el('button','','icon'); b.title=label; b.setAttribute('aria-label',label); b.append(icon(name)); b.onclick=act(action); return b;
 }
+function bypassButton(id,pressed){
+  const b=button('Bypass','power',async()=>{
+    b.disabled=true;
+    try{
+      if(modById(id))await editInspector(p=>{
+        const mod=modById(id,p);if(!mod)return false;
+        mod.bypass=!mod.bypass;
+      });
+      else await queueGraphEdit(async session=>{
+        const index=session.chain.findIndex(slot=>slot.id===id);if(index<0)return;
+        const chain=await request('bypass',{index,value:!session.chain[index].bypass});
+        if(state!==session)return;
+        state.chain=chain;
+        if(sharinganRuntime){runtimeMirrors.update();return;}
+        modified();renderChain();await paintInspector();
+      });
+    }finally{b.disabled=false;}
+  });
+  b.classList.add('bypass');b.setAttribute('aria-pressed',String(!!pressed));return b;
+}
 function empty(symbol, title, hint) {
   const box=el('div','','empty'); box.append(icon(symbol),el('h3',title)); if(hint)box.append(el('p',hint)); return box;
 }
 function modified() { state.dirty=true; $('dirty').hidden=false; }
+function replayHistory(cmd){
+  if(!state.patch || document.querySelector('dialog[open]'))return;
+  document.activeElement?.blur();releaseSurfaceTriggers();
+  return queueGraphEdit(async session=>{
+    const result=await request(cmd);
+    if(state!==session)return;
+    state.chain=result.chain;state.patch=result.patch;state.dirty=result.dirty;
+    $('dirty').hidden=!state.dirty;notice();
+    updateFloatingEditors(result.floatingEditors);
+    const ids=new Set(['IN','OUT',systemId('controller'),systemId('analyzer'),...state.chain.map(n=>n.id),...(state.patch.mods??[]).map(m=>m.id)]);
+    selectNodes([...nodeSelection].filter(id=>ids.has(id)));
+    setPanelSelection([...panelSelection].filter(id=>panelItem(state.patch,id)));
+    renderPatch();await paintInspector();
+  });
+}
+document.addEventListener('keydown',e=>{
+  if(e.defaultPrevented || e.isComposing || !e.ctrlKey || e.altKey || e.metaKey || e.key.toLowerCase()!=='z'
+      || document.querySelector('dialog[open]') || e.target.matches?.('input[type=search],#search,[contenteditable=true]'))return;
+  e.preventDefault();act(()=>replayHistory(e.shiftKey?'redo':'undo'))();
+});
 async function inspect(path,name,point,insertEdge=null) {
   if (loading) return;
   const session=state;
@@ -116,19 +169,13 @@ async function paintInspector(pendingEdits) {
   $('inspectorTitle').textContent='Plugin Connections';
   const head=el('div','','paramHead'); head.append(el('h3',slot.name),el('div',slot.vendor,'meta'));
   const open=button('','plugin-panel',async()=>{
-    if(showNodePanels&&!floatingEditors.has(slot.id)&&!nodeEditorSizes.get(slot.id)?.error){locateNodeEditor(slot.id);return;}
+    if(nodePanelExpanded(slot.id)&&!floatingEditors.has(slot.id)&&!nodeEditorSizes.get(slot.id)?.error){locateNodeEditor(slot.id);return;}
     await openFloatingEditor(slot.id);
   });
   open.id='inspectorEditor';open.dataset.node=slot.id;
   updateEditorAction(open);head.append(open);
-  const bypass=button('Bypass','power',async()=>{
-    bypass.disabled=true;
-    try { state.chain=await request('bypass',{index,value:!slot.bypass});modified();renderChain();await renderParams(); }
-    finally { bypass.disabled=false; }
-  });
-  bypass.classList.add('bypass');
-  bypass.setAttribute('aria-pressed',String(slot.bypass));
-  const remove=button('移除节点','trash-2',()=>deletePluginNode(slot.id));
+  const bypass=bypassButton(slot.id,slot.bypass);
+  const remove=button('移除节点','trash-2',()=>deleteGraphNodes([slot.id]));
   head.append(bypass,remove); box.append(head);
   const updateConnections=pluginConnections(box,slot.id),updateMappings=existingModEditor(box,slot.id);
   refreshInspectorValues=()=>{updateConnections();updateMappings();};
@@ -211,6 +258,7 @@ saveTools.onkeydown=e=>{
 document.addEventListener('pointerdown',e=>{if (!saveTools.contains(e.target)) showSaveMenu(false);},true);
 window.addEventListener('blur',()=>showSaveMenu(false));
 window.addEventListener('keydown',e=>{
+  if(sharinganRuntime)return;
   if (e.key==='Escape' && !saveMenu.hidden) {
     if (saveMenu.contains(document.activeElement)) saveTrigger.focus();
     showSaveMenu(false);
@@ -268,9 +316,11 @@ $('cancel').onclick=()=>$('classes').close();
 $('libraryToggle').onclick=()=>$('library').classList.toggle('open');
 document.addEventListener('pointerdown',e=>{if(!e.target.closest('#library,#libraryToggle,#libraryDialog'))$('library').classList.remove('open');});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!document.querySelector('dialog[open]'))$('library').classList.remove('open');});
-initPatch();
+if(sharinganRuntime)initNodeEditors();else initPatch();
 (async()=>{
   try {
+    builtinControlCatalog=await request('parameters',{builtinCatalog:true});
+    if(sharinganRuntime){await startSharinganRuntime();return;}
     await apply(await request('ready'),true);
     await waitForCanvasPaint();
     await request('editorPresented');

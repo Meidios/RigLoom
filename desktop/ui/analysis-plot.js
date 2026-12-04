@@ -32,6 +32,7 @@ function analysisPlot(kind){
     function label(text,x,y){
       const span=el('span',text,'plotLabel');
       span.style.left=x+'%';span.style.top=y+'%';element.append(span);labels.push(span);
+      return span;
     }
     if(scope){
       for(const y of [25,50,75])lines+='M0 '+y+'H1000';
@@ -42,7 +43,9 @@ function analysisPlot(kind){
       }
       for(const hz of [100,1000,10000])if(hz<maxHz){
         const x=Math.log(hz/20)/Math.log(maxHz/20);
-        lines+='M'+(x*1000)+' 0V100';label(hz===100?'100':hz===1000?'1k':'10k',x*100,100);
+        lines+='M'+(x*1000)+' 0V100';
+        const tick=label(frequencyText(hz),x*100,100);tick.classList.add('plotFrequency');
+        tick.style.transform='translate(-'+(100*x)+'%,-100%)';
       }
     }
     grid.setAttribute('d',lines);

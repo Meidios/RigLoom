@@ -2,7 +2,7 @@
 
 const systemNames={controller:'Controller',analyzer:'Analyzer'};
 const signalNames={audio:'Audio',midi:'MIDI',mod:'Modulation',gate:'Gate / Reset',control:'Control Mapping'};
-const portSignal={audio:'audio',midi:'midi',tap:'audio',analysis:'audio',value:'mod',target:'mod',gate:'gate',reset:'gate',control:'control',mapping:'control'};
+const portSignal={audio:'audio',midi:'midi',tap:'audio',analysis:'audio',value:'mod',target:'mod',parameter:'mod',gate:'gate',reset:'gate',control:'control',mapping:'control'};
 let armedChannel=null,cancelWireGesture=null,choosingControlTarget=false;
 
 function systemId(kind){
@@ -20,7 +20,7 @@ function defaultSystemPosition(kind){
   const first=state.patch.controllerPosition??defaultSystemPosition('controller');
   return {x:24,y:Math.min(nodePositionLimit,Math.max(280,first.x<210?first.y+80+Math.max(1,ioItems('controller').length)*24:280))};
 }
-function targetForControl(id){return !!id && (state.chain.some(n=>n.id===id)||modById(id)?.kind==='wavetable');}
+function targetForControl(id){return !!id && (state.chain.some(n=>n.id===id)||!!builtinControlCatalog[modById(id)?.kind]);}
 function setControlTargets(on){
   if(choosingControlTarget===on)return;
   choosingControlTarget=on;
@@ -61,7 +61,7 @@ function updateSystemNode(node,kind,port){
 }
 function showSystemInspector(box,kind){
   const items=ioItems(kind),isOutput=kind==='controller',card=el('div','','configCard');
-  card.append(el('h3',systemNames[kind]),el('p',isOutput?'Drag a control output onto an effect to select a parameter.':'Connect an audio output to an analyzer input.','meta'));
+  card.append(el('h3',systemNames[kind]),el('p',isOutput?'Drag a control output onto an effect or built-in module to select a parameter.':'Connect an audio output to an analyzer input.','meta'));
   for(const item of items)card.append(action(item.name,()=>editIoItem(item.controlId??item.id)));
   card.append(action('打开应用面板',()=>activateView('panel')));box.append(card);
 }
@@ -164,7 +164,7 @@ async function chooseMappedParameter(channel,node,x,y,modSource=null,existing=nu
         if(existing){
           const r=routes.find(r=>r.from===modSource&&r.to===node&&r.key===existing.key);
           if(!r)return false;r.key=param.key;r.label=param.name;
-        }else routes.push({from:modSource,to:node,key:param.key,label:param.name,depth:defaultModDepth(node,p)});
+        }else routes.push({from:modSource,to:node,key:param.key,label:param.name,depth:defaultModDepth(node,param.key)});
       });
       if(parameterButton && document.activeElement===document.body)parameterButton(param.key)?.focus({preventScroll:true});
       return;
@@ -187,7 +187,7 @@ async function chooseMappedParameter(channel,node,x,y,modSource=null,existing=nu
     if(matches.length>limit)list.append(action('Show More Parameters',()=>{
       const at=limit;limit+=80;fill();list.children[at]?.focus();
     }));
-    if(!matches.length)list.append(el('p',query?'No matching parameters':'This plugin has no mappable parameters','meta'));
+    if(!matches.length)list.append(el('p',query?'No matching parameters':'This node has no mappable parameters','meta'));
     place();
   }
   search.oninput=()=>{limit=80;list.scrollTop=0;fill();};
@@ -202,6 +202,6 @@ async function chooseMappedParameter(channel,node,x,y,modSource=null,existing=nu
   };
   menu.onfocusout=e=>{if(e.relatedTarget && !menu.contains(e.relatedTarget) && valid())closeGraphMenu();};
   place();search.focus({preventScroll:true});
-  try{all=await destinationParameters(node);if(modSource)all=all.filter(p=>p.automatable!==false);if(valid())fill();}
+  try{all=await destinationParameters(node,!!modSource);if(modSource)all=all.filter(p=>p.automatable!==false);if(valid())fill();}
   catch(error){if(valid()){list.replaceChildren(el('p',error.message,'meta'));place();}}
 }

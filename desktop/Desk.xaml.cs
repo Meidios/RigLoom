@@ -65,6 +65,9 @@ public partial class Desk : Window {
         if (ready) Send(new { exitEdit = true });
         else engine.Call(new { cmd = "exitEdit" });
     }
+    internal void RequestHistory(bool redo) {
+        if (ready) Send(new { historyShortcut = redo ? "redo" : "undo" });
+    }
     internal void DisposeEditor() {
         closing = true;
         editorLifetime.Cancel(); editorLifetime.Dispose(); settingsWindow?.Close();
@@ -127,12 +130,13 @@ public partial class Desk : Window {
         DwmSetWindowAttribute(hwnd, 35, ref caption, 4);
     }
     Task? loadingLibrary;
-    bool navigated;
+    bool navigated, mirrorRuntime;
+    string WorkspaceUrl => Origin + (mirrorRuntime?"/index.html?sharingan":"/index.html");
     internal void ActivateWorkspace() {
         if (closing || navigated || Web.CoreWebView2 == null) return;
         navigated = true;
-        loadingLibrary = LoadLibrary();
-        Web.CoreWebView2.Navigate(Origin + "/index.html");
+        if(!mirrorRuntime)loadingLibrary = LoadLibrary();
+        Web.CoreWebView2.Navigate(WorkspaceUrl);
     }
     async void InitWeb(object sender, RoutedEventArgs e) {
         Layout.Loaded -= InitWeb;
@@ -149,7 +153,7 @@ public partial class Desk : Window {
             Web.ZoomFactor = 1;
             core.NewWindowRequested += (_, args) => args.Handled = true;
             core.NavigationStarting += (_, args) => {
-                args.Cancel = args.Uri != Origin + "/index.html";
+                args.Cancel = args.Uri != WorkspaceUrl;
                 if (!args.Cancel && ready) engine.Call(new { cmd = "canvasEditors", enabled = false });
             };
             core.ProcessFailed += (_, args) => {
@@ -158,6 +162,7 @@ public partial class Desk : Window {
             };
             core.WebMessageReceived += Receive;
             var boot = engine.Call(new { cmd = "editorBoot" })!;
+            mirrorRuntime=(bool?)boot["sharingan"]==true;
             ApplyTheme((bool)boot["dark"]!);
             if ((bool)boot["active"]!) ActivateWorkspace();
         } catch (Exception ex) { if (!closing) EndFailedView(ex.Message); }
@@ -170,7 +175,7 @@ public partial class Desk : Window {
     }
     void Send(object payload) { if (!closing) Web.CoreWebView2?.PostWebMessageAsJson(JsonSerializer.Serialize(payload)); }
     async void Receive(object? sender, CoreWebView2WebMessageReceivedEventArgs args) {
-        if (args.Source != Origin + "/index.html") return;
+        if (args.Source != WorkspaceUrl) return;
         var req = JsonNode.Parse(args.WebMessageAsJson)!.AsObject();
         int id = (int)req["request"]!; string cmd = (string)req["cmd"]!;
         // Let WebView2 finish its callback before a native file picker enters a modal loop.
@@ -269,9 +274,9 @@ public partial class Desk : Window {
         switch (cmd) {
             case "ready":
                 if (!ready) {
-                    await (loadingLibrary ??= LoadLibrary());
+                    if(!mirrorRuntime)await (loadingLibrary ??= LoadLibrary());
                     ready = true;
-                    _ = CheckStartupUpdate();
+                    if(!mirrorRuntime)_ = CheckStartupUpdate();
                     var context = engine.Call(new { cmd = "editContext" })!;
                     dirty = (bool?)context["dirty"] == true;
                     suggestedName = (string?)context["name"] is { Length: > 0 } title ? title : "未命名快照";
@@ -281,6 +286,10 @@ public partial class Desk : Window {
                 return State();
             case "editorPresented": case "editorError": case "exitEdit": return engine.Call(req);
             case "settings": SettingsClick(this, new RoutedEventArgs()); return null;
+            case "chooseSample": {
+                var dialog = new OpenFileDialog { Title = "加载采样", Filter = "Audio (*.wav, *.aif, *.aiff, *.flac, *.ogg)|*.wav;*.aif;*.aiff;*.flac;*.ogg" };
+                return dialog.ShowDialog(this) == true ? engine.Call(new { cmd = "importSample", path = dialog.FileName }) : null;
+            }
             case "scan": StartScan(ScanMode.Incremental); return null;
             case "inspect": {
                 string path = (string)req["path"]!;
@@ -317,12 +326,12 @@ public partial class Desk : Window {
                 if (cmd == "canvasEditors" && (bool?)req["enabled"] == true) {
                     // Only the host chooses the HWND that may receive native child windows.
                     req["parent"] = Web.Handle.ToInt64();
-                    if (req["items"] is JsonArray items && items.Any(item => item?["clip"] != null)) TrackEditorChanges();
+                    if (!mirrorRuntime && req["items"] is JsonArray items && items.Any(item => item?["clip"] != null)) TrackEditorChanges();
                 }
                 var result = engine.Call(req);
                 if (result?["changed"] is JsonArray changes && changes.Count > 0) {
                     // Some controllers notify the host when their view attaches, even when the saved audio state is identical.
-                    CheckEditorChanges();
+                    if(!mirrorRuntime)CheckEditorChanges();
                 }
                 if (result != null) result["dirty"] = dirty;
                 return result;
@@ -333,11 +342,17 @@ public partial class Desk : Window {
                 engine.Call(req);
                 return engine.Call(new { cmd = "floatingEditors" });
             }
+            case "undo": case "redo": {
+                var result = engine.Call(req)!;
+                dirty = (bool)result["dirty"]!;
+                if (!dirty && CheckEditorChanges()) result["dirty"] = true;
+                return result;
+            }
             case "editPatch": case "controlValue": case "add": case "pasteNodes": case "duplicateNodes": case "remove": case "move": case "bypass": case "parameter": {
                 var result = engine.Call(req);
                 dirty = true; return result;
             }
-            case "modGate": case "modStatus": case "graphStatus": case "panelMeters": case "copyNodes": case "patch": case "parameters": return engine.Call(req);
+            case "snapSample": case "stopSample": case "modGate": case "modStatus": case "graphStatus": case "panelMeters": case "copyNodes": case "patch": case "parameters": return engine.Call(req);
             default: throw new InvalidOperationException("未知操作。");
         }
     }

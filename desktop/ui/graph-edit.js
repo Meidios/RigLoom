@@ -43,15 +43,18 @@ function selectAllGraphNodes() {
   selectNodes([...$('chain').querySelectorAll('.patchNode')].map(node=>node.dataset.node));
   return renderParams();
 }
-function deletePluginNode(id) {
+function deleteGraphNodes(ids) {
   return queueGraphEdit(async session=>{
-    const index=session.chain.findIndex(slot=>slot.id===id);
-    if(index<0)return;
-    const chain=await request('remove',{index});
-    const patch=await request('patch');
+    const targets=ids.filter(id=>modById(id)||session.chain.some(slot=>slot.id===id));
+    if(!targets.length)return;
+    const {chain,patch}=await request('remove',{ids:targets});
     if(state!==session)return;
+    const active=selectedMod??session.chain[selected]?.id;
     state.chain=chain;state.patch=patch;
-    if(nodeSelection.has(id))selectNodes([...nodeSelection].filter(selectedId=>selectedId!==id));
+    if(!selectedWire){
+      const remaining=[...nodeSelection].filter(id=>!targets.includes(id));
+      selectNodes(remaining,remaining.includes(active)?active:undefined);
+    }
     modified();renderPatch();await paintInspector();
   });
 }
@@ -143,7 +146,7 @@ function initGraphCommands() {
   document.addEventListener('keydown',e=>{
     if(e.defaultPrevented||e.isComposing)return;
     if(view!=='map'||document.querySelector('dialog[open]'))return;
-    if(e.target.closest?.('.modPanel input,.modPanel select,.modPanel button,.modPanel summary'))return;
+    if(e.target.closest?.('.modPanel input,.modPanel textarea,.modPanel select,.modPanel button,.modPanel summary'))return;
     if(e.key==='Escape'){clearWireSource();updateWireHint();return;}
     if(graphMenu?.matches('.parameterMenu')&&graphMenu.contains(e.target))return;
     if(!(e.target===document.body||box.contains(e.target)||graphMenu?.contains(e.target)))return;
@@ -154,10 +157,9 @@ function initGraphCommands() {
       if(e.key.toLowerCase()==='v')command=()=>insertGraphNodes();
       if(e.key.toLowerCase()==='d'){e.preventDefault();if(selectedEffects().length)command=()=>insertGraphNodes({duplicate:true});}
     }else if(e.key==='Delete'&&selectedWire)command=disconnect;
-    else if(e.key==='Delete'&&nodeSelection.size===1){
-      const [id]=nodeSelection;
-      if(modById(id))command=()=>removeMod(id);
-      else if(state.chain.some(slot=>slot.id===id))command=()=>deletePluginNode(id);
+    else if(e.key==='Delete'){
+      const ids=selectedEffects().map(node=>node.dataset.node);
+      if(ids.length)command=()=>deleteGraphNodes(ids);
     }
     if(command){e.preventDefault();closeGraphMenu();if(!e.repeat)act(command)();}
   });
@@ -287,7 +289,7 @@ function bindNodeGestures(node,title,id,redraw,positionDrafts) {
 function bindCanvasGestures(box,world,nodes,redraw) {
   const frame=world.parentElement;
   function pickArmed(e){
-    if(!armedChannel||sourceKind!=='control'||e.button!==0)return;
+    if(!armedChannel||sourceKind!=='control'||e.button!==0||e.target.closest('.bypass,.editorDisclosure'))return;
     const target=e.target.closest('.patchNode');
     if(!targetForControl(target?.dataset.node))return;
     e.stopPropagation();e.preventDefault();const r=target.getBoundingClientRect();
@@ -316,14 +318,12 @@ function bindCanvasGestures(box,world,nodes,redraw) {
       items.push(['Disconnect','Del',true,disconnect]);
     }else{
       if(node&&!nodeSelection.has(node.dataset.node))selectNodes([node.dataset.node],node.dataset.node);
-      const canCopy=selectedEffects().length>0;
+      const ids=selectedEffects().map(selected=>selected.dataset.node),canCopy=ids.length>0;
+      if(node&&canCopy)items.push(['添加到 Panel','',true,()=>addSurfacePreset(sharinganPreset,undefined,ids)]);
       if(node||canCopy)items.push(['复制','Ctrl+C',canCopy,copySelection]);
       items.push(['粘贴','Ctrl+V',!!copiedLayout,()=>insertGraphNodes({point})]);
       if(node||canCopy)items.push(['创建副本','Ctrl+D',canCopy,()=>insertGraphNodes({duplicate:true})]);
-      const id=node?.dataset.node;
-      const shortcut=nodeSelection.size===1?'Del':'';
-      if(modById(id))items.push(['删除',shortcut,true,()=>removeMod(id)]);
-      else if(state.chain.some(slot=>slot.id===id))items.push(['删除',shortcut,true,()=>deletePluginNode(id)]);
+      if(ids.length)items.push(['删除','Del',true,()=>deleteGraphNodes(ids)]);
     }
     items.push(['全选','Ctrl+A',true,selectAllGraphNodes]);
     showCanvasMenu(e,box,items);await renderParams();

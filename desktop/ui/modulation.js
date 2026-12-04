@@ -1,14 +1,20 @@
 'use strict';
 
 const modKinds={
+  sampler:{name:'Sampler',group:'Samplers',audio:true,sampler:true,knobs:['sampleGain','tune','velocityAmount']},
+  tinySampler:{name:'Tiny Sampler',group:'Samplers',audio:true,sampler:true,knobs:['sampleGain']},
+  textModulator:{name:'Text Modulator',group:'Modulation Utilities',knobs:['glide','chaos']},
+  invert:{name:'Invert',group:'Modulation Utilities',knobs:[]},
   trigger:{name:'Trigger',group:'Triggers',knobs:[]},
   adsr:{name:'ADSR',group:'Envelopes',knobs:['attack','decay','sustain','release']},
   ad:{name:'AD',group:'Envelopes',knobs:['attack','decay']},ar:{name:'AR',group:'Envelopes',knobs:['attack','release']},
   segments:{name:'Segments',group:'Envelopes',knobs:['duration'],curve:true},
-  follower:{name:'Follower',group:'Envelopes',knobs:['followerSmooth','threshold','hysteresis','hold']},
+  spectrumFollower:{name:'Spectrum Follower',group:'Envelopes',audioTap:true,knobs:['attack','spectrumRelease']},
+  follower:{audioTap:true,name:'Follower',group:'Envelopes',knobs:['followerSmooth','threshold','hysteresis','hold']},
   lfo:{name:'LFO',group:'LFO',knobs:['rate','phase']},curves:{name:'Curves',group:'LFO',knobs:['rate','phase'],curve:true},
   wavetable:{name:'Wavetable LFO',group:'LFO',knobs:['rate','phase','index']},
   sh:{name:'Sample & Hold LFO',group:'LFO',knobs:['rate','smooth']},
+  random:{name:'Random',group:'LFO',knobs:['randomSlew','correlation','amount']},
   chebyshev:{name:'Chebyshev',group:'Shaper',knobs:['order']},
   distortion:{name:'Distortion',group:'Shaper',knobs:['drive']},
   hardClip:{name:'Hard Clip',group:'Shaper',knobs:['drive']},
@@ -17,22 +23,22 @@ const modKinds={
   transfer:{name:'Transfer',group:'Shaper',curve:true,knobs:['transferDrive']},
   curve:{name:'Curve',group:'Shaper',curve:true,knobs:[]},
   utility:{name:'Utility',group:'Audio Utilities',audio:true,knobs:['volumeDb','gainDb','pan','stereoWidth']},
-  gain:{name:'Gain',group:'Audio Utilities',audio:true,knobs:['gainDb']},
+  gain:{name:'VCA',group:'Audio Utilities',audio:true,knobs:['gainDb']},
   msSplit:{name:'MS Split',group:'Audio Utilities',audio:true,split:true,knobs:[]},
   lrSplit:{name:'LR Split',group:'Audio Utilities',audio:true,split:true,knobs:[]},
   bandSplit:{name:'Freq Band Split',group:'Audio Utilities',audio:true,split:true,knobs:[]},
   audioMixer:{name:'Audio Mixer',group:'Mixers',audio:true,mixer:true,knobs:[]},modMixer:{name:'Modulation Mixer',group:'Mixers',mixer:true,knobs:[]}
 };
 const modDragType='application/x-snapshot-modulator';
-const portNames={audio:'Audio',midi:'MIDI',value:'Modulation',target:'Modulation Target',mapping:'Control Mapping',tap:'Audio Tap',gate:'Gate',reset:'Gate / Reset'};
+const portNames={audio:'Audio',midi:'MIDI',value:'Modulation',target:'Modulation Target',parameter:'Parameter Modulation',mapping:'Control Mapping',tap:'Audio Tap',gate:'Gate',reset:'Gate / Reset'};
 let selectedMod=null,sourceKind='audio',modShelfOpen=false;
 function hasAudioPorts(kind){return modKinds[kind]?.audio || shaperIds.includes(kind);}
 function outputLabels(m){
   if(m?.kind==='msSplit')return ['Mid','Side'];
   if(m?.kind==='lrSplit')return ['Left','Right'];
   if(m?.kind!=='bandSplit')return [];
-  const cuts=m.cuts??[250,2500],hz=v=>v>=1000&&roundTenth(v)%100===0?currentText(v/1000)+' kHz':currentText(v)+' Hz';
-  return Array.from({length:cuts.length+1},(_,i)=>i===0?'Below '+hz(cuts[0]):i===cuts.length?'Above '+hz(cuts[i-1]):hz(cuts[i-1])+' – '+hz(cuts[i]));
+  const cuts=m.cuts??[250,2500];
+  return Array.from({length:cuts.length+1},(_,i)=>i===0?'Below '+frequencyText(cuts[0]):i===cuts.length?'Above '+frequencyText(cuts[i-1]):frequencyText(cuts[i-1])+' – '+frequencyText(cuts[i]));
 }
 function audioOutputName(id,port=0){
   const label=outputLabels(modById(id))[port];
@@ -71,18 +77,26 @@ function modDefaults(kind){
     const pairs=kind==='segments'?[[0,0],[.16,1],[.62,.55],[1,0]]:[[0,0],[.36,.3],[.62,1],[1,0]];
     m.points=pairs.map(([x,y])=>({x,y,bend:0}));m.loopStart=1;m.loopEnd=2;
   }
-  if(kind==='follower')m.listen='IN';
+  if(modKinds[kind].audioTap)m.listen='IN';
+  if(kind==='spectrumFollower')Object.assign(m,{lowHz:45,highHz:120,attack:10,release:160,mode:'level',floorDb:-48,ceilingDb:-12});
+  if(kind==='random')Object.assign(m,{bipolar:false,slew:0,correlation:0,amount:1});
+  if(kind==='textModulator')Object.assign(m,{text:'雨落雨落，风9',glide:0,chaos:0,seed:1,algorithmVersion:1});
   if(kind==='trigger')Object.assign(m,{mode:'free',unit:'beat',beats:1,rate:1});
   if(kind==='bandSplit')m.cuts=[250,2500];
   return m;
 }
 function updateNodeTrace(host,m){
-  const signature=JSON.stringify([m.kind,m.mode,m.attack,m.decay,m.sustain,m.release,m.wave,m.index,m.phase,m.bipolar,m.order,m.stepDb,m.driveDb]);
+  const signature=JSON.stringify([m.kind,m.mode,m.attack,m.decay,m.sustain,m.release,m.wave,m.index,m.phase,m.bipolar,m.order,m.stepDb,m.driveDb,m.slew,m.correlation,m.amount]);
   if(host.dataset.signature===signature)return;
   host.dataset.signature=signature;
   const trace=modTrace(m,defaultPanelPaint,m.phase??0);
   if(modKinds[m.kind].group==='LFO'&&m.bipolar===false)trace.querySelector('.traceAxis').setAttribute('d','M2 29 H104');
-  host.replaceChildren(trace);
+  const svg=host.firstElementChild;
+  if(!svg){host.append(trace);return;}
+  // Keep the live sweep attached while editing the underlying waveform.
+  const live=svg.querySelector('.liveScopeLayer');
+  for(const child of [...svg.children])if(child!==live)child.remove();
+  for(const child of [...trace.children])svg.insertBefore(child,live);
 }
 
 // Illustrative settings for the library artwork only. New nodes use modDefaults.
@@ -110,8 +124,8 @@ function moduleShelfPreview(kind,spec){
   return svg;
 }
 function appendModShelf(parent,term){
-  const groupAliases={Triggers:'触发',Envelopes:'包络',LFO:'低频振荡器',Shaper:'整形 波形塑形',Mixers:'混音', 'Audio Utilities':'音频工具'};
-  const matches=Object.entries(modKinds).filter(([key,s])=>(s.name+' '+s.group+' '+groupAliases[s.group]+' '+key+' Built-in Modules 内置组件').toLowerCase().includes(term));
+  const groupAliases={Samplers:'采样器 音频播放',Triggers:'触发',Envelopes:'包络',LFO:'低频振荡器',Shaper:'整形 波形塑形',Mixers:'混音', 'Audio Utilities':'音频工具','Modulation Utilities':'调制工具 反转 相反'};
+  const matches=Object.entries(modKinds).filter(([key,s])=>(s.name+' '+s.group+' '+groupAliases[s.group]+' '+(key==='textModulator'?'文字 文本 ':'')+key+' Built-in Modules 内置组件').toLowerCase().includes(term));
   if(!matches.length)return;
   const area=el('details','','builtins');area.open=!!term||modShelfOpen;
   const summary=el('summary');summary.append(icon('chevron-right'),el('strong','Built-in Modules'),el('small',String(matches.length)));
@@ -155,6 +169,7 @@ async function addMod(kind,point){
       }
     }
     mods.push(mod);p.positions[id]=pos;
+    if(kind==='sampler')(p.midiLinks??=[]).push({from:'IN',to:id});
   });
   if(!modById(id))return;
   selectNodes([id],id);renderPatch();await renderParams();$('library').classList.remove('open');
@@ -162,17 +177,6 @@ async function addMod(kind,point){
     $('chain').focus({preventScroll:true});
     $('chain').querySelector('.patchNode.selected')?.scrollIntoView({block:'nearest',inline:'nearest'});
   }
-}
-async function removeMod(id){
-  await commit(p=>{
-    p.mods=p.mods.filter(m=>m.id!==id);delete p.positions[id];
-    p.links=p.links.filter(l=>l.from!==id&&l.to!==id);
-    for(const m of p.mods){m.gates=m.gates.filter(g=>g!==id);if(m.listen===id)setAudioSource(m,'listen','');}
-    for(const a of p.analyzers??[])if(a.source===id)setAudioSource(a,'source','');
-    p.modRoutes=(p.modRoutes??[]).filter(r=>r.from!==id&&r.to!==id);
-    for(const c of p.controls)c.maps=c.maps.filter(r=>r.node!==id);
-    selectNodes([]);
-  });
 }
 function graphEdges(){
   const p=state.patch,edges=[],outgoing=new Map(),incoming=new Map();
@@ -185,11 +189,18 @@ function graphEdges(){
   }
   for(const link of p.midiLinks??[])edges.push({...link,type:'midi',out:'midi',input:'midi'});
   for(const m of p.mods??[]){
-    if(m.kind==='follower'&&m.listen!=='')edges.push({from:m.listen??'IN',to:m.id,fromPort:m.listenPort,type:'listen',out:'audio',input:'tap'});
+    if(modKinds[m.kind]?.audioTap&&m.listen!=='')edges.push({from:m.listen??'IN',to:m.id,fromPort:m.listenPort,type:'listen',out:'audio',input:'tap'});
     const driver=triggerSource(m,p);
     for(const id of driver?[driver]:m.gates??[])if(modById(id,p))edges.push({from:id,to:m.id,type:'gate',out:'gate',input:'reset'});
   }
-  for(const r of p.modRoutes??[])edges.push({...r,type:'mod',out:'value',input:'target'});
+  const parallelMods=new Map();
+  for(const r of p.modRoutes??[]){
+    const fixed=inputMapping(modById(r.to,p)?.kind);
+    const input=fixed&&fixed.key!==r.key?'parameter':'target';
+    const pair=JSON.stringify([r.from,r.to,input]),i=parallelMods.get(pair)??0;
+    parallelMods.set(pair,i+1);
+    edges.push({...r,type:'mod',out:'value',input,bend:(i%2?1:-1)*Math.ceil(i/2)*18});
+  }
   const controller=systemId('controller'),analyzer=systemId('analyzer');
   for(const c of p.controls){
     const count=new Map();
@@ -223,16 +234,18 @@ async function connectModPorts(from,to,out,input,fromPort){
     const m=modById(to,p),clock=modById(from,p)?.kind==='trigger';
     m.gates=m.gates.filter(id=>modById(id,p)?.kind!=='trigger');
     if(!m.gates.includes(from))m.gates.push(from);
-    if(!clock && modKinds[m.kind].group==='LFO')m.phaseMode='reset';
+    if(!clock && modKinds[m.kind].group==='LFO' && m.kind!=='random')m.phaseMode='reset';
   });
   throw Error('These ports use different signal types.');
 }
 function inputMapping(kind){
+  if(kind==='gain')return {key:'amplitude',label:'Amplitude CV'};
+  if(kind==='invert')return {key:'input',label:'Modulation Input'};
   if(kind==='modMixer')return {key:'mix',label:'Mixer Input'};
   if(shaperIds.includes(kind))return {key:'input',label:'Shaper Input'};
   return null;
 }
-function defaultModDepth(to,p=state.patch){return inputMapping(modById(to,p)?.kind)?1:.25;}
+function defaultModDepth(to,key){return inputMapping(modById(to)?.kind)?.key===key?1:.25;}
 function numberField(parent,name,read,min,max,change,defaultValue,unit=''){
   const field=inputField(parent,unit?'':name,'number',currentText(read()));field.min=min;field.max=max;
   if(unit){
@@ -257,12 +270,23 @@ function showModWire(box,edge){
   if(edge.type==='mod'){
     card.append(el('p',edge.label||edge.key,'meta'));
     const route=()=>state.patch.modRoutes.find(r=>r.from===edge.from&&r.to===edge.to&&r.key===edge.key);
-    numberField(card,'Depth (%)',()=>100*(route()?.depth??edge.depth),-100,100,(v,field)=>saveDepth(edge.from,edge.to,edge.key,v/100,field),()=>100*defaultModDepth(edge.to));
+    numberField(card,'Depth (%)',()=>100*(route()?.depth??edge.depth),-100,100,(v,field)=>saveDepth(edge.from,edge.to,edge.key,v/100,field),()=>100*defaultModDepth(edge.to,edge.key));
   }
   card.append(action('Disconnect',disconnect));
 }
-function destinationParameters(id){
-  if(modById(id)?.kind==='wavetable')return Promise.resolve([{key:'index',name:'Wavetable Position',automatable:true}]);
+let builtinControlCatalog={};
+function builtinParameters(mod){
+  return (builtinControlCatalog[mod.kind]??[]).flatMap(spec=>{
+    const items=spec.scale==='point'?mod.points:spec.scale==='cut'?mod.cuts:null;
+    return items?items.map((_,i)=>({...spec,key:spec.key+(i+1),name:spec.name+' '+(i+1),element:i})):spec;
+  });
+}
+function destinationParameters(id,modulation=false){
+  const mod=modById(id);
+  if(mod){
+    const params=builtinParameters(mod);
+    return Promise.resolve(modulation&&modKinds[mod.kind].audio&&!modKinds[mod.kind].sampler?[]:params);
+  }
   return request('parameters',{index:state.chain.findIndex(s=>s.id===id)});
 }
 function existingModEditor(parent,id){
@@ -272,7 +296,8 @@ function existingModEditor(parent,id){
   const parameterNames=list=>new Map(list.map(p=>[p.key,p.name]));
   const identity=(from,to,key)=>JSON.stringify([from,to,key]);
   function displayName({to,key,label}){
-    const stored=label||inputMapping(modById(to)?.kind)?.label;
+    const fixed=inputMapping(modById(to)?.kind);
+    const stored=label||(fixed?.key===key?fixed.label:'');
     if(stored)return stored;
     if(!names.has(to)){
       names.set(to,new Map());
@@ -283,7 +308,7 @@ function existingModEditor(parent,id){
     return names.get(to).get(key)||key;
   }
   function makeEntry({from,to,key}){
-    const row=el('div','','modBinding'),fixed=inputMapping(modById(to)?.kind);
+    const row=el('div','','modBinding'),fixed=inputMapping(modById(to)?.kind)?.key===key;
     const parameter=action('',()=>{
       const bounds=parameter.getBoundingClientRect();
       return chooseMappedParameter(null,to,bounds.left,bounds.bottom,from,{key},
@@ -294,7 +319,7 @@ function existingModEditor(parent,id){
     row.append(parameter);
     const read=()=>(state.patch.modRoutes??[]).find(r=>r.from===from&&r.to===to&&r.key===key);
     const depth=numberField(row,'Depth (%)',()=>100*(read()?.depth??0),-100,100,
-      (v,input)=>saveDepth(from,to,key,v/100,input),()=>100*defaultModDepth(to),'%');
+      (v,input)=>saveDepth(from,to,key,v/100,input),()=>100*defaultModDepth(to,key),'%');
     row.append(button('Remove Modulation','trash-2',()=>editInspector(p=>removeGraphEdge(p,{from,to,key,type:'mod'}))));
     return {row,parameter,depth};
   }
@@ -330,7 +355,7 @@ function existingModEditor(parent,id){
 function editMod(box,m){
   const head=el('div','','configCard modHead');box.append(head);
   const name=inputField(head,'Node Name','text',m.name);name.maxLength=64;
-  head.append(button('移除组件','trash-2',()=>removeMod(m.id)));
+  head.append(button('移除组件','trash-2',()=>deleteGraphNodes([m.id])));
   liveField(name,()=>name.value.trim()||null,v=>editInspector(p=>{
     const item=modById(m.id,p);if(item.name===v)return false;item.name=v;
   },{field:name}),()=>modById(m.id)?.name??'','Enter a node name.');
@@ -343,17 +368,20 @@ function editMod(box,m){
 let pollingMods=false;
 setInterval(async()=>{
   if(pollingMods||document.hidden||!state.patch)return;
-  const panel=panelRenderer,map=mapRenderer,patch=state.patch;
-  if(!panel?.hasMeters&&!map?.hasSignals())return;
+  const panel=panelRenderer,map=mapRenderer,session=state,patch=state.patch;
+  if(!panel?.hasMeters&&!panel?.hasMirrors&&!map?.hasSignals())return;
   pollingMods=true;
   try{
     if(panel?.hasMeters){
       const revision=liveControlRevision,meters=await request('panelMeters');
       if(meters&&state.patch===patch&&panelRenderer===panel)panel.showMeters(meters,revision);
     }
-    if(map?.hasSignals() && state.patch===patch){
+    if((map?.hasSignals()||panel?.hasMirrors) && state===session && mapRenderer===map){
+      const requestedPatch=state.patch;
       const status=await request('graphStatus');
-      if(!document.hidden&&mapRenderer===map&&state.patch===patch)map.showActivity(status);
+      // The host drains the scope samples on read. Keep samples for surviving
+      // nodes during knob edits, but only apply indexed cable data to its layout.
+      if(status&&!document.hidden&&mapRenderer===map&&state===session){map?.showActivity(status,state.patch===requestedPatch);if(panelRenderer===panel)panel?.showMirrors(status);}
     }
   }catch(ex){notice(ex.message,true);}finally{pollingMods=false;}
 },40);

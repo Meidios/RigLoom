@@ -26,6 +26,8 @@ function createBandSplitPanel(toolbar,body,id,port){
       const n=bounded(choose(m.cuts.length+1),2,16);
       if(n===m.cuts.length+1)return false;
       m.cuts=resizeBandCuts(m.cuts,n);
+      for(const control of p.controls)
+        control.maps=control.maps.filter(map=>map.node!==id||!/^cut\d+$/.test(map.key)||Number(map.key.slice(3))<n);
       p.links=p.links.filter(l=>l.from!==id||(l.fromPort??0)<n);
       for(const node of p.mods)if(node.listen===id&&node.listenPort>=n)setAudioSource(node,'listen','');
       for(const meter of p.analyzers??[])if(meter.source===id&&meter.sourcePort>=n)setAudioSource(meter,'source','');
@@ -39,14 +41,14 @@ function createBandSplitPanel(toolbar,body,id,port){
   countBox.append(count,icon('chevron-right'));toolbar.append(filter,slope,minus,countBox,plus);
 
   const chart=el('div','','bandChart'),plot=el('div','','bandPlot'),outputs=el('div','','bandPorts');
-  const editor=el('div','','bandEditor'),selector=el('select'),unit=el('span','Hz');
+  const editor=el('div','','bandEditor'),selector=el('select');
   selector.setAttribute('aria-label','Select crossover');
-  chart.append(plot,outputs);editor.append(selector,unit);body.append(chart,editor);
+  chart.append(plot,outputs);editor.append(selector);body.append(chart,editor);
   const bands=[],controls=[];
-  let selected=0;
+  let selected=0,frequencySpan=1;
   function select(i){
     selected=i;selector.value=String(i);
-    controls.forEach((c,k)=>{c.handle.classList.toggle('chosen',k===i);c.field.hidden=k!==i;});
+    controls.forEach((c,k)=>{c.handle.classList.toggle('chosen',k===i);c.field.hidden=c.unit.hidden=k!==i;});
   }
   selector.onchange=()=>select(Number(selector.value));
 
@@ -56,7 +58,7 @@ function createBandSplitPanel(toolbar,body,id,port){
     handle.type='button';handle.setAttribute('role','slider');handle.setAttribute('aria-label',label);
     handle.setAttribute('aria-orientation','horizontal');handle.append(caption);plot.append(handle);
     field.type='number';field.step='any';field.dataset.cut=i;field.setAttribute('aria-label',label+' (Hz)');
-    editor.insertBefore(field,unit);
+    const unit=el('span','Hz');editor.append(field,unit);
     selector.add(new Option(label,String(i)));
     const value=()=>modById(id)?.cuts[i];
     function limits(cuts){
@@ -79,16 +81,42 @@ function createBandSplitPanel(toolbar,body,id,port){
       },{field});
     }
     const fromAxis=t=>constrain(crossoverHz(t));
-    liveField(field,()=>decimalValue(field),write,()=>currentText(value()??20),
+    let low=20,high=20000;
+    const scale=()=>unit.textContent==='kHz'?1000:1;
+    function updateLimits(){
+      field.min=low/scale();field.max=high/scale();
+    }
+    function fieldText(hz){
+      const shown=frequencyReading(hz);
+      if(unit.textContent!==shown.unit){
+        unit.textContent=shown.unit;field.setAttribute('aria-label',label+' ('+shown.unit+')');updateLimits();
+      }
+      return shown.text;
+    }
+    function readHz(){
+      const v=validNumber(field);
+      if(v!==null)return bounded(v*scale(),low,high);
+      // A narrow band can have a rounded kHz readout outside its exact edit limits.
+      const hz=value(),shown=frequencyReading(hz);
+      return field.value===shown.text&&unit.textContent===shown.unit?hz:null;
+    }
+    const display=()=>fieldText(value()??20);
+    liveField(field,readHz,write,display,
       'Crossover frequencies must stay between adjacent bands.',{
+        format:fieldText,
         range:()=>({min:0,max:1,value:crossoverPosition(value())}),convert:fromAxis,face:handle,
         defaultValue:()=>constrain(resizeBandCuts(modDefaults('bandSplit').cuts,modById(id).cuts.length+1)[i])
       });
+    field.addEventListener('change',async()=>{
+      const typed=field.value;await edits;
+      if(field.isConnected&&document.activeElement===field&&field.value===typed)field.value=display();
+    });
     handle.onfocus=()=>select(i);
     handle.onpointerdown=e=>{
       if(e.button!==0||!e.isPrimary)return;
       e.preventDefault();e.stopPropagation();handle.focus({preventScroll:true});select(i);
-      const start=crossoverPosition(value()),origin=e.clientX,width=plot.getBoundingClientRect().width;
+      const start=crossoverPosition(value()),origin=e.clientX,width=frequencySpan*(plot.getBoundingClientRect().width/plot.clientWidth);
+      if(width<=0)return;
       let last=value(),moved=false;
       function move(event){
         const delta=event.clientX-origin;
@@ -107,30 +135,38 @@ function createBandSplitPanel(toolbar,body,id,port){
       else return;
       e.preventDefault();e.stopPropagation();act(()=>write(hz))();
     };
-    function refresh(cuts,x,next){
-      const hz=cuts[i],[low,high]=limits(cuts),label=currentText(hz)+' Hz';
-      field.min=low;field.max=high;
-      if(document.activeElement!==field)field.value=currentText(hz);
-      handle.style.left=x*100+'%';caption.textContent=label;
-      handle.classList.toggle('atEnd',x>.91);
-      handle.classList.toggle('crowded',next-x<.085);
+    function refresh(cuts,x,nextGap,rightSpace){
+      const hz=cuts[i],reading=frequencyText(hz);
+      [low,high]=limits(cuts);updateLimits();
+      if(document.activeElement!==field)field.value=fieldText(hz);
+      handle.style.left=x+'px';caption.textContent=reading;
+      handle.classList.toggle('atEnd',rightSpace<18);
+      handle.classList.toggle('crowded',nextGap<18);
       handle.setAttribute('aria-valuemin',low);handle.setAttribute('aria-valuemax',high);
-      handle.setAttribute('aria-valuenow',hz);handle.setAttribute('aria-valuetext',label);
-      handle.title=label;
+      handle.setAttribute('aria-valuenow',hz);handle.setAttribute('aria-valuetext',reading);
+      handle.title=reading;
     }
-    return {handle,field,refresh};
+    return {handle,field,unit,refresh};
   }
 
   function update(m){
     const n=m.cuts.length+1;
+    const extraWidth=Math.max(0,n-4)*36;
+    body.closest('.patchNode,.sharinganBody').style.setProperty('--bandExtraWidth',extraWidth+'px');
+    const plotWidth=plot.clientWidth;
+    // Keep dense bands individually legible. The remaining width follows the
+    // log-frequency scale and is also the travel used for dragging a crossover.
+    const minBandWidth=n>4?Math.min(24,plotWidth/n):0;
+    frequencySpan=Math.max(0,plotWidth-n*minBandWidth);
     count.value=String(n);minus.disabled=n===2;plus.disabled=n===16;
     while(controls.length>n-1){
-      const c=controls.pop();c.handle.remove();c.field.remove();selector.remove(controls.length);
+      const c=controls.pop();c.handle.remove();c.field.remove();c.unit.remove();selector.remove(controls.length);
     }
     while(controls.length<n-1)controls.push(createCrossover(controls.length));
     select(Math.min(selected,n-2));
     while(bands.length>n){const b=bands.pop();b.zone.remove();b.output.remove();}
-    const edges=[0,...m.cuts.map(crossoverPosition),1],labels=outputLabels(m);
+    const edges=[0,...m.cuts.map((hz,i)=>(i+1)*minBandWidth+crossoverPosition(hz)*frequencySpan),plotWidth];
+    const labels=outputLabels(m);
     for(let i=0;i<n;++i){
       if(!bands[i]){
         const zone=el('div','','bandZone'),fill=el('span','','bandLevel'),legend=el('span','','bandLegend');
@@ -139,26 +175,23 @@ function createBandSplitPanel(toolbar,body,id,port){
         output.append(tag,jack);outputs.append(output);bands.push({zone,fill,legend,output,tag,jack});
       }
       const {zone,legend,tag,jack}=bands[i],width=edges[i+1]-edges[i];
-      zone.style.left=edges[i]*100+'%';zone.style.width=width*100+'%';
+      zone.style.left=edges[i]+'px';zone.style.width=width+'px';
       const name=n===2?['L','H'][i]:n===3?['L','M','H'][i]:String(i+1);
-      legend.textContent=tag.textContent=name;legend.hidden=width<.075;
+      legend.textContent=tag.textContent=name;legend.hidden=width<17;
       jack.dataset.label=zone.title='Band '+(i+1)+' · '+labels[i];
-      if(i<n-1)controls[i].refresh(m.cuts,edges[i+1],edges[i+2]);
+      if(i<n-1)controls[i].refresh(m.cuts,edges[i+1],edges[i+2]-edges[i+1],plotWidth-edges[i+1]);
     }
   }
-  let lastAudio=-Infinity,outputPeak=0;
+  let lastAudio=-Infinity;
   function showActivity(_mod,_reading,rendered,now,ports){
     if(rendered)lastAudio=now;
-    else if(now-lastAudio<120)return outputPeak;
-    outputPeak=0;
+    else if(now-lastAudio<120)return;
     bands.forEach(({fill},i)=>{
       const peak=rendered?(ports?.bandPeaks?.[i]??0):0;
-      outputPeak=Math.max(outputPeak,peak);
       const height=peak>0?bounded(1+20*Math.log10(peak)/60,0,1):0;
       const transform='scaleY('+height.toFixed(3)+')';
       if(fill.style.transform!==transform)fill.style.transform=transform;
     });
-    return outputPeak;
   }
   return {update,showActivity};
 }

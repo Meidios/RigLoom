@@ -29,6 +29,8 @@ for(const mode of ['xy','4','8']){
   surfacePresets.push({key:'vector-'+mode,type:'vector',vectorMode:mode,title:'Vector-'+mode.toUpperCase(),
     value:0,y:0,min:-100,max:100});
 }
+const sharinganPreset={key:'sharingan',type:'sharingan',title:'Sharingan'};
+surfacePresets.push(sharinganPreset);
 surfacePresets.push({key:'region',type:'region',title:'区域'});
 
 for(const [kind,title] of [['label','Label'],['comment','Comment']])
@@ -87,7 +89,7 @@ function panelColorField(parent,item){
 function initControlShelf(){
   const groupOf=preset=>{
     if(preset.type==='analyzer')return analyzerTypes[preset.kind].plot?'analyzer':'meter';
-    return preset.type==='text'?'region':preset.type;
+    return ['text','sharingan'].includes(preset.type)?'region':preset.type;
   };
   for(const type of ['region','slider','knob','button','vector','meter','analyzer']){
     const group=el('section','','presetGroup'),grid=el('div','','presetGrid');
@@ -95,7 +97,9 @@ function initControlShelf(){
     for(const preset of surfacePresets.filter(p=>groupOf(p)===type)){
       const tile=el('button','','presetTile');
       tile.type='button';tile.draggable=true;tile.dataset.preset=preset.key;
-      if(preset.type==='text'){
+      if(preset.type==='sharingan'){
+        tile.append(icon('square-stack'),el('span','Sharingan'));tile.title='镜像 Routing 组件';tile.setAttribute('aria-label','添加 Sharingan');
+      }else if(preset.type==='text'){
         const preview=el('span',preset.title,'textPreview '+preset.kind+'Preview');
         tile.append(preview);tile.title='添加 '+preset.title;tile.setAttribute('aria-label',tile.title);
       }else if(type==='region'){
@@ -148,44 +152,55 @@ function initControlShelf(){
   window.addEventListener('pagehide',releaseSurfaceTriggers);
   document.addEventListener('visibilitychange',()=>{if(document.hidden)releaseSurfaceTriggers();});
 }
-async function addSurfacePreset(preset,point){
+function appendSurfacePreset(p,preset,point,source){
   const id=crypto.randomUUID();
-  await commit(p=>{
-    const {key,title,...settings}=preset;
-    const bounds=newPanelBounds(settings,p,point,$('surfaceCanvas'));
-    if(settings.channels){
-      const groups=p.controlGroups??=[],members=[];
-      let n=1;while(groups.some(g=>g.name===title+' '+n))++n;
-      const name=title+' '+n;
-      const {channels,...scalar}=settings;
-      for(let i=0;i<channels;i++){
-        const channelId=crypto.randomUUID(),channelName=name+' · '+'ABCD'[i];
-        members.push(channelId);
-        p.controls.push({...scalar,id:channelId,name:channelName,defaultName:channelName,autoName:false,maps:[]});
-      }
-      groups.push({id,name,type:settings.type,members,bounds});
-    }else if(settings.type==='text'){
-      (p.texts??=[]).push({id,kind:settings.kind,text:title,bounds});
-    }else if(settings.type==='region'){
-      const regions=p.regions??=[];
-      let n=1;while(regions.some(r=>r.name===title+' '+n))++n;
-      regions.push({id,name:title+' '+n,bounds});
-    }else if(settings.type==='analyzer'){
-      const list=p.analyzers??=[],name=analyzerTypes[settings.kind].name;let n=1;
-      while(list.some(m=>m.name===name+' '+n))++n;
-      const meter={id,name:name+' '+n,kind:settings.kind,source:'',bounds};
-      if(settings.orientation)meter.orientation=settings.orientation;
-      list.push(meter);
-    }else{
-      const name=title+' '+(p.controls.length+1);
-      p.controls.push({...settings,id,name,defaultName:name,autoName:settings.type!=='vector',maps:[],bounds});
+  const {key,title,...settings}=preset;
+  const bounds=newPanelBounds(settings,p,point,$('surfaceCanvas'));
+  if(settings.channels){
+    const groups=p.controlGroups??=[],members=[];
+    let n=1;while(groups.some(g=>g.name===title+' '+n))++n;
+    const name=title+' '+n;
+    const {channels,...scalar}=settings;
+    for(let i=0;i<channels;i++){
+      const channelId=crypto.randomUUID(),channelName=name+' · '+'ABCD'[i];
+      members.push(channelId);
+      p.controls.push({...scalar,id:channelId,name:channelName,defaultName:channelName,autoName:false,maps:[]});
     }
-  },'',()=>setPanelSelection([id],id));
+    groups.push({id,name,type:settings.type,members,bounds});
+  }else if(settings.type==='sharingan'){
+    (p.mirrors??=[]).push({id,kind:'sharingan',source,bounds});
+  }else if(settings.type==='text'){
+    (p.texts??=[]).push({id,kind:settings.kind,text:title,bounds});
+  }else if(settings.type==='region'){
+    const regions=p.regions??=[];
+    let n=1;while(regions.some(r=>r.name===title+' '+n))++n;
+    regions.push({id,name:title+' '+n,bounds});
+  }else if(settings.type==='analyzer'){
+    const list=p.analyzers??=[],name=analyzerTypes[settings.kind].name;let n=1;
+    while(list.some(m=>m.name===name+' '+n))++n;
+    const meter={id,name:name+' '+n,kind:settings.kind,source:'',bounds};
+    if(settings.orientation)meter.orientation=settings.orientation;
+    list.push(meter);
+  }else{
+    const name=title+' '+(p.controls.length+1);
+    p.controls.push({...settings,id,name,defaultName:name,autoName:settings.type!=='vector',maps:[],bounds});
+  }
+  return id;
+}
+async function addSurfacePreset(preset,point,sources=['']){
+  let ids=[];
+  await commit(p=>{
+    ids=sources.map(source=>appendSurfacePreset(p,preset,point,source));
+  },'',()=>setPanelSelection(ids,ids[0]));
   $('library').classList.remove('open');
+  if(sources[0]&&panelSelection.has(ids[0])){
+    const label=sources.length===1?'「'+nodeName(sources[0])+'」':sources.length+' 个组件';
+    notice('已将'+label+'添加到 Panel。');
+  }
   if(view==='panel'){
     const title=$('surfaceCanvas').querySelector('.widget.selected .widgetTitle');
     title?.focus({preventScroll:true});title?.scrollIntoView({block:'nearest',inline:'nearest'});
-    if(preset.type==='text')panelRenderer?.editText(id);
+    if(preset.type==='text')panelRenderer?.editText(ids[0]);
   }
 }
 

@@ -1,4 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg">
+  <symbol id="sampler" viewBox="0 0 106 32">
+    <path opacity=".5" d="M10 4v24m0-24h5m81 0v24m0-24h-5M10 16h86"/>
+    <path d="M17 13v6m5-11v16m5-20v24m5-17v10m5-13v16m5-17v18m5-13v8m5-11v14m5-12v10m5-9v8m5-11v14m5-12v10m5-8v6m5-7v8m5-6v4"/>
+  </symbol>
+  <symbol id="tinySampler" viewBox="0 0 106 32">
+    <path fill="currentColor" stroke="none" d="m12 9 11 7-11 7z"/>
+    <path opacity=".4" d="M29 16h65"/>
+    <path d="M31 14v4m5-14v24m5-22v20m5-17v14m5-14v14m5-12v10m5-9v8m5-7v6m5-6v6m5-5v4m5-4v4m5-3v2"/>
+  </symbol>
   <symbol id="audioMixer" viewBox="0 0 106 32">
     <path opacity=".36" d="M16 4v24M33 4v24M50 4v24M65 4v24"/>
     <path d="M16 10v17M33 20v7M50 13v14"/>

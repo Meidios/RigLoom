@@ -1,3 +1,6 @@
+.patchNode.modNode[data-mod-kind="bandSplit"] {
+  width: calc(var(--modNodeWidth) + var(--bandExtraWidth, 0px));
+}
 .bandToolbar {
   display: flex;
   align-items: center;

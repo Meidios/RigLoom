@@ -16,20 +16,114 @@
 .configCard.modHead{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px}.modHead .field{margin:0}
 .graphWorld{--modNodeWidth:252px}
 .patchNode.modNode,.patchNode.modNode.mappable{width:var(--modNodeWidth);height:auto}
+.patchNode[data-mod-kind=spectrumFollower]{--modNodeWidth:340px}
+.patchNode[data-mod-kind=sampler]{--modNodeWidth:338px}
+.patchNode[data-mod-kind=tinySampler]{--modNodeWidth:248px}
+.modNode:is([data-mod-kind=sampler],[data-mod-kind=tinySampler]) .port[data-port=midi]{top:78px}
+.modPanel:is([data-kind=sampler],[data-kind=tinySampler]){--controlAccent:var(--wireAudio)}
+.sampleFileBar{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px;margin-block:2px 5px}
+.sampleFileBar button.sampleFile{width:100%;min-width:0;height:35px;padding:1px 3px;display:flex;justify-content:flex-start;gap:7px;text-align:left;background:transparent;border:1px solid transparent;box-shadow:none}
+.sampleFileBar button.sampleFile:hover{background:var(--hover);border-color:var(--border)}
+.sampleFileBar i{width:14px;height:14px;flex:none}
+.sampleFileInfo{display:grid;min-width:0;gap:1px;line-height:1.15}
+.sampleFilename,.sampleFormat{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sampleFilename{color:var(--ink);font-weight:600;font-size:12px}
+.sampleFormat,.sampleSeam,.sampleRuler,.sampleMarkerReadout{font-variant-numeric:tabular-nums;font-size:10px;color:var(--muted)}
+.sampleTransport,.sampleModes{display:inline-flex;align-items:stretch}
+.sampleTransport button,.sampleTransport button.icon{display:grid;place-items:center;width:26px;min-width:0;height:26px;min-height:0;padding:0;border-radius:0}
+.sampleTransport button:first-child,.sampleModes button:first-child{border-radius:4px 0 0 4px}
+.sampleTransport button:last-child,.sampleModes button:last-child{border-radius:0 4px 4px 0}
+.sampleTransport button+button,.sampleModes button+button{margin-left:-1px}
+.sampleTransport button:focus-visible,.sampleModes button:focus-visible{z-index:1}
+.samplePlot{position:relative;margin-inline:7px;isolation:isolate;background:repeating-linear-gradient(90deg,transparent 0 calc(25% - 1px),color-mix(in srgb,var(--muted) 12%,transparent) calc(25% - 1px) 25%)}
+.modWave .samplePlot svg{position:relative;width:100%;height:72px;pointer-events:none}
+.modPanel[data-kind=tinySampler] .samplePlot svg{height:37px}
+.samplePlot .traceAxis{stroke:var(--muted);opacity:.4}
+.samplePeaks{fill:none;stroke:var(--wireAudio);stroke-width:.85;vector-effect:non-scaling-stroke}
+.samplePeaks.signed{fill:var(--wireAudio);stroke-width:.65}
+.sampleSelection,.sampleLoopBand,.sampleFade,.sampleCursor{position:absolute;inset-block:0;pointer-events:none}
+.sampleSelection{background:color-mix(in srgb,var(--wireAudio) 8%,transparent);border-top:2px solid var(--wireAudio)}
+.sampleLoopBand{background:color-mix(in srgb,var(--wireMod) 10%,transparent);border-bottom:2px solid var(--wireMod)}
+.sampleFade{background:repeating-linear-gradient(125deg,transparent 0 3px,color-mix(in srgb,var(--wireMod) 30%,transparent) 3px 4px)}
+.sampleCursor{border-left:1px solid var(--ink);z-index:1}
+.sampleRuler{display:flex;justify-content:space-between;align-items:center;height:18px;padding-inline:7px;border-top:1px solid var(--edge);line-height:1;color:var(--muted)}
+.sampleMarkerReadout{position:absolute;top:50%;left:3px;transform:translateY(-50%);z-index:2;pointer-events:none;background:var(--canvas);border:1px solid var(--wireAudio);border-radius:3px;color:var(--ink);padding:2px 5px}
+.sampleMarkerReadout.atEnd{left:auto;right:3px}.sampleMarkerReadout.loopReadout{border-color:var(--wireMod)}
+.samplePlot button.sampleMarker{position:absolute;transform:translateX(-50%);top:0;height:55%;min-height:0;width:14px;min-width:0;padding:0;border:0;background:transparent;box-shadow:none;cursor:ew-resize;touch-action:none;color:var(--wireAudio)}
+.sampleMarker::before{content:'';position:absolute;top:0;bottom:0;left:50%;border-left:1px solid currentColor}
+.sampleMarker::after{content:'';position:absolute;top:0;left:50%;width:8px;height:9px;clip-path:polygon(0 0,100% 0,100% 40%,0 100%);background:currentColor}
+.samplePlot .sampleMarker:is([data-marker=end],[data-marker=loopOut])::after{left:auto;right:50%}
+.samplePlot button.sampleMarker:is([data-marker=loopIn],[data-marker=loopOut]){top:auto;bottom:0;height:45%;color:var(--wireMod)}
+.sampleMarker[data-marker=end]::after{transform:scaleX(-1)}
+.sampleMarker:is([data-marker=loopIn],[data-marker=loopOut])::after{top:auto;bottom:0;transform:scaleY(-1)}
+.sampleMarker[data-marker=loopOut]::after{transform:scale(-1)}
+.samplePlot button.sampleMarker:focus-visible{outline-offset:-2px}
+.modPanel[data-kind=sampler] .modOptions{align-items:center;flex-wrap:wrap;gap:5px}
+.modPanel[data-kind=sampler] .modOptions button{min-height:26px;padding:2px 7px;font:inherit}
+.sampleModes button{border-radius:0}.sampleModes{flex:1}.sampleModes button{flex:1;white-space:nowrap}
+.modPanel[data-kind=sampler] .modOptions button[data-param=snapZero]{padding:3px 5px}
+.sampleLoopOptions{display:flex;align-items:center;gap:6px;margin-top:6px;border-block:1px solid var(--edge);padding-block:3px}
+.modPanel .sampleLoopOptions .field{display:flex;flex-direction:row;align-items:center;gap:6px;flex:none;color:var(--muted);font-size:11px}
+.modPanel .sampleLoopOptions select{width:auto;min-height:23px}
+.sampleSeam{margin-left:auto;text-align:right;white-space:nowrap}
+.modPanel:is([data-kind=sampler],[data-kind=tinySampler]) button[aria-pressed=true]{color:var(--wireAudio);border-color:var(--wireAudio);background:color-mix(in srgb,var(--wireAudio) 10%,var(--canvas))}
+.modPanel[data-kind=tinySampler] .modKnobs{align-items:center;justify-content:space-between;gap:8px;padding:6px 1px 0}
+.modPanel[data-kind=tinySampler] .modDial{display:grid;grid-template-columns:44px auto;grid-template-rows:auto auto;width:auto;max-width:none;flex:0 1 auto;column-gap:3px;align-items:center;justify-items:start}
+.modPanel[data-kind=tinySampler] .controlFace{grid-column:1;grid-row:1/3;width:44px}
+.modPanel[data-kind=tinySampler] .modCaption{grid-column:2;align-self:end}
+.modPanel[data-kind=tinySampler] .modValue{grid-column:2;align-self:start}
+.modPanel[data-kind=tinySampler] button[data-param=invertPolarity]{font-size:11px;min-height:25px;padding-inline:7px;white-space:nowrap}
+.sampleSettings [hidden]{display:none!important}
+.sampleSettings h3:not(:first-child){margin-top:12px}
+.sampleParameters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.sampleParameters .modNumber{min-width:0}
+.sampleParameters input{max-width:100%}
+.sampleParameters .modValue input{min-width:0}.sampleNoteName{min-width:3ch}
 .modNode.selected{z-index:1}
-.modNode .nodeTitle{height:29px;min-height:29px;padding:0 72px 0 11px}
+.modNode .nodeTitle{height:29px;min-height:29px;padding:0 37px 0 11px}
 .modNode .nodeTitle small{display:none}
-.modReading{position:absolute;right:10px;top:6px;font-size:11px;line-height:16px;color:var(--wireMod);font-variant-numeric:tabular-nums;pointer-events:none}
 .nodeTitle small{max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.port[data-port=target]{top:41px}.port[data-port=target]::before,.port[data-port=value]::before{border-radius:2px;transform:rotate(45deg)}
+.port[data-port=target]{top:41px}.port[data-port=parameter]::before,.port[data-port=target]::before,.port[data-port=value]::before{border-radius:2px;transform:rotate(45deg)}
 .port[data-port=gate]{top:52px}.port[data-port=gate]::before,.port[data-port=reset]::before{border-radius:1px}
 .port[data-port=tap],.port[data-port=reset],.port[data-port=value]{top:24px}.modNode .port[data-port=target]{top:52px}
+.modNode .port[data-port=parameter]{top:76px}
 .shaperNode .port[data-port=value]{top:52px}
+.modNode[data-mod-kind=invert] .port[data-port=value]{top:52px}
 .gateCable{stroke-dasharray:3 4}.modCable{stroke-dasharray:8 3}.listenCable{stroke-dasharray:2 2}
 .modPanel{--controlAccent:var(--wireMod);--modControlHeight:32px;padding:0 10px 7px;font-size:12px;line-height:1.25}
 .modPanel [hidden]{display:none!important}
 .modWave{background:var(--canvas);border:1px solid var(--edge);border-radius:4px;overflow:hidden}
+.modPanel[data-kind=textModulator] textarea{width:100%;min-width:0;box-sizing:border-box;resize:vertical;background:var(--canvas);color:var(--ink);border:1px solid var(--edge);border-radius:4px;padding:5px 7px;font:inherit;user-select:text}
+.modPanel[data-kind=textModulator] .modOptions{display:block}
+.textSeedRow{display:flex;align-items:center;gap:3px}
+.textSeedRow .modNumber{display:flex;align-items:center;gap:3px;flex:1;min-width:0}
+.textSeedRow .modValue{flex:1}
+.textSeedRow button{min-height:var(--modControlHeight);padding-inline:3px;white-space:nowrap}
+.modPanel[data-kind=textModulator] .modWave{position:relative;padding-bottom:18px}
+.textPlayback{position:absolute;inset:auto 3px 1px;display:flex;align-items:center;justify-content:center;gap:2px;white-space:pre;color:var(--muted);pointer-events:none}
+.textPlayback span{width:38%;overflow:hidden}.textPlayback span:first-child{text-align:right}
+.textPlayback mark{min-width:1em;height:1.25em;text-align:center;background:var(--wireMod);color:var(--canvas);border-radius:2px}
+.textCursor{stroke:var(--wireMod);stroke-width:1;vector-effect:non-scaling-stroke}
 .modWave svg{display:block;width:100%;height:46px}
+.spectrumPlot{position:relative;touch-action:none;background:repeating-linear-gradient(to top,transparent 0 23px,var(--edge) 23px 24px)}
+.spectrumPlot svg{height:74px;pointer-events:none}
+.spectrumTrace{fill:color-mix(in srgb,var(--wireAudio) 16%,transparent);stroke:var(--wireAudio);stroke-width:1;vector-effect:non-scaling-stroke}
+.spectrumSelection,.spectrumEdge{position:absolute;inset-block:0}
+.spectrumSelection{background:color-mix(in srgb,var(--wireMod) 19%,transparent);cursor:grab}
+.spectrumSelection:active{cursor:grabbing}
+.spectrumReadouts{position:absolute;inset:3px;pointer-events:none}
+.spectrumReadouts span{position:absolute;top:0;padding:2px 5px;white-space:nowrap;border-radius:3px;background:var(--canvas);color:var(--ink);border:1px solid var(--wireMod);font-size:11px;line-height:14px;font-variant-numeric:tabular-nums}
+.spectrumReadouts.staggered span:last-child{top:auto;bottom:0}
+.spectrumEdge{width:10px;transform:translateX(-50%);cursor:ew-resize;background:linear-gradient(to right,transparent 4px,var(--wireMod) 4px 6px,transparent 6px)}
+.spectrumPlot.narrow [data-edge=low]{bottom:60%}.spectrumPlot.narrow [data-edge=high]{top:60%}
+.spectrumPlot.narrow .spectrumSelection::before{content:"";position:absolute;inset-block:40%;left:50%;width:12px;transform:translateX(-50%);background:color-mix(in srgb,var(--wireMod) 35%,transparent)}
+.spectrumAxis{height:18px;position:relative;color:var(--muted);font-size:10px}
+.spectrumAxis span{position:absolute;transform:translateX(-50%)}.spectrumAxis span:first-child{transform:translateX(3px)}
+.spectrumOutput{display:flex;align-items:center;gap:7px;padding:4px 7px;border-top:1px solid var(--edge);font-variant-numeric:tabular-nums}
+.spectrumOutput span:last-child{min-width:6ch;text-align:right}
+.spectrumMeter{flex:1;height:4px;border-radius:3px;overflow:hidden;background:var(--edge)}
+.spectrumMeter i{display:block;height:100%;background:var(--wireMod);transform:scaleX(0);transform-origin:left}
+.spectrumCuts{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px}
 .modWave .traceLine{stroke:var(--wireAudio);stroke-width:1.5;vector-effect:non-scaling-stroke}
 .modWave .traceFill{fill:var(--wireAudio);opacity:.055}
 .modOptions,.modKnobs{display:flex;gap:5px}.modOptions{flex-wrap:wrap}.modOptions:not(:empty){margin-top:6px}
@@ -47,6 +141,10 @@
 .modDial .modValue{max-width:calc(100% + 5px);gap:1px}
 .modDial .modValue input{field-sizing:content;width:auto;min-width:3ch;max-width:100%;min-height:24px;text-align:right;padding:0;border-color:transparent;background:transparent}
 .modDial .modValue input:is(:hover,:focus){border-color:var(--border);background:var(--canvas)}
+.modDial .panValue{position:relative;min-width:7ch}
+.panValue:not(:focus-within)>:not(.panReadout){opacity:0}
+.panValue .panReadout{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;white-space:nowrap}
+.panValue:focus-within .panReadout{display:none}
 .modSections{border-top:1px solid var(--edge);display:flex;align-items:flex-start;flex-wrap:wrap;gap:0 10px;padding-top:2px}
 .modSections details{min-width:0}.modSections details[open]{width:100%}
 .modSections summary{display:flex;align-items:center;gap:4px;padding-inline:3px;cursor:pointer;color:var(--muted);list-style:none;font-weight:500;min-height:30px}
@@ -117,11 +215,12 @@
 .splitOutput>.port.output{right:-22px;top:calc(50% - 11px)}
 .modPanel:is([data-kind=gain],[data-kind=bandSplit],[data-kind=utility],[data-kind=lrSplit],[data-kind=msSplit],[data-kind=audioMixer]){--controlAccent:var(--wireAudio)}
 .modPanel[data-kind=utility] .modOptions,.utilityModes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
-.modPanel[data-kind=utility] .modKnobs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));justify-items:center;row-gap:5px}
+.modPanel:is([data-kind=utility],[data-kind=follower],[data-kind=random]) .modKnobs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));justify-items:center;row-gap:5px}
+.modPanel[data-kind=follower] .modKnobs{row-gap:8px}
+.modPanel[data-kind=follower] .modValue{column-gap:4px}
 .modPanel[data-kind=utility] button[data-param]{min-width:0;min-height:34px;padding:3px 4px;font-size:12px}
 .utilityModes{grid-template-columns:repeat(2,minmax(0,1fr));align-items:center}
 .utilityModes .modNumber{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:6px}
-.modReading[data-audio-peak]{color:var(--wireAudio)}
 
 .liveScopeLayer{pointer-events:none;color:var(--wireMod)}
 .liveScope .liveLine,.liveScope .livePeaks{fill:none;stroke:currentColor;stroke-width:1.5px;vector-effect:non-scaling-stroke;stroke-linejoin:round}
@@ -150,12 +249,6 @@
     & .nodeTitle:hover { background: #ffffff08; }
     & .modCaption, & .modValue > span,
     & .field, & .modSections summary, & .mixerChannel small, & .mixerEmpty { color: var(--node-label); }
-    & .modReading {
-      padding: 0 6px;
-      border-radius: 8px;
-      background: var(--node-well);
-      box-shadow: inset 1px 1px 2px #202123, 0 1px 0 #ffffff16;
-    }
 
     & .modWave {
       border-color: #303234 #414446 #555658 #343638;

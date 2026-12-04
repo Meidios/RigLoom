@@ -42,13 +42,14 @@ function queueGraphEdit(run,field) {
   edits=operation.catch(()=>{});return operation;
 }
 function commit(change,changedId='',onApplied,inspectorEdit) {
+  const group=historyGroup();
   releaseSurfaceTriggers();
   return queueGraphEdit(async session=>{
-    const next=structuredClone(state.patch);
+    const next=sharinganRuntime?await request('patch'):structuredClone(state.patch);
     if(change(next)===false)return;
     const performed=new Map();liveDuringEdit=performed;
     let updated;
-    try{updated=await request('editPatch',{patch:next,changed:changedId});}
+    try{updated=await request('editPatch',{patch:next,changed:changedId,historyGroup:group});}
     finally{liveDuringEdit=null;}
     if(state!==session)return;
     for(const [id,value] of performed){
@@ -57,7 +58,9 @@ function commit(change,changedId='',onApplied,inspectorEdit) {
       else if(c&&value>=c.min&&value<=c.max&&(c.type!=='button'||value===c.min||value===c.max))
         updateLocalControl(updated,c,value);
     }
-    state.patch=updated;onApplied?.();modified();notice();renderPatch();
+    state.patch=updated;onApplied?.();
+    if(sharinganRuntime){runtimeMirrors?.update();return;}
+    modified();notice();renderPatch();
     if(changedId)mapRenderer?.pulseControl(changedId);
     if(inspectorEdit)refreshInspectorValues?.();else await paintInspector();
   },inspectorEdit?.field);
@@ -97,6 +100,7 @@ document.addEventListener('click',e=>{
 // Keep partial numbers and IME composition in the input. Only complete values enter the edit queue.
 function liveField(field,read,write,display,invalidMessage,drag={}) {
   let composing=false,last,dragText;
+  const format=drag.format??(value=>field.step==='1'?String(value):currentText(value));
   const apply=act(async value=>{
     if(value==null){last=undefined;return;}
     if(value===last)return;
@@ -112,7 +116,7 @@ function liveField(field,read,write,display,invalidMessage,drag={}) {
     const reset=async()=>{
       const value=typeof drag.defaultValue==='function'?drag.defaultValue():drag.defaultValue;
       if(!Number.isFinite(value))return;
-      const shown=field.step==='1'?String(value):currentText(value);
+      const shown=format(value);
       field.value=dragText=shown;last=undefined;
       await apply(value);
       if(field.isConnected && field.value===shown && dragText===shown)field.value=dragText=String(display());
@@ -127,7 +131,7 @@ function liveField(field,read,write,display,invalidMessage,drag={}) {
       const value=drag.convert?drag.convert(position):position;
       if(!Number.isFinite(value))return;
       // A displayed tenth may stand for a finer drag position, e.g. the 0.01 Hz endpoint.
-      field.value=dragText=field.step==='1'?String(value):currentText(value);
+      field.value=dragText=format(value);
       apply(value);
     },undefined,async()=>{
       const shown=field.value;
@@ -176,7 +180,7 @@ function initPatch() {
 }
 function updateWireHint() {
   $('mapTools').hidden=!sourcePort&&!selectedWire&&nodeSelection.size<2;
-  $('wireHint').textContent=sourcePort?(sourceKind==='control'?'Select a target effect':sourceKind==='gate'?'Select a Gate / Reset input':'Select a target input')+' · Esc 取消':selectedWire?ioWireName(selectedWire):nodeSelection.size>1?'已选 '+nodeSelection.size+' 个节点':'';
+  $('wireHint').textContent=sourcePort?(sourceKind==='control'?'Select a target node':sourceKind==='gate'?'Select a Gate / Reset input':'Select a target input')+' · Esc 取消':selectedWire?ioWireName(selectedWire):nodeSelection.size>1?'已选 '+nodeSelection.size+' 个节点':'';
   $('unlink').hidden=!selectedWire;
   scheduleCanvasEditors();
   document.querySelectorAll('.port.output').forEach(p=>p.classList.toggle('armed',p.dataset.id===sourcePort&&p.dataset.port===sourceKind&&(!armedChannel||armedChannel===p.dataset.channel)));
@@ -342,17 +346,19 @@ function createMap(box) {
       if(!other||other.dataset.id===id||other.classList.contains(side))return false;
       const output=side==='output'?p:other,input=side==='input'?p:other;
       if(output.dataset.signal!==input.dataset.signal)return false;
+      if(input.dataset.port==='reset' && modById(input.dataset.id)?.kind==='textModulator')return modById(output.dataset.id)?.kind==='trigger';
       const from=output.dataset.id,to=input.dataset.id;
       if(output.dataset.port==='audio'&&input.dataset.port==='audio')return !state.patch.links.some(r=>r.from===from&&r.to===to&&(r.fromPort??0)===Number(output.dataset.channel??0));
       if(output.dataset.port==='midi')return !(state.patch.midiLinks??[]).some(r=>r.from===from&&r.to===to);
-      if(output.dataset.port==='value'&&inputMapping(modById(to)?.kind))return !(state.patch.modRoutes??[]).some(r=>r.from===from&&r.to===to);
+      const fixed=input.dataset.port==='target'&&inputMapping(modById(to)?.kind);
+      if(output.dataset.port==='value'&&fixed)return !(state.patch.modRoutes??[]).some(r=>r.from===from&&r.to===to&&r.key===fixed.key);
       return true;
     }
     async function join(output,input,x,y){
       const from=output.dataset.id,to=input.dataset.id,kind=output.dataset.port;
       if(kind==='control')return chooseMappedParameter(output.dataset.channel,to,x,y);
       if(kind==='value'){
-        const target=inputMapping(modById(to)?.kind);
+        const target=input.dataset.port==='target'&&inputMapping(modById(to)?.kind);
         if(target)return editInspector(model=>{
           let routes=model.modRoutes??=[];
           if(routes.some(r=>r.from===from&&r.to===to&&r.key===target.key))return false;
@@ -400,6 +406,7 @@ function createMap(box) {
         const n=el.closest('.patchNode');
         if(n){
           const ports=candidates.filter(c=>c.closest('.patchNode')===n);
+          if(!direct&&kind==='value'&&ports.length>1)return ports.find(c=>c.dataset.port==='parameter')??null;
           if(ports.length===1&&(!direct||kind==='value'||kind==='control'))return ports[0];
         }
         let best=null,distance=14;
@@ -416,7 +423,7 @@ function createMap(box) {
           preview=document.createElementNS(svgNS,'path');preview.setAttribute('class','cable preview');
           preview.dataset.signal=portSignal[kind];wires.append(preview);box.classList.add('wireDrag');
           box.style.setProperty('--dragSignal',getComputedStyle(p).getPropertyValue('--signal'));
-          setControlTargets(['control','value','target','mapping'].includes(kind));
+          setControlTargets(['control','value','target','parameter','mapping'].includes(kind));
           // Upstream nodes cannot take this output. For a reverse drag, exclude downstream sources.
           const neighbors=new Map(),blocked=new Set([id]),pending=[id];
           for(const edge of graphEdges()){
@@ -452,18 +459,18 @@ function createMap(box) {
       node.classList.add('modNode');
       node.dataset.modKind=mod.kind;
       if(hasAudioPorts(mod.kind)){
-        node.append(port(id,'input','audio'));
+        if(modKinds[mod.kind].sampler)node.append(port(id,'input','midi'),port(id,'input','reset'));
+        else node.append(port(id,'input','audio'));
         if(!modKinds[mod.kind].split)node.append(port(id,'output','audio'));
       }
       if(mod.kind==='trigger')node.append(port(id,'output','gate'));
-      else if(!modKinds[mod.kind].audio)node.append(port(id,'output','value'),port(id,'input',inputMapping(mod.kind)?'target':mod.kind==='follower'?'tap':'reset'));
+      else if(!modKinds[mod.kind].audio)node.append(port(id,'output','value'),port(id,'input',inputMapping(mod.kind)?'target':modKinds[mod.kind].audioTap?'tap':'reset'));
       node.classList.toggle('shaperNode',shaperIds.includes(mod.kind));
       if(mod.kind==='follower')node.append(port(id,'output','gate'));
-      if(mod.kind==='wavetable')node.append(port(id,'input','target'));
-      const reading=el('output','','modReading');
-      reading.dataset.modReading=id;reading.setAttribute('aria-label',modKinds[mod.kind].audio?'Output Peak':mod.kind==='trigger'?'Gate Output':'Modulation Output');reading.setAttribute('aria-live','off');
-      if(modKinds[mod.kind].audio)reading.dataset.audioPeak='';
-      node.append(reading);
+      const fixed=inputMapping(mod.kind);
+      if(mod.kind==='gain')node.append(port(id,'input','target'));
+      if((!modKinds[mod.kind].audio||modKinds[mod.kind].sampler)&&builtinControlCatalog[mod.kind])node.append(port(id,'input',fixed?'parameter':'target'));
+      if(fixed)node.querySelector('[data-port=target]').dataset.label=fixed.label;
       node.modPanel=createModPanel(mod,port);
       node.append(node.modPanel.element);
     }else{
@@ -473,16 +480,20 @@ function createMap(box) {
       if(id==='IN'||plugin?.midiOut)node.append(port(id,'output','midi'));
       if(id==='OUT'||plugin?.midiIn)node.append(port(id,'input','midi'));
       if(!endpoint){
+        node.append(editorDisclosure(id));
         node.append(port(id,'input','target'));
         const mask=el('div','','pluginDropMask');
         mask.append(el('span','Drag it here !','pluginDropHint'));node.append(mask);
         node.ondblclick=act(e=>{
-          if(showNodePanels || e.button!==0 || e.target.closest('.port'))return;
+          if(nodePanelExpanded(id) || e.button!==0 || e.target.closest('.port,.bypass,.editorDisclosure'))return;
           e.preventDefault();return openFloatingEditor(id);
         });
       }
     }
-    if(!system&&!endpoint&&(!mod||mod.kind==='wavetable')){node.classList.add('mappable');node.append(port(id,'input','mapping'));}
+    if(!system&&!endpoint){
+      node.append(bypassButton(id,mod?.bypass));
+      if(!mod||builtinControlCatalog[mod.kind]){node.classList.add('mappable');node.append(port(id,'input','mapping'));}
+    }
     bindNodeGestures(node,title,id,redraw,positionDrafts);
     return node;
   }
@@ -500,8 +511,9 @@ function createMap(box) {
     const ids=['IN',...state.chain.map(s=>s.id),'OUT',...(state.patch.mods??[]).map(m=>m.id),systemId('controller'),systemId('analyzer')],keep=new Set(ids);
     for(const [id,node] of nodes)if(!keep.has(id)){
       node.remove();nodes.delete(id);positionDrafts.delete(id);editorFrames.delete(id);prewarmed.delete(id);frameCapture.delete(id);
+      panelViewExceptions.delete(id);
     }
-    world.classList.toggle('withEditors',showNodePanels);
+    world.classList.toggle('withEditors',hasExpandedEditors());
     let autoX=136;
     ids.forEach((id,i)=>{
       const endpoint=id==='IN'||id==='OUT',slot=state.chain[i-1],mod=modById(id),system=systemKind(id);
@@ -512,9 +524,11 @@ function createMap(box) {
         world.insertBefore(node,nodes.get('OUT')??null);nodes.set(id,node);
       }
       if(system)updateSystemNode(node,system,port);
-      else if(!endpoint&&!mod){
-        node.classList.toggle('bypassed',slot.bypass);
-        updateNodeEditor(node,id);
+      else if(!endpoint){
+        const bypassed=!!(mod??slot).bypass;
+        node.classList.toggle('bypassed',bypassed);
+        node.querySelector('.bypass').setAttribute('aria-pressed',String(bypassed));
+        if(mod)node.modPanel.update(mod);else updateNodeEditor(node,id);
       }
       if(!positionDrafts.has(id)){
         let pos=system?(state.patch[system+'Position']??defaultSystemPosition(system)):editorDrafts.get(id)??state.patch.positions[id]??{x:i===0?24:autoX,y:56};
@@ -532,18 +546,9 @@ function createMap(box) {
       node.classList.toggle('selected',nodeSelection.has(id)&&!selectedWire);
       if(system)return;
       const title=node.firstElementChild;title.title=nodeName(id);
-      const generic=showNodePanels&&nodeEditorSizes.get(id)?.generic?' · Generic Parameters':'';
+      const generic=nodePanelExpanded(id)&&nodeEditorSizes.get(id)?.generic?' · Generic Parameters':'';
       title.firstElementChild.textContent=endpoint?'Audio / MIDI':mod?modKinds[mod.kind].group:(slot.bypass?'Bypass':slot.instrument?'Instrument':'FX')+'  /  '+String(i).padStart(2,'0')+generic;
       title.querySelector('strong').textContent=endpoint?id:mod?mod.name:slot.name;
-      if(mod){
-        node.modPanel.update(mod);
-        if(shaperIds.includes(mod.kind)){
-          const audio=state.patch.links.some(link=>link.to===id) && !(state.patch.modRoutes??[]).some(link=>link.to===id);
-          const output=node.querySelector('.modReading');
-          output.toggleAttribute('data-audio-peak',audio);
-          output.setAttribute('aria-label',audio?'Output Peak':'Modulation Output');
-        }
-      }
       for(const p of node.querySelectorAll('.port')){
         const side=p.classList.contains('input')?'Input':'Output';
         p.title=title.title+' · '+portNames[p.dataset.port]+' '+side+(p.dataset.label?' · '+p.dataset.label:'');p.setAttribute('aria-label',p.title);
@@ -552,7 +557,6 @@ function createMap(box) {
     syncCables();viewport.fit(camera,true);redraw();
   }
   bindCanvasGestures(box,world,nodes,redraw);
-  let lastReadout=0;
   function clearActivity(){
     for(const cable of cables.values()){cable.until=0;cable.flow.classList.remove('transmitting');}
     for(const node of nodes.values())node.modPanel?.showActivity?.(null,{},false,Infinity);
@@ -564,11 +568,10 @@ function createMap(box) {
       if(edge.type==='control'&&(edge.controlId??edge.channel)===id){cable.until=now+220;cable.flow.classList.add('transmitting');}
     }
   }
-  function showActivity(status){
-    const now=performance.now(),readText=now-lastReadout>=120;
-    if(readText)lastReadout=now;
+  function showActivity(status,currentCables=true){
+    const now=performance.now();
     const bypass=new Set(state.chain.filter(s=>s.bypass).map(s=>s.id));
-    for(const cable of cables.values()){
+    if(currentCables)for(const cable of cables.values()){
       const edge=cable.hit.graphLink,source=status?.levels?.[edge.from],ports=status?.ports?.[edge.from];
       let active=false;
       switch(edge.type){
@@ -585,14 +588,7 @@ function createMap(box) {
     for(const mod of state.patch.mods??[]){
       const node=nodes.get(mod.id),reading=status?.levels?.[mod.id];
       if(!node||!reading)continue;
-      const peak=node.modPanel.showActivity?.(mod,reading,status.rendered,now,status.ports?.[mod.id])??reading.value;
-      if(readText){
-        const output=node.querySelector('.modReading');
-        const audioPeak=shaperIds.includes(mod.kind)?status.ports?.[mod.id]?.peak:peak;
-        const value=output.hasAttribute('data-audio-peak')?(audioPeak>0?(20*Math.log10(audioPeak)).toFixed(1):'−∞')+' dBFS':
-          (reading.gate?'Gate · ':'')+currentText(reading.value);
-        if(output.textContent!==value)output.textContent=value;
-      }
+      node.modPanel.showActivity?.(mod,reading,status.rendered,now,status.ports?.[mod.id]);
     }
   }
   return {viewport,update,redraw,measureMod,pointSettings:id=>nodes.get(id)?.modPanel?.pointSettings,
@@ -606,11 +602,28 @@ function showCurrent(input,value) {
 }
 function updateLocalControl(patch,c,value,graph,y){
   c.value=value;if(c.type==='vector')c.y=y;
-  for(const map of c.maps)if(map.key==='index'){
+  const updated=new Set();
+  for(const map of c.maps){
     const mod=modById(map.node,patch);
-    if(mod){const t=c.type==='vector'?vectorWeight(c,map.output):(value-c.min)/(c.max-c.min);
-      mod.index=map.low+t*(map.high-map.low);graph?.updateTrace(mod);}
+    if(!mod)continue;
+    const spec=builtinParameters(mod).find(p=>p.key===map.key);if(!spec)continue;
+    const t=c.type==='vector'?vectorWeight(c,map.output):(value-c.min)/(c.max-c.min);
+    const n=bounded(map.low+t*(map.high-map.low),0,1),{min,max,scale,element}=spec;
+    const offset=min===0?1:0;
+    let v=scale==='log'||scale==='cut'?bounded((min+offset)*Math.pow((max+offset)/(min+offset),n)-offset,min,max):min+n*(max-min);
+    if(scale==='cut'){
+      const left=mod.cuts[element-1]??min,right=mod.cuts[element+1]??max,gap=Math.min(.1,(right-left)/3);
+      mod.cuts[element]=bounded(v,element?left+gap:min,element+1<mod.cuts.length?right-gap:max);
+    }else if(scale==='point')mod.points[element].y=v;
+    else{
+      if(scale==='choice')v=spec.choices[Math.round(n*(spec.choices.length-1))];
+      else if(scale==='toggle')v=n>=.5;
+      else if(scale==='integer')v=Math.round(v);
+      mod[map.key]=v;
+    }
+    updated.add(mod);
   }
+  for(const mod of updated){graph?.updateTrace(mod);panelRenderer?.updateMirrorSource(mod.id);}
 }
 function setLive(c,value,display,y) {
   const current=state.patch.controls.find(control=>control.id===c.id);
@@ -622,7 +635,7 @@ function setLive(c,value,display,y) {
   liveDuringEdit?.set(c.id,vector?{x:v,y}:v);
   updateLocalControl(state.patch,current,v,mapRenderer,y);c.value=v;if(vector)c.y=y;
   display(v);if(vector&&controlId===c.id)refreshInspectorValues?.();modified();
-  return request('controlValue',{id:c.id,value:v,...(vector?{y}:{})}).then(()=>{if(state===session)mapRenderer?.pulseControl(c.id);})
+  return request('controlValue',{id:c.id,value:v,historyGroup:historyGroup(),momentary:c.buttonMode==='trigger',...(vector?{y}:{})}).then(()=>{if(state===session)mapRenderer?.pulseControl(c.id);})
     .catch(ex=>notice(ex.message,true)).finally(()=>{
       if(!vector)return;
       const count=pendingVectorWrites.get(c.id)-1;
@@ -636,6 +649,15 @@ async function editSurface(box,rev) {
     const actions=el('div','','widgetTools');
     actions.append(action('就地复制',()=>insertPanelItems({duplicate:true})),action('删除所选',()=>deletePanelItems()));
     group.append(actions);return;
+  }
+  const mirror=state.patch?.mirrors?.find(m=>m.id===controlId);
+  if(mirror){
+    const form=el('div','','configCard');box.append(form);form.append(el('h3','Sharingan'));
+    const source=selectField(form,'Routing Source');source.append(new Option('选择组件',''));
+    for(const item of [...(state.patch.mods??[]),...state.chain])source.append(new Option(nodeName(item.id,' - '),item.id));
+    source.value=mirror.source;
+    source.onchange=act(()=>commit(p=>{const item=panelItem(p,mirror.id);if(item)item.source=source.value;}));
+    panelItemLayout(box,mirror,'mirrors');return;
   }
   const text=state.patch?.texts?.find(item=>item.id===controlId);
   if(text){
@@ -797,14 +819,14 @@ function panelItemLayout(box,c,collection){
 async function editPanelMappings(mappings,c,rev){
   const header=el('div','','mappingHeading'),count=el('small',c.maps.length+' 个目标');mappings.append(header);
   header.append(el('h3','Parameter Mapping'),count);
-  const destinations=[...state.chain,...(state.patch.mods??[]).filter(m=>m.kind==='wavetable')];
-  if(!destinations.length){mappings.append(el('p','Add an effect or a Wavetable LFO to select a target parameter.','meta'));return;}
+  const destinations=[...state.chain,...(state.patch.mods??[]).filter(m=>builtinControlCatalog[m.kind])];
+  if(!destinations.length){mappings.append(el('p','Add an effect or built-in module to select a target parameter.','meta'));return;}
   const editor=el('div','','mappingEditor'),add=action('Add Target',()=>switchEditor(null));
   mappings.append(add,editor);
   const heading=el('h4');editor.append(heading);
   const source=c.type==='vector'?selectField(editor,'Vector Output'):null;
   if(source)vectorChannels(c).forEach((label,i)=>source.add(new Option(label,i)));
-  const nodes=selectField(editor,'Effect Node'),search=inputField(editor,'Search parameters','search',''),params=selectField(editor,'Target Parameter');
+  const nodes=selectField(editor,'Target Node'),search=inputField(editor,'Search parameters','search',''),params=selectField(editor,'Target Parameter');
   for(const n of destinations)nodes.add(new Option(nodeName(n.id),n.id));
   const ends=el('div','','pair');editor.append(ends);
   const low=inputField(ends,'Start (%)','number',0),high=inputField(ends,'End (%)','number',100);

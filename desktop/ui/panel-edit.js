@@ -28,7 +28,7 @@ function togglePanelItem(id){
 }
 function selectAllPanelItems(){
   const p=state.patch;
-  choosePanelItems([...(p.regions??[]),...visiblePanelControls(p),...(p.analyzers??[]),...(p.texts??[])].map(item=>item.id));
+  choosePanelItems([...(p.regions??[]),...visiblePanelControls(p),...(p.analyzers??[]),...(p.texts??[]),...(p.mirrors??[])].map(item=>item.id));
 }
 function panelCountText(){
   const regions=(state.patch.regions??[]).filter(r=>panelSelection.has(r.id)).length;
@@ -55,7 +55,7 @@ function capturePanelItems(p,selection){
     const gates=(p.mods??[]).filter(m=>m.gates?.includes(item.id)).map(m=>m.id);
     return {collection,model,gates};
   };
-  for(const collection of ['regions','controls','controlGroups','analyzers','texts']){
+  for(const collection of ['regions','controls','controlGroups','analyzers','texts','mirrors']){
     (p[collection]??[]).forEach((item,i)=>{
       if(!selection.has(item.id))return;
       const entry=copyEntry(collection,item);
@@ -92,7 +92,7 @@ async function insertPanelItems({duplicate=false,point}={}){
         dest={x:v.x+24,y:v.y+24};
     }
     const delta=panelDisplacement(copy.entries.map(e=>e.model.bounds),copy.origin,dest.x-copy.origin.x,dest.y-copy.origin.y);
-    const targets=new Set([...state.chain.map(n=>n.id),...(p.mods??[]).filter(m=>m.kind==='wavetable').map(m=>m.id)]);
+    const targets=new Set(state.chain.map(n=>n.id));
     const entries=copy.entries.flatMap(e=>[e,...(e.channels??[])]);
     const ids=new Map(entries.map(e=>[e.model.id,crypto.randomUUID()]));
     for(const entry of entries){
@@ -101,6 +101,7 @@ async function insertPanelItems({duplicate=false,point}={}){
       item.id=ids.get(model.id);
       if(item.members)item.members=item.members.map(id=>ids.get(id));
       if(copy.entries.includes(entry)){item.bounds.x+=delta.x;item.bounds.y+=delta.y;inserted.push(item.id);}
+      if(collection==='mirrors'&&item.source&&!targets.has(item.source)&&!modById(item.source,p)){item.source='';++missing;}
       if(collection==='analyzers'&&item.source){
         const source=modById(item.source,p);
         const ports=hasAudioPorts(source?.kind)?Math.max(1,outputLabels(source).length):
@@ -108,7 +109,10 @@ async function insertPanelItems({duplicate=false,point}={}){
         if((item.sourcePort??0)>=ports){setAudioSource(item,'source','');++missing;}
       }
       if(item.maps){
-        item.maps=item.maps.filter(mapping=>targets.has(mapping.node));
+        item.maps=item.maps.filter(mapping=>{
+          const mod=modById(mapping.node,p);
+          return targets.has(mapping.node)||!!mod&&builtinParameters(mod).some(param=>param.key===mapping.key);
+        });
         missing+=model.maps.length-item.maps.length;
       }
       for(const modId of gates){
@@ -140,6 +144,7 @@ function deletePanelItems(ids=panelSelection){
     });
     p.controls=p.controls.filter(c=>!removed.has(c.id));
     if(p.regions)p.regions=p.regions.filter(r=>!removed.has(r.id));
+    if(p.mirrors)p.mirrors=p.mirrors.filter(m=>!removed.has(m.id));
     if(p.texts)p.texts=p.texts.filter(t=>!removed.has(t.id));
     if(p.analyzers)p.analyzers=p.analyzers.filter(m=>!removed.has(m.id));
     for(const m of p.mods??[])if(m.gates)m.gates=m.gates.filter(id=>!removed.has(id));

@@ -122,7 +122,7 @@ set_source_files_properties("${vst3_client}" PROPERTIES HEADER_FILE_ONLY TRUE)
 target_sources(SnapshotRecall_VST3 PRIVATE "${compatible_client}")
 
 foreach(target SnapshotEngine SnapshotRecall)
-    target_sources(${target} PRIVATE native/Routing.cpp native/AudioUtility.cpp native/Modulation.cpp native/Analysis.cpp "${CMAKE_BINARY_DIR}/rigloom_ebur128.c")
+    target_sources(${target} PRIVATE native/Routing.cpp native/AudioUtility.cpp native/Sampler.cpp native/Modulation.cpp native/Analysis.cpp "${CMAKE_BINARY_DIR}/rigloom_ebur128.c")
     target_include_directories(${target} PRIVATE "${ebumeter_SOURCE_DIR}/ebur128" "${ebumeter_SOURCE_DIR}/ebur128/queue")
     target_compile_definitions(${target} PRIVATE _USE_MATH_DEFINES)
     target_compile_definitions(${target} PUBLIC JUCE_PLUGINHOST_VST3=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
@@ -132,11 +132,11 @@ foreach(target SnapshotEngine SnapshotRecall)
         target_include_directories(${target} PRIVATE "${VST2_SDK}")
     endif()
     target_compile_options(${target} PRIVATE /utf-8 /bigobj)
-    target_link_libraries(${target} PRIVATE juce::juce_audio_utils juce::juce_dsp)
+    target_link_libraries(${target} PRIVATE juce::juce_audio_utils juce::juce_dsp juce::juce_cryptography icu)
 endforeach()
 
 juce_add_binary_data(SnapshotTheme SOURCES desktop/ui/theme.json desktop/ui/icons/power.svg
-    desktop/ui/icons/play.svg desktop/ui/icons/camera.svg desktop/ui/icons/ellipsis.svg
+    desktop/ui/icons/play.svg desktop/ui/icons/camera.svg desktop/ui/icons/ellipsis.svg desktop/ui/icons/undo-2.svg desktop/ui/icons/redo-2.svg
     desktop/ui/surface-art.js native/surface-svg.js)
 target_link_libraries(SnapshotRecall PRIVATE SnapshotTheme juce::juce_javascript)
 
@@ -169,6 +169,7 @@ if(SNAPSHOT_BUILD_TESTS)
     target_link_libraries(SnapshotModulationTests PRIVATE SnapshotRecall)
     add_dependencies(SnapshotModulationTests SnapshotRecall_VST3)
     add_test(NAME SnapshotModulation COMMAND SnapshotModulationTests)
+    add_test(NAME RoutingMultiDelete COMMAND SnapshotModulationTests --routing-delete "$<TARGET_FILE:SnapshotRecall_VST3>")
     add_test(NAME SnapshotPresetLibrary COMMAND SnapshotModulationTests --preset-library)
     add_test(NAME SnapshotNestedBridge COMMAND SnapshotModulationTests --nested-bridge "$<TARGET_FILE:SnapshotRecall_VST3>")
     add_test(NAME RigLoomInstrumentMidi COMMAND SnapshotModulationTests --instrument "$<TARGET_FILE:SnapshotRecall_VST3>")

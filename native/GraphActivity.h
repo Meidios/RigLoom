@@ -1,5 +1,6 @@
 #pragma once
 #include <juce_audio_basics/juce_audio_basics.h>
+#include <optional>
 
 namespace vstools {
 // A column covers 8 ms of DSP time. Preserve both extrema so even a one-sample
@@ -11,6 +12,7 @@ struct ScopeWindow {
     int head=0,available=0,partial=0;
     Column building;
     bool signal=false,gate=false;
+    std::optional<juce::int64> textCycleStart;
     double position=-1,positionValue=0,value=0;
     void collect(const float* samples,int count,int width){
         while(count>0){
@@ -26,7 +28,7 @@ struct ScopeWindow {
             }
         }
     }
-    void consumed(){available=0;signal=false;gate=false;position=-1;}
+    void consumed(){available=0;signal=false;gate=false;position=-1;textCycleStart.reset();}
 };
 struct PortActivity {
     static constexpr float floor=0.00001f;

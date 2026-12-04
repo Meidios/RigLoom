@@ -1,6 +1,19 @@
 'use strict';
 
 let showNodePanels=true,editorGeneration=0;
+const panelViewExceptions=new Set();
+function nodePanelExpanded(id){return panelViewExceptions.has(id)?!showNodePanels:showNodePanels;}
+function hasPluginMirrors(){return (sharinganRuntime||!!panelRenderer)&&!!state.patch?.mirrors?.some(m=>state.chain.some(s=>s.id===m.source));}
+function hasExpandedEditors(){return state.chain.some(slot=>nodePanelExpanded(slot.id));}
+
+function editorDisclosure(id){
+  const toggle=button('展开插件面板','chevron-right',()=>{
+    if(panelViewExceptions.has(id))panelViewExceptions.delete(id);else panelViewExceptions.add(id);
+    mapRenderer?.update();updateEditorAction($('inspectorEditor'));scheduleCanvasEditors();
+  });
+  toggle.type='button';toggle.classList.add('editorDisclosure');
+  return toggle;
+}
 const nodeEditorSizes=new Map();
 const editorDrafts=new Map();
 let canvasFrame=0,canvasBusy=false,canvasQueued=false,nativePanels=false,lastCanvasLayout='';
@@ -8,6 +21,8 @@ let requestedEditorIds=[];
 let floatingEditors=new Set();
 let dropPreviews=new Map();
 let canvasMotion=null;
+let warmupPoll=0;
+const canvasDragPointers=new Set();
 // Decoded before the next gesture and retained under the native child, including offscreen.
 const editorFrames=new Map();
 const frameCapture=new Map();
@@ -26,14 +41,42 @@ function cancelCanvasMotion(){
   clearTimeout(canvasMotion.timer);
   canvasMotion=null;
 }
-function moveCanvasWithEditors(change){
-  if(document.hidden||!showNodePanels||!nativePanels||!mapRenderer||!state.chain.length)return change();
-  canvasMotion??={};
-  clearTimeout(canvasMotion.timer);
-  canvasMotion.timer=setTimeout(()=>{canvasMotion=null;scheduleCanvasEditors();},150);
-  const result=change();
-  scheduleCanvasEditors();
-  return result;
+function settleCanvasMotion(motion){
+  clearTimeout(motion.timer);
+  if(motion.ready||canvasDragPointers.size)return;
+  motion.timer=setTimeout(()=>{
+    if(canvasMotion!==motion)return;
+    cancelCanvasMotion();scheduleCanvasEditors();
+  },150);
+}
+async function parkCanvasEditors(motion){
+  // A previous layout can still be placing HWNDs. Wait for it, then hide them
+  // at their old coordinates before allowing the WebView to move the graph.
+  while(canvasBusy)await canvasBusy;
+  if(canvasMotion!==motion)return;
+  await syncCanvasEditors(false);
+}
+function moveCanvasWithEditors(change=()=>{}){
+  if(document.hidden||!mapRenderer||!hasExpandedEditors())return change();
+  if(!canvasMotion){
+    const motion=canvasMotion={};
+    if(requestedEditorIds.length||canvasBusy){
+      motion.ready=parkCanvasEditors(motion).finally(()=>{motion.ready=null;});
+    }
+  }
+  const motion=canvasMotion;
+  function apply(){
+    if(canvasMotion!==motion)return;
+    settleCanvasMotion(motion);
+    const result=change();
+    motion.parked=true;
+    if(state.chain.some(s=>nodePanelExpanded(s.id)&&!editorFrames.has(s.id)&&!prewarmed.has(s.id)&&!floatingEditors.has(s.id)))
+      scheduleCanvasEditors();
+    return result;
+  }
+  return motion.ready?motion.ready.then(apply,error=>{
+    if(canvasMotion===motion){cancelCanvasMotion();scheduleCanvasEditors();notice(error.message,true);}
+  }):apply();
 }
 
 function clearDropPreviews(){
@@ -42,6 +85,7 @@ function clearDropPreviews(){
 
 function resetNodeEditors(){
   cancelCanvasMotion();
+  panelViewExceptions.clear();
   editorFrames.clear();frameCapture.clear();prewarmed.clear();
   ++editorGeneration;nodeEditorSizes.clear();editorDrafts.clear();dropPreviews=new Map();lastCanvasLayout='';floatingEditors=new Set(state.floatingEditors??[]);
   scheduleCanvasEditors();
@@ -86,8 +130,14 @@ function resizeNodeEditor(node,id,grip,e){
 }
 function updateNodeEditor(node,id){
   let slot=node.querySelector('.nodeEditorSlot');
-  node.classList.toggle('expandedFx',showNodePanels);
-  if(!showNodePanels){slot?.remove();node.querySelector('.editorEdges')?.remove();return;}
+  const expanded=nodePanelExpanded(id),toggle=node.querySelector('.editorDisclosure');
+  if(toggle){
+    toggle.setAttribute('aria-expanded',String(expanded));
+    toggle.title=expanded?'收起插件面板':'展开插件面板';
+    toggle.setAttribute('aria-label',toggle.title);
+  }
+  node.classList.toggle('expandedFx',expanded);
+  if(!expanded){slot?.remove();node.querySelector('.editorEdges')?.remove();return;}
   if(!slot){
     slot=el('div','','nodeEditorSlot');slot.setAttribute('role','group');
     slot.append(el('div','','nativeEditorBounds'));node.append(slot);
@@ -111,7 +161,7 @@ function updateNodeEditor(node,id){
   const width=oversize?Math.min(liveWidth,wantedWidth):liveWidth,height=oversize?Math.min(liveHeight,wantedHeight):liveHeight;
   node.style.setProperty('--editorWidth',width+'px');node.style.setProperty('--editorHeight',height+'px');
   slot.setAttribute('aria-label',nodeName(id)+(size?.generic?' · Generic Editor':' · Plugin Editor'));
-  const message=floatingEditors.has(id)?'已在独立窗口打开':size?.error?'Plugin editor unavailable. View parameters in the inspector.':size?'':'Opening plugin editor…';
+  const message=floatingEditors.has(id)?'已在独立窗口打开':size?.error?'Plugin editor unavailable. View parameters in the inspector.':'';
   const content=slot.firstElementChild;
   if(content.textContent!==message)content.textContent=message;
   const overflow=oversize&&!message;
@@ -121,7 +171,7 @@ function updateNodeEditor(node,id){
   slot.classList.toggle('fixedEditor',!!overflow&&!overview);
   slot.classList.toggle('scaledOverview',overview);
   content.style.width=(overflow&&!overview?liveWidth:width)+'px';content.style.height=(overflow&&!overview?liveHeight:height)+'px';
-  if(frame&&content.editorFrame!==frame){content.editorFrame=frame;content.style.backgroundImage=frame;}
+  if(content.editorFrame!==frame){content.editorFrame=frame;content.style.backgroundImage=frame??'';}
   if(overview){
     content.tabIndex=0;content.setAttribute('role','button');
     content.setAttribute('aria-label','Edit fixed-size plugin at native resolution');
@@ -142,14 +192,14 @@ function locateNodeEditor(id){
 function updateEditorAction(button){
   if(!button)return;
   const id=button.dataset.node;
-  const label=floatingEditors.has(id)?'Open Floating Plugin Editor':showNodePanels&&!nodeEditorSizes.get(id)?.error?'Locate Plugin Editor':'Open Plugin Editor';
+  const label=floatingEditors.has(id)?'Open Floating Plugin Editor':nodePanelExpanded(id)&&!nodeEditorSizes.get(id)?.error?'Locate Plugin Editor':'Open Plugin Editor';
   button.title=label;
   button.setAttribute('aria-label',label);
 }
 function updateFloatingEditors(ids){
   if(!ids || (ids.length===floatingEditors.size && ids.every(id=>floatingEditors.has(id))))return;
   floatingEditors=new Set(ids);lastCanvasLayout='';
-  mapRenderer?.update();updateEditorAction($('inspectorEditor'));scheduleCanvasEditors();
+  mapRenderer?.update();panelRenderer?.update();runtimeMirrors?.update();updateEditorAction($('inspectorEditor'));scheduleCanvasEditors();
 }
 async function openFloatingEditor(id){
   if(!state.chain.some(slot=>slot.id===id))return;
@@ -160,17 +210,34 @@ async function openFloatingEditor(id){
   if(session===state)updateFloatingEditors(ids);
 }
 function scheduleCanvasEditors(){
-  if(canvasFrame || (!nativePanels && (!showNodePanels||!state.chain.length)))return;
+  if(canvasFrame || (!nativePanels&&!hasExpandedEditors()&&!hasPluginMirrors()))return;
   canvasFrame=requestAnimationFrame(()=>{canvasFrame=0;act(()=>syncCanvasEditors(false))();});
 }
 function intersectEditorRect(a,b){
   const left=Math.max(a[0],b[0]),top=Math.max(a[1],b[1]),right=Math.min(a[2],b[2]),bottom=Math.min(a[3],b[3]);
   return right>left && bottom>top?[left,top,right,bottom]:null;
 }
+function nearbyEditorPreview(box,viewport,rect,moving){
+  const width=viewport[2]-viewport[0],height=viewport[3]-viewport[1];
+  if(width<=0||height<=0)return null;
+  let nearest=null,bestDistance=Infinity;
+  for(const node of box.querySelectorAll('.patchNode.expandedFx')){
+    const id=node.dataset.node;
+    if(editorFrames.has(id)||prewarmed.has(id)||floatingEditors.has(id)||nodeEditorSizes.get(id)?.error)continue;
+    const bounds=rect(node);
+    if(!moving&&intersectEditorRect(bounds,viewport))continue;
+    const dx=Math.max(0,viewport[0]-bounds[2],bounds[0]-viewport[2])/width;
+    const dy=Math.max(0,viewport[1]-bounds[3],bounds[1]-viewport[3])/height;
+    const distance=dx*dx+dy*dy;
+    if(dx<=1&&dy<=1&&distance<bestDistance){
+      nearest={id,prewarm:true};bestDistance=distance;
+      if(distance===0)break;
+    }
+  }
+  return nearest;
+}
 function canvasEditorLayout(){
-  if(document.hidden||document.querySelector('dialog[open]'))return [];
-  const movingFrames=!!canvasMotion&&!armedChannel&&!sourcePort&&!choosingControlTarget;
-  if(movingFrames&&state.chain.every(s=>editorFrames.has(s.id)||floatingEditors.has(s.id)))return [];
+  if((canvasMotion&&!canvasMotion.parked)||document.hidden||document.querySelector('dialog[open]'))return [];
   const box=$('chain'),r=box.getBoundingClientRect(),dpr=window.devicePixelRatio;
   const pixels=(l,t,r,b)=>[l,t,r,b].map(v=>Math.round(v*dpr));
   function rect(element){
@@ -178,6 +245,12 @@ function canvasEditorLayout(){
   }
   const x=r.left+box.clientLeft,y=r.top+box.clientTop;
   const viewport=pixels(x,y,x+box.clientWidth,y+box.clientHeight);
+  if(canvasMotion){
+    // The host can warm a hidden editor while its node is approaching. Only the
+    // decoded bitmap is displayed until the gesture ends.
+    const preview=nearbyEditorPreview(box,viewport,rect,true);
+    return preview?[preview]:[];
+  }
   const blockers=[graphMenu,$('saveMenu'),$('notice'),$('mapTools'),document.querySelector('#library.open'),box.querySelector('.marquee')]
     .filter(el=>el && !el.hidden && el.getClientRects().length).map(rect);
   // Visit the frontmost DOM nodes first. Native child windows must also leave their ports and titles exposed.
@@ -188,21 +261,8 @@ function canvasEditorLayout(){
   for(const node of front){
     const slot=node.querySelector('.nodeEditorSlot'),id=node.dataset.node;
     const nodeRect=rect(node);
-    if(!intersectEditorRect(nodeRect,viewport)){
-      // Prepare one nearby panel at a time. Never create an unrelated, distant editor.
-      const marginX=viewport[2]-viewport[0],marginY=viewport[3]-viewport[1];
-      if(slot&&!captureScheduled&&!prewarmed.has(id)&&!editorFrames.has(id)&&!floatingEditors.has(id)&&!nodeEditorSizes.get(id)?.error&&
-        intersectEditorRect(nodeRect,[viewport[0]-marginX,viewport[1]-marginY,viewport[2]+marginX,viewport[3]+marginY])){
-        items.push({id,prewarm:true});captureScheduled=true;
-      }
-      continue;
-    }
+    if(!intersectEditorRect(nodeRect,viewport))continue;
     const ports=[...node.querySelectorAll('.port')].map(rect);
-    if(movingFrames&&slot&&editorFrames.has(id)){
-      // Its cached frame already moves with the node. It can still cover a cold
-      // editor behind it, but its changing bounds need no native layout message.
-      blockers.push(nodeRect,...ports);continue;
-    }
     if(slot&&!floatingEditors.has(id)&&!nodeEditorSizes.get(id)?.error){
       const bounds=rect(slot.firstElementChild),area=slot.getBoundingClientRect(),zoom=canvasViews.map.scale;
       const clip=intersectEditorRect(pixels(area.left,area.top,area.left+slot.clientWidth*zoom,area.top+slot.clientHeight*zoom),viewport);
@@ -223,12 +283,12 @@ function canvasEditorLayout(){
           const cached=editorFrames.has(id),overview=slot.classList.contains('scaledOverview')&&
             Math.abs(nodeEditorSizes.get(id).reportScale-editorScale(id)*zoom)<.0001;
           const ready=cached||preview===slot.firstElementChild;
-          const capture=!canvasMotion&&!captureScheduled&&nodeEditorSizes.has(id)&&
+          const capture=!captureScheduled&&nodeEditorSizes.has(id)&&
             (frameCapture.get(id)?.next??(cached?Infinity:0))<=performance.now();
           if(capture)captureScheduled=true;
           items.push({id,bounds,clip,cuts,dropHint:wantsPreview&&preview===false?dropHint:null,
             capturePreview:wantsPreview&&!ready&&preview!==false||capture,
-            previewReady:wantsPreview&&ready||overview||!!canvasMotion&&cached&&!wantsPreview,
+            previewReady:wantsPreview&&ready||overview,
             passThrough:!!armedChannel||(wantsPreview&&preview===false),
             panelScale:editorScale(id),bypassed:node.classList.contains('bypassed')});
         }
@@ -236,26 +296,43 @@ function canvasEditorLayout(){
     }
     blockers.push(nodeRect,...ports);
   }
+  if(!captureScheduled){
+    const preview=nearbyEditorPreview(box,viewport,rect,false);
+    if(preview)items.push(preview);
+  }
   return items;
 }
 async function syncCanvasEditors(poll){
-  const enabled=!!(showNodePanels&&mapRenderer&&state.chain.length);
+  const mirrors=hasPluginMirrors(),routing=!!mapRenderer&&hasExpandedEditors();
+  const enabled=routing||mirrors;
   if(!enabled||document.hidden)cancelCanvasMotion();
   if(canvasBusy){if(!poll)canvasQueued=true;return;}
   if(!enabled&&!nativePanels&&(!poll||!floatingEditors.size))return;
-  const items=poll?null:enabled?canvasEditorLayout():[];
-  const scale=canvasViews.map.scale;
+  const scale=bounded(routing?canvasViews.map.scale:canvasViews.panel.scale,.25,4);
+  let items=poll?null:routing?canvasEditorLayout():[];
+  if(!poll&&mirrors){
+    const mirrored=mirrorPluginItems(scale);
+    const list=view==='map'&&routing?[...items,...mirrored]:[...mirrored,...items];
+    // A visible mirror takes precedence over a Routing prewarm of the same instance.
+    list.sort((a,b)=>Number(!!a.prewarm)-Number(!!b.prewarm));
+    const seen=new Set();items=list.filter(i=>!seen.has(i.id)&&seen.add(i.id));
+  }
   const signature=poll?'':JSON.stringify([enabled,items.length?scale:0,items]);
   if(!poll&&signature===lastCanvasLayout)return;
   const generation=editorGeneration,previews=dropPreviews;
-  canvasBusy=true;
+  let release;
+  canvasBusy=new Promise(resolve=>{release=resolve;});
   try{
     let result;
     if(poll)result=await request('canvasEditorStatus');
     else{
       nativePanels=enabled;lastCanvasLayout=signature;
+      if(!enabled)prewarmed.clear();
+      // A warm native editor may already have its first frame while the WebView
+      // is still waiting to receive it. Carry that frame across the handoff.
+      const cachedFrames=canvasMotion?requestedEditorIds.filter(id=>!editorFrames.has(id)):undefined;
       requestedEditorIds=items.filter(item=>!item.prewarm).map(item=>item.id);
-      result=await request('canvasEditors',{enabled,scale,items});
+      result=await request('canvasEditors',{enabled,scale,items,cachedFrames});
     }
     if(!result||generation!==editorGeneration)return;
     if(!poll){
@@ -268,15 +345,26 @@ async function syncCanvasEditors(poll){
         if(generation!==editorGeneration)return;
         const node=$('chain').querySelector('[data-node="'+CSS.escape(id)+'"]');
         const bounds=node?.querySelector('.nativeEditorBounds');
-        const ready=!!(bounds&&data&&img.complete&&img.naturalWidth);
+        const ready=!!((bounds||mirrors)&&data&&img.complete&&img.naturalWidth);
         const now=performance.now();
-        if(items.some(item=>item.id===id&&item.prewarm))prewarmed.add(id);
-        else if(bounds){
+        const warming=items.some(item=>item.id===id&&item.prewarm);
+        if(warming){
+          prewarmed.add(id);
+          // The native warmup checks for its first frame after 32 ms. Pick it up
+          // on the next paint instead of waiting for the regular 180 ms poll.
+          if(!ready&&!warmupPoll)warmupPoll=setTimeout(()=>{
+            warmupPoll=0;
+            if(nativePanels&&hasExpandedEditors()&&mapRenderer&&!document.hidden)act(()=>syncCanvasEditors(true))();
+          },48);
+        }
+        if((bounds||mirrors)&&(ready||!warming)){
           const failures=ready?0:(frameCapture.get(id)?.failures??0)+1;
           frameCapture.set(id,{time:now,failures,next:ready||failures>=3?Infinity:now+300*failures});
         }
         if(ready){
-          editorFrames.set(id,'url("'+img.src+'")');updateNodeEditor(node,id);
+          const frame='url("'+img.src+'")';editorFrames.set(id,frame);
+          if(node)updateNodeEditor(node,id);
+          for(const slot of document.querySelectorAll('.mirrorPlugin'))if(slot.dataset.source===id)slot.firstElementChild.style.backgroundImage=frame;
         }
         if(previews===dropPreviews&&(armedChannel||node?.querySelector('.pluginDropHint')))previews.set(id,ready?bounds:false);
         canvasQueued=true;
@@ -290,7 +378,7 @@ async function syncCanvasEditors(poll){
     if(poll&&!canvasMotion&&requestedEditorIds.some(id=>frameCapture.get(id)?.next<=performance.now()))
       scheduleCanvasEditors();
     updateFloatingEditors(result.floating);
-    if(!enabled||!showNodePanels||!mapRenderer)return;
+    if(!enabled)return;
     let resized=false;
     if(poll && requestedEditorIds.some(id=>!Object.hasOwn(result.sizes,id))){
       lastCanvasLayout='';scheduleCanvasEditors();
@@ -308,16 +396,16 @@ async function syncCanvasEditors(poll){
         old.reportScale===size.reportScale && old.error===size.error && old.generic===size.generic){old.hasFrame=size.hasFrame;continue;}
       nodeEditorSizes.set(id,size);resized=true;
     }
-    if(resized){mapRenderer.update();updateEditorAction($('inspectorEditor'));}
+    if(resized){mapRenderer?.update();panelRenderer?.update();runtimeMirrors?.update();scheduleCanvasEditors();updateEditorAction($('inspectorEditor'));}
     const id=result.activated;
-    if(id && state.chain.some(n=>n.id===id) && (view!=='map'||nodeSelection.size!==1||!nodeSelection.has(id))){
+    if(id && (!mirrors||view==='map') && mapRenderer && nodePanelExpanded(id) && state.chain.some(n=>n.id===id) && (view!=='map'||nodeSelection.size!==1||!nodeSelection.has(id))){
       selectNodes([id],id);
       if(view!=='map')await activateView('map');else await renderParams();
     }
   }catch(error){
     lastCanvasLayout='';throw error;
   }finally{
-    canvasBusy=false;
+    canvasBusy=false;release();
     if(canvasQueued){canvasQueued=false;scheduleCanvasEditors();}
   }
 }
@@ -341,6 +429,7 @@ function initNodeEditors(){
     if(view!=='map')await activateView('map');
     cancelCanvasMotion();
     showNodePanels=!showNodePanels;
+    panelViewExceptions.clear();
     try{localStorage.setItem('studio.nodePanels',showNodePanels?'on':'off');}catch{}
     ++editorGeneration;lastCanvasLayout='';
     for(const [id,size] of nodeEditorSizes)if(size.error)nodeEditorSizes.delete(id);
@@ -352,7 +441,23 @@ function initNodeEditors(){
   observer.observe($('notice'),{attributes:true,childList:true});
   observer.observe(document.body,{childList:true});
   new ResizeObserver(scheduleCanvasEditors).observe($('chain'));
-  $('chain').addEventListener('scroll',scheduleCanvasEditors,{passive:true});
+  // Scrollbars, keyboard navigation and scrollIntoView can bypass our wheel handler.
+  const chain=$('chain');
+  $('surfaceCanvas').addEventListener('scroll',scheduleCanvasEditors,{passive:true});
+  chain.addEventListener('pointerdown',e=>{
+    if(e.button===0&&e.target===chain&&(e.offsetX>=chain.clientWidth||e.offsetY>=chain.clientHeight))
+      moveCanvasWithEditors();
+  });
+  chain.addEventListener('scroll',()=>moveCanvasWithEditors(),{passive:true});
+  document.addEventListener('gotpointercapture',e=>{
+    if(chain.contains(e.target)||e.target===$('canvasSplit')){
+      canvasDragPointers.add(e.pointerId);
+      if(canvasMotion)clearTimeout(canvasMotion.timer);
+    }
+  });
+  document.addEventListener('lostpointercapture',e=>{
+    if(canvasDragPointers.delete(e.pointerId)&&canvasMotion)settleCanvasMotion(canvasMotion);
+  });
   window.addEventListener('resize',scheduleCanvasEditors);
   document.addEventListener('visibilitychange',()=>{if(document.hidden)act(()=>syncCanvasEditors(false))();else scheduleCanvasEditors();});
   setInterval(()=>{if((nativePanels||floatingEditors.size)&&!document.hidden)act(()=>syncCanvasEditors(true))();},180);

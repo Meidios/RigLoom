@@ -4,6 +4,7 @@
 #include <stdexcept>
 #include <vector>
 #include "Modulation.h"
+#include "BuiltinControl.h"
 #include "Analysis.h"
 #include "AudioUtility.h"
 
@@ -61,11 +62,12 @@ struct RoutePlan {
         std::unique_ptr<AudioUtility> utility;
         const AudioBuffer<float>& output(int port) const { return port==0?buffer:utility->extra[(size_t)port-1]; }
     };
-    RoutePlan(const Slots&, const var& model, int block, double rate);
+    RoutePlan(const Slots&, const var& model, int block, double rate,SampleBank* samples=nullptr);
     void render(AudioBuffer<float>&, Slots&, MidiBuffer&, AudioPlayHead*, int block,const std::function<void(int)>& advance={},int remaining=0);
     std::vector<Stage> stages;
     std::vector<int> nodeLatency;
     std::vector<int> stageFor;
+    void applyBuiltin(int index,const BuiltinBinding&,double value,const var& definition);
     std::vector<std::pair<int,int>> audioInputs;
     void inheritInputs(RoutePlan& previous);
     PortActivity inputActivity;
@@ -107,7 +109,9 @@ public:
     void add(const File&, int uid, const var& position = {}, const var& outputPosition = {}, const var& insertEdge = {});
     NodeClipboard copyNodes(const var& positions);
     var pasteNodes(const NodeClipboard&, Point<int> position, const var& outputPosition);
-    void remove(int index);
+    void removeNodes(const juce::Array<juce::var>& ids);
+    var captureHistoryGraph(const var& edit);
+    void restoreHistoryGraph(const var& state);
     void move(int index, int target);
     void bypass(int index, bool enabled);
     Slot& at(int index);
@@ -121,7 +125,7 @@ public:
     void setControl(const String& id, double value);
     void setVector(const String& id,std::optional<double> x,std::optional<double> y);
     struct RecallBinding {
-        struct Target { AudioProcessorParameter* parameter; var mod; String node; double low,span; int output; };
+        struct Target { AudioProcessorParameter* parameter; var mod; int modIndex; BuiltinBinding binding; double low,span; int output; };
         var control; std::vector<Target> targets; int outputs=0; bool toggle=false; String id;
         double low=0,span=1;
     };
@@ -129,6 +133,11 @@ public:
     void applyRecallControl(const RecallBinding&,double x,double y);
     Point<double> panelPosition(const String& id) const;
     void audition(const String& id, bool high);
+    void stopSample(const String& id) {const ScopedLock guard(lock);plan->modulation.stopSample(id);}
+    var importSample(const File& file) { const ScopedLock guard(editLock);return samples.importFile(file); }
+    double snapSample(const String& asset,double value,double low,double high) {
+        const ScopedLock guard(editLock);return samples.snap(asset,value,low,high);
+    }
     bool hasModulators() const { const ScopedLock guard(lock); return plan->modulation.size()!=0; }
     var modStatus();
     var graphStatus(bool wires);
@@ -149,6 +158,7 @@ private:
     std::unique_ptr<Slot> instantiate(const PluginDescription&);
     void configure(AudioPluginInstance&, bool instrument);
     AudioPluginFormatManager formats;
+    SampleBank samples;
     Slots slots;
     var layout;
     std::unique_ptr<RoutePlan> plan;

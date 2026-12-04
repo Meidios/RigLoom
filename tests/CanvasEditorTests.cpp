@@ -41,6 +41,8 @@ void testCanvasEditor(const String& path,const String& name,int uid,const File& 
         Array<var> clip{jmax(0,x),jmax(0,y),jmin(1150,x+w),jmin(750,y+h)};
         auto layout=object({{"bounds",bounds},{"clip",clip},{"panelScale",nodeScale}});
         panel.place(layout,scale,false,zoom);
+        require(!IsWindowVisible(host) || GetWindow(host,GW_CHILD)!=nullptr,
+                String(label)+": empty native host exposed during editor warmup");
         const auto until=Time::getMillisecondCounterHiRes()+500;
         while(Time::getMillisecondCounterHiRes()<until){
             MSG msg;
@@ -55,7 +57,7 @@ void testCanvasEditor(const String& path,const String& name,int uid,const File& 
         StringArray log{JSON::toString(status,true),"Host "+String(area.right)+"x"+String(area.bottom)};
         const auto surface=GetWindow(host,GW_CHILD);
         const auto embedded=GetWindow(surface,GW_CHILD);
-        require(surface && embedded,"Missing VST3 native view");
+        require(IsWindowVisible(host) && surface && embedded,"Missing visible native editor");
         struct Windows {HWND host,surface,embedded;StringArray& log; bool aligned=true;} windows{host,surface,embedded,log};
         EnumChildWindows(host,[](HWND child,LPARAM arg)->BOOL {
             auto& data=*reinterpret_cast<Windows*>(arg);
@@ -87,4 +89,38 @@ void testCanvasEditor(const String& path,const String& name,int uid,const File& 
     exercise("node-shrink",40,80,1,.48f);
     exercise("combined",40,80,.8f,.6f);
     exercise("restore",40,80,1);
+    panel.hide();
+
+    // Exercise the same park/restore messages sent by Routing against a real plug-in.
+    Chain chain;
+    NodeClipboard clipboard;
+    clipboard.nodes.push_back({slot->type,"source",{},false,{0,0}});
+    const String id=chain.pasteNodes(clipboard,{0,0},{})["ids"][0].toString();
+    CanvasEditors editors;
+    Array<var> bounds{12,24,12+baseW,24+baseH};
+    auto item=object({{"id",id},{"bounds",bounds},{"clip",bounds}});
+    auto layout=object({{"enabled",true},{"items",Array<var>{item}}});
+    auto warm=object({{"enabled",true},{"items",Array<var>{object({{"id",id},{"prewarm",true}})}}});
+    editors.sync(chain,warm,parent);
+    const auto deadline=Time::getMillisecondCounterHiRes()+3000;
+    while(!(bool)editors.status()["sizes"][Identifier(id)]["hasFrame"] && Time::getMillisecondCounterHiRes()<deadline)
+        dispatchEditorTestFrame();
+    const auto preview=editors.sync(chain,warm,parent)["previews"][Identifier(id)].toString();
+    require(preview.isNotEmpty(),"No preview before the editor entered the viewport");
+    for(auto child=GetWindow(parent,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT))
+        require(!IsWindowVisible(child),"Prewarming exposed a child window");
+    editors.sync(chain,layout,parent);
+    HWND live=nullptr;
+    for(auto child=GetWindow(parent,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT))
+        if(editors.nodeForWindow(child)==id){live=child;break;}
+    require(live && IsWindowVisible(live),"Missing live panel before motion");
+    const auto parked=editors.sync(chain,object({{"enabled",true},{"items",Array<var>{}},{"cachedFrames",Array<var>{id}}}),parent);
+    require(!IsWindowVisible(live) && parked["previews"][Identifier(id)].toString().isNotEmpty(),
+            "Motion acknowledgement must include the available frame and hide the native window");
+    Array<var> moved{80,60,80+baseW,60+baseH};
+    item.getDynamicObject()->setProperty("bounds",moved);
+    item.getDynamicObject()->setProperty("clip",moved);
+    editors.sync(chain,layout,parent);
+    RECT restored{};GetWindowRect(live,&restored);MapWindowPoints(HWND_DESKTOP,parent,reinterpret_cast<POINT*>(&restored),2);
+    require(IsWindowVisible(live) && restored.left==80 && restored.top==60,"Live panel did not return to its final position");
 }

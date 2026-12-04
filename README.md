@@ -125,6 +125,7 @@ Windows 默认启用 GPU 加速。DAW 应用面板使用 Direct2D，编辑模式
 - **Loudness Meter** 显示 Momentary（M，400 ms）、Short-Term（S，3 s）和采用门限计算的 Integrated（I），单位为 LUFS。选中表头后，在右侧 **Visible Readings** 中独立勾选要显示的读数。隐藏读数期间继续计量。每个表头的方向、显示选择、名称、来源、颜色和布局随工程和快照保存。响度计算使用 [libebur128](https://github.com/jiixyj/libebur128/tree/v1.2.6)。
 - 「Routing」默认开启 8 px 网格吸附。拖动节点标题、从左栏拖入效果器或内置组件、粘贴节点时，落点会对齐网格。框选后拖动其中一个节点，会以被拖节点的左上角对齐，整组保留原有间距。点击磁铁关闭吸附即可逐像素摆放。节点画布和应用面板可分别开关吸附，打开旧快照会保留已保存的坐标。
 - 在画布空白处按住左键拖出选框，再拖选中组内任一节点的标题即可整组移动。Routing 和应用面板都支持按住鼠标中键拖动来平移视野。应用面板可以从空白处或控件上开始拖动，双视图中两侧独立平移。
+- 在编辑模式中，点击 Back 右侧的箭头或按 Ctrl+Z 撤销，按 Ctrl+Shift+Z 重做。Routing 和 Panel 共用历史记录，一次连续拖动计为一步。新建或加载预设会开始新的历史记录。
 - 右键效果器选「复制」，再右键目标位置选「粘贴」，或在画布内使用 Ctrl+C、Ctrl+V。当前实例可跨快照粘贴。副本保留复制时的插件状态、Bypass 状态、相对位置和组内连线。应用面板的映射仍指向原节点。
 - 在任一画布按 Ctrl+D，或右键选「创建副本」，会在所选对象旁边生成一组副本，自动选中新副本。可以连续按 Ctrl+D，之前用 Ctrl+C 复制的内容依然可粘贴。Routing 中右键选「全选」或按 Ctrl+A 可选中全部节点。IN、OUT、Controller 和 Analyzer 可随组选中和移动。
 - 在 Routing 中右键插件或内置组件的节点标题选「删除」，会移除该节点及其连线和参数映射。也可单选该节点后按 Delete。按住 Alt 并用鼠标左键单击一条连线，可直接断开该线。也可右键连线选「Disconnect」，或单击选中后按 Delete。
@@ -149,18 +150,24 @@ Windows 默认启用 GPU 加速。DAW 应用面板使用 Direct2D，编辑模式
 
 | 组件 | 操作 |
 | --- | --- |
+| Sampler | 加载素材后通过 MIDI 演奏。选择 Gate、One-Shot 或 Loop，在波形上方拖动播放范围、下方拖动循环范围。Wrap 支持 Crossfade，Ping-Pong 支持往返播放；Key Track 和 Velocity 分别控制音高和力度响应。 |
+| Tiny Sampler | 用 MIDI 或 Trigger 触发原音高 One-Shot。将 Audio Out 接到 Follower 的监听端可用采样驱动调制，接到 OUT 可并联叠加 Kick。用 Gain 和 Invert Polarity 调整叠加效果。 |
 | Trigger | **Free** 跟随 DAW 时间线，跳转时相位随之定位。**Retrig** 收到 MIDI Note On 时从头开始并循环，每个新音符都能重新开始。**Envelope** 每个 Note On 运行一轮，连接的 LFO 停在终点。Retrig 和 Envelope 可用节点上的 Trigger 按钮试触，或在右栏选择 Panel 按钮。 |
 | ADSR、AD、AR | 接收来自 Trigger 或 Follower 的 Gate。AD 每次触发走完 Attack 和 Decay。AR 与 ADSR 在 Gate 关闭后进入 Release。 |
 | Segments | 拖断点修改时间和幅度，双击曲线新增断点。也可用数值编辑断点及至下一点的弯曲度。可选单次、保持、循环、往返，并指定释放段。 |
 | Follower | 默认监听主输入，也可把效果器音频输出接到监听端。调制端取两个声道中较高的峰值并平滑，Gate 端按开启门限、门限回差及关门保持时间开合。 |
-| LFO、Curves、Wavetable LFO | 周期可用 Hz 或拍值，相位可自由运行、锁定时间线或在触发时复位。基础波形可选正弦、三角、锯齿、方波。Curves 可画一个周期，Wavetable 的「Wavetable Position」也能受应用面板或其他组件控制。 |
+| LFO、Curves、Wavetable LFO | 周期可用 Hz 或拍值，相位可自由运行、锁定时间线或在触发时复位。基础波形可选正弦、三角、锯齿、方波。Curves 可画一个周期，Wavetable LFO 的「Position」也能受应用面板或其他组件控制。 |
 | Audio Mixer | 每条接入的立体声音频线生成一路输入推子。顶部的 Output 横向推子调节混合后的总输出，可接效果器、其他 Audio Mixer、Follower、Analyzer 或 OUT。各推子均为 −60 至 +12 dB，默认 0.0 dB，最低位置静音。 |
-| Modulation Mixer | 每路输入以 −100% 至 +100% 调节权重。信号相加后限幅至 −1 至 +1，再由 Output 横向推子调节总深度。默认 100.0%，0.0% 停止输出，负值反转极性。可送至插件参数、Wavetable Position 或其他 Modulation Mixer。 |
-| Gain | 直接拖增益旋钮或输入 dB 数值，范围 −60 至 +24 dB，默认 0 dB，最低位置静音。 |
+| Modulation Mixer | 每路输入以 −100% 至 +100% 调节权重。信号相加后限幅至 −1 至 +1，再由 Output 横向推子调节总深度。默认 100.0%，0.0% 停止输出，负值反转极性。可送至插件参数、其他调制器的参数、VCA 的 Amplitude CV，或其他 Modulation Mixer。 |
+| Invert | 反转一路调制信号的极性。例如输入 +0.6 时输出 −0.6，输入 −0.6 时输出 +0.6。Bypass 直通输入，断开输入后输出为 0。 |
+| Random | 逐次产生随机调制值。未接线时可用 Hz、Beats 或 Bars 定时，Bars 的 Rate 表示每次换值间隔的小节数。接入 Trigger 或 Follower 的 Gate 后，每次触发换一个值。Smoothing 控制两次取值之间的过渡，Correlation 从反向变化过渡到独立取样，再到保持上一次的值。Amount 调整输出幅度，Polarity 切换单极与双极。 |
+| VCA | Gain 旋钮设置增益，范围 −60 至 +24 dB，可由 Controller 映射。将包络或 LFO 接到 Amplitude CV 即可控制振幅，0 为静音，1 为设定增益。多路 CV 按各自的 Depth 相加后限制在 0–1。未接 CV 时直接使用 Gain。 |
 | MS Split | Mid 输出左右相同的中置信号，Side 输出左右反相的侧向信号。各有独立横向推子，范围 −60 至 +12 dB。两路以 0.0 dB 接回同一 Mixer 即可还原立体声。 |
 | LR Split | Left 仅保留左声道，Right 仅保留右声道。两个横向推子独立调节输出，范围 −60 至 +12 dB，默认 0.0 dB。 |
 | Freq Band Split | 在节点上选择 2–16 段，拖动分频点或输入 Hz。默认三段，分频点为 250 Hz 和 2.5 kHz。采用 24 dB/oct Linkwitz–Riley 分频，各路相加后幅频响应平坦。输出按低到高编号，减少段数时保留仍存在的端口连线，移除超出数量的连线。 |
 | Sample & Hold LFO | 每步抽取随机值并保持，支持固定 Seed 和 Smoothing。接入 Trigger 后按其节奏换值。 |
+
+从调制输出拖到另一个调制器的参数输入，选择 Rate、Phase 或 Attack 等目标参数。同一来源可以调制多个参数，每条连线可在任一端的 **Mappings** 中独立调整 Depth、更换参数或删除。调制链支持多级串联，不能形成反馈环。
 
 要做随脚步变化的快照，把 Follower 的 Gate 分别接到 AD 和 Sample & Hold，再把 AD 映射到滤波器截止频率，把 Sample & Hold 映射到声像。要做对白混响避让，干声直通 OUT，湿声分支在混响后接增益插件，将干声 Follower 的连续输出以负深度映射到湿声增益。
 
@@ -176,7 +183,7 @@ Trigger 的 **Rate** 可以用 **Hz** 设置每秒周期数，或用 **BPM** 跟
 
 ## 格式与工程
 
-`.vspst` 使用 ZIP 容器。必需的 `chain.xml` 以 `VSPST` 为根，保存效果器实例和 `Patch` 描述。每个面板控件保存位置与宽高、叠放顺序、命名方式、范围、当前值和映射列表。每条映射分别记录节点 ID、宿主参数 ID、起点和终点。包含内置组件或自定义试听速度的快照写为 v3，额外保存组件、曲线、触发来源、调制深度、基础值和时钟设置。含乐器或 MIDI 连线的快照写为 v4，保存 MIDI 拓扑。使用混音器的快照写为 v5，并保存每路的电平或权重。使用 Gain 或分路组件时写为 v6，保存增益、分频点和每条连线的源端口。普通效果链仍写为 v2。RigLoom 可读取 v1 到 v6。每个效果器节点保存模块标识与插件状态。旧快照中已有的试听附件会在保存时保留。实时处理使用 DAW 轨道输入。
+`.vspst` 使用 ZIP 容器。必需的 `chain.xml` 以 `VSPST` 为根，保存效果器实例和 `Patch` 描述。每个面板控件保存位置与宽高、叠放顺序、命名方式、范围、当前值和映射列表。每条映射分别记录节点 ID、宿主参数 ID、起点和终点。包含内置组件或自定义试听速度的快照写为 v3，额外保存组件、曲线、触发来源、调制深度、基础值和时钟设置。含乐器或 MIDI 连线的快照写为 v4，保存 MIDI 拓扑。使用混音器的快照写为 v5，并保存每路的电平或权重。使用 Gain 或分路组件时写为 v6，保存增益、分频点和每条连线的源端口。普通效果链仍写为 v2。使用 VCA 的 Amplitude CV 或新增内置参数调制映射时写为 v20。含 Sampler 或 Tiny Sampler 的快照从 v21 起内嵌音频素材。使用 Ping-Pong、Loop Crossfade、非默认 Key Track 或 Velocity、Invert Polarity 或对应的新参数映射时，保存为 v22。RigLoom 可读取 v1 到 v22，旧快照中的 Gain 会作为 VCA 载入。每个效果器节点保存模块标识与插件状态。旧快照中已有的试听附件会在保存时保留。实时处理使用 DAW 轨道输入。
 
 - `desktop/` 包含 内嵌的 .NET 8 WPF / WebView2 编辑界面。两种模式共用 `desktop/ui/theme.json` 的 FrameNote 深浅主题颜色。
 - `native/Chain.cpp` 负责效果器实例、快照与还原。`Routing.cpp` 负责拓扑排序、分支延迟对齐、汇合和面板映射。`Modulation.cpp` 实现两种模式共用的包络、LFO、门信号和参数调制。`Bridge.cpp` 将编辑命令、原生插件界面与宿主音频回调连接到同一条效果链。`Recall.cpp` 实现 DAW 插件。

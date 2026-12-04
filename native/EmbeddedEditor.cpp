@@ -13,6 +13,7 @@ struct EmbeddedEditor::Peer {
     HANDLE process{};
     DWORD pid{};
     COLORREF background{};
+    std::vector<juce::Rectangle<int>> clip;
     static constexpr ULONG_PTR requestTag=0x524c01, replyTag=0x524c02;
 
     static LRESULT CALLBACK proc(HWND window,UINT msg,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR data) {
@@ -87,6 +88,21 @@ void EmbeddedEditor::applyTheme(bool dark, Colour background) {
     if (IsWindow(impl->window)) InvalidateRect(impl->window,nullptr,FALSE);
     if (IsWindow(impl->child)) PostMessageW(impl->child,WM_APP+73,dark,0);
 }
+void EmbeddedEditor::clipToCards(const std::vector<juce::Rectangle<int>>& cards){
+    RECT client{};
+    if(!GetClientRect(impl->window,&client) || client.right<=0 || client.bottom<=0 || getWidth()<=0 || getHeight()<=0)return;
+    std::vector<juce::Rectangle<int>> pixels;
+    for(const auto& r:cards)pixels.push_back(r.toFloat().transformedBy(AffineTransform::scale(
+        float(client.right)/getWidth(),float(client.bottom)/getHeight())).getSmallestIntegerContainer());
+    if(pixels==impl->clip)return;
+    auto region=CreateRectRgn(0,0,0,0);
+    for(const auto& r:pixels){
+        auto part=CreateRectRgn(r.getX(),r.getY(),r.getRight(),r.getBottom());
+        CombineRgn(region,region,part,RGN_OR);DeleteObject(part);
+    }
+    if(SetWindowRgn(impl->window,region,TRUE))impl->clip=std::move(pixels);
+    else DeleteObject(region);
+}
 bool EmbeddedEditor::running() const { return impl->process && WaitForSingleObject(impl->process,0)==WAIT_TIMEOUT; }
 void EmbeddedEditor::activate(Point<int> viewport) {
     // The hidden child otherwise starts at 1x1 until JUCE makes its HWND visible.
@@ -98,6 +114,9 @@ void EmbeddedEditor::activate(Point<int> viewport) {
 bool EmbeddedEditor::requestExit() { return IsWindow(impl->child) && PostMessageW(impl->child,WM_APP+71,0,0); }
 void EmbeddedEditor::presetBrowserClosed() {
     if (IsWindow(impl->child)) PostMessageW(impl->child,WM_APP+75,0,0);
+}
+void EmbeddedEditor::requestHistory(bool redo) {
+    if(IsWindow(impl->child))PostMessageW(impl->child,WM_APP+76,redo,0);
 }
 
 void EmbeddedEditor::disconnect() { impl->command=nullptr; }

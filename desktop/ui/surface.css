@@ -104,6 +104,22 @@
 .analysisPlot .plotRight{stroke:var(--link);stroke-width:1.1;opacity:.8}
 .analysisPlot .plotFill{fill:var(--controlAccent,var(--wireMod));opacity:.16}
 .plotLabel{position:absolute;transform:translate(2px,-100%);font-size:9px;line-height:11px;color:var(--muted)}
+.analysisPlot{container-type:inline-size}
+.plotFrequency{white-space:nowrap}
+.widget.sharingan{display:flex;flex-direction:column;align-items:stretch;overflow:hidden}
+.sharingan>.widgetTitle{flex:none;min-height:22px;padding-right:24px}
+.sharingan>.bypass{position:absolute;top:4px;right:8px;width:22px;height:22px;min-height:22px;padding:0;border-radius:5px;background:var(--accent);border-color:var(--link);color:#10161a}
+.sharingan>.bypass i{width:14px;height:14px}
+.sharingan>.bypass[aria-pressed=true]{background:var(--danger);border-color:var(--danger);color:var(--onDanger)}
+.sharingan.bypassed .modPanel{filter:grayscale(1)}
+.sharinganBody{position:relative;min-height:0;flex:1;overflow:auto;--modControlHeight:32px}
+.sharinganBody .mirrorJack{display:none}
+.mirrorPlugin{position:absolute;inset:0;overflow:auto}
+.mirrorPluginFace{background-position:top left;background-repeat:no-repeat;background-size:contain}
+body.mirrorRuntime{display:block;overflow:hidden;background:var(--panel)}
+.mirrorRuntime> :not(.mirrorStage,.faceMaterials){display:none!important}
+.mirrorStage{position:absolute;inset:0;transform-origin:top left}
+@container (max-width:140px){.plotFrequency{display:none}}
 .presetTile .analysisPlot{height:56px;margin:6px}
 .presetTile .plotLabel{display:none}
 [data-theme="dark"] .analysisPlot{background:var(--surfaceWell);box-shadow:inset 1px 2px 3px var(--surfaceShadow)}

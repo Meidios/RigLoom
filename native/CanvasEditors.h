@@ -83,6 +83,7 @@ class CanvasEditor final : public EditorState, private Timer {
 public:
     explicit CanvasEditor(std::shared_ptr<Slot> slot):EditorState(std::move(slot)){}
     ~CanvasEditor() override {
+        visible=false;
         finishWarmup();
         if (editor) {
             processor.editorBeingDeleted(editor.get());
@@ -140,8 +141,8 @@ public:
     static Rect rect(const var& v) {
         return Rect::leftTopRightBottom((int)v[0],(int)v[1],(int)v[2],(int)v[3]);
     }
-    // Capture only this editor's HWND. The WebView decodes the frame before we hide
-    // the live peer, so there is no empty slot while ownership of the pixels changes.
+    const String& cachedFrame() const {return lastFrame;}
+    // Capture only this editor's HWND, retaining a complete frame for clipped views.
     String dropPreview() {
         if(stage)return lastFrame;
         const auto window=static_cast<HWND>(surface.getWindowHandle());
@@ -165,7 +166,10 @@ private:
             SetWindowPos(window,nullptr,0,0,0,0,SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER);
         }
         DestroyWindow(stage);stage=nullptr;
-        if(visible)RedrawWindow(host,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
+        if(visible){
+            ShowWindow(host,SW_SHOWNOACTIVATE);
+            RedrawWindow(host,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
+        }
     }
     void timerCallback() override {
         RECT area{},parked{};
@@ -269,7 +273,7 @@ public:
         }
         if(!visible || bounds!=lastBounds){
             SetWindowPos(host,HWND_TOP,bounds.getX(),bounds.getY(),bounds.getWidth(),bounds.getHeight(),
-                         SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_SHOWWINDOW|SWP_NOCOPYBITS);
+                         SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_NOCOPYBITS|(stage?0:SWP_SHOWWINDOW));
         }
         if(regionChanged || bounds!=lastBounds)
             RedrawWindow(host,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
@@ -411,6 +415,14 @@ public:
         const HWND priorFocus=GetFocus();
         std::set<String> shown;
         auto previews=object({});
+        if(const auto* ids=request["cachedFrames"].getArray()){
+            for(const auto& key:*ids){
+                const auto id=key.toString();
+                const auto it=panels.find(id);
+                if(it!=panels.end() && it->second->cachedFrame().isNotEmpty())
+                    previews.getDynamicObject()->setProperty(id,it->second->cachedFrame());
+            }
+        }
         for(const auto& item:*items){
             const String id=item["id"].toString();
             auto it=panels.find(id);

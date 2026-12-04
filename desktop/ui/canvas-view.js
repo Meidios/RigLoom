@@ -116,7 +116,7 @@ function createCanvasViewport(box,mode,sheet,world,contentBounds) {
     const shift=1/old-1/next;
     view.scale=next;
     fit({x:view.x+dx*shift,y:view.y+dy*shift},true);
-    if(mode==='map')scheduleCanvasEditors();
+    if(mode==='map'||hasPluginMirrors())scheduleCanvasEditors();
   }
   const resize=new ResizeObserver(()=>{
     // Resizing a viewport need not move the graph origin. Keep its existing scroll
@@ -130,7 +130,7 @@ function createCanvasViewport(box,mode,sheet,world,contentBounds) {
 function initCanvasZoom(mode,box) {
   box.addEventListener('wheel',event=>{
     if(!event.ctrlKey){
-      if(mode!=='map'||!nativePanels||event.target.closest('input,select,.nodeEditorSlot'))return;
+      if(mode!=='map'||!nativePanels||event.target.closest('input,textarea,select,.nodeEditorSlot'))return;
       const units=event.deltaMode===1?16:event.deltaMode===2?box.clientHeight:1;
       const x=(event.shiftKey&&!event.deltaX?event.deltaY:event.deltaX)*units,y=event.shiftKey?0:event.deltaY*units;
       event.preventDefault();moveCanvasWithEditors(()=>box.scrollBy(x,y));return;

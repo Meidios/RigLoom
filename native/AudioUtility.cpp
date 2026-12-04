@@ -108,7 +108,7 @@ AudioUtility::AudioUtility(const var& def,int block,double rate)
     double previous=0;
     for(int i=0;i<cuts.size();++i){
         const auto& v=cuts[i]; double hz=(double)v;
-        require((v.isDouble() || v.isInt() || v.isInt64()) && hz>=20 && hz<=20000 && hz>previous,"Crossover frequencies must increase from 20 to 20000 Hz.");
+        require((v.isDouble() || v.isInt() || v.isInt64()) && hz>=20 && hz<=20000 && hz>previous,"Crossover frequencies must increase from 20 Hz to 20 kHz.");
         previous=hz;
         auto& bank=crossovers.emplace_back();
         bank.frequency=(float)jmin(hz,.49*rate);
@@ -118,6 +118,31 @@ AudioUtility::AudioUtility(const var& def,int block,double rate)
             allpass.prepare(spec);allpass.setType(Filter::Type::allpass);
             allpass.setCutoffFrequency(bank.frequency);
         }
+    }
+}
+void AudioUtility::setParameter(std::string_view key,int element,double value,const var& definition,double rate){
+    const float v=(float)value;
+    if(stereo){
+        auto& s=*stereo;
+        if(key=="gainDb")s.trim.setTargetValue(Decibels::decibelsToGain(v,-60.f));
+        else if(key=="volumeDb")s.volume.setTargetValue(Decibels::decibelsToGain(v,-60.f));
+        else if(key=="pan")s.pan.setTargetValue(v*.01f);
+        else if(key=="stereoWidth" || key=="mono")
+            s.width.setTargetValue((bool)definition["mono"]?0.f:.01f*(float)(double)definition.getProperty("stereoWidth",100.));
+        else if(key=="bassHz")s.cutoff.setTargetValue(jmin(v,(float)(rate*.49)));
+        else if(key=="bassMono")s.bassMix.setTargetValue(v);
+        else if(key=="invertL")s.leftPolarity.setTargetValue(v?-1.f:1.f);
+        else if(key=="invertR")s.rightPolarity.setTargetValue(v?-1.f:1.f);
+        else if(key=="swapLR")s.swap.setTargetValue(v);
+    }else if(key=="cut"){
+        auto& bank=crossovers[element];
+        const float hz=jmin(v,(float)(rate*.49));
+        if(bank.frequency==hz)return;
+        bank.frequency=hz;bank.split.setCutoffFrequency(hz);
+        for(auto& filter:bank.align)filter.setCutoffFrequency(hz);
+    }else{
+        auto& ramp=key=="rightGainDb" || key=="sideGainDb"?secondGain:gain;
+        ramp.setTargetValue(Decibels::decibelsToGain(v,-60.f));
     }
 }
 void AudioUtility::inherit(AudioUtility& old) {

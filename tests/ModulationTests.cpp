@@ -1,4 +1,5 @@
 #include "HostedStudio.h"
+#include "EmbeddedEditor.h"
 #include "RigLoomAppearance.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "PanelArtwork.h"
@@ -64,6 +65,346 @@ struct Render {
     }
     double value(const char* id){return plan.modulation.status()["levels"][id]["value"];}
 };
+var textPatch(const String& source) {
+    auto model=patch(parse(R"([{"id":"text","kind":"textModulator","gates":["clock"]},{"id":"clock","kind":"trigger","beats":0.25},{"id":"mix","kind":"modMixer"}])"));
+    model["mods"][0].getDynamicObject()->setProperty("text",source);
+    model.getDynamicObject()->setProperty("modRoutes",parse(R"([{"from":"text","to":"mix","key":"mix","depth":0.75}])"));
+    return model;
+}
+void textTriggerSync(){
+    auto model=textPatch(String::fromUTF8("9090，3030"));
+    for(int block:{17,32,127}){
+        Render clock(model);
+        for(double expected:{1.,0.,1.,0.,0.,1./3,0.,1./3,0.,1.}){
+            clock.audio(1);closeTo(clock.value("text"),expected,"Sixteenth-note start");
+            clock.audio(124,1,block);closeTo(clock.value("text"),expected,"Hold through last sample");
+        }
+    }
+    Render slow(model);slow.bpm=60;slow.audio(250);closeTo(slow.value("text"),1,"Host tempo");
+    slow.audio(1);closeTo(slow.value("text"),0,"60 BPM boundary");
+    auto* text=model["mods"][0].getDynamicObject();text->setProperty("text","09");
+    text->setProperty("glide",.5);Render glide(model);
+    glide.position=125;glide.audio(1);closeTo(glide.value("text"),0,"Glide starts from previous step");
+    glide.audio(25);closeTo(glide.value("text"),.4,"Glide fraction");
+    glide.audio(38);closeTo(glide.value("text"),1,"Glide holds target");
+    glide.position=-125;glide.audio(64);closeTo(glide.value("text"),1,"Negative PPQ");
+    text->setProperty("glide",0.);text->setProperty("text","930");
+    auto* trigger=model["mods"][1].getDynamicObject();
+    for(const auto mode:{"retrig","envelope"}){
+        trigger->setProperty("mode",mode);Render notes(model);
+        notes.audio(79);closeTo(notes.value("text"),0,"Wait for Note On");
+        notes.midi.addEvent(MidiMessage::noteOn(1,60,(uint8)100),3);
+        notes.audio(4);notes.midi.clear();closeTo(notes.value("text"),1,"Sample-offset Note On");
+        notes.audio(125);closeTo(notes.value("text"),1./3,"Next character");
+        notes.audio(250);closeTo(notes.value("text"),String(mode)=="retrig"?1.:0.,"Loop or hold last character");
+        notes.midi.addEvent(MidiMessage::noteOn(1,65,(uint8)100),0);
+        notes.audio(1);closeTo(notes.value("text"),1,"Restart at first character");
+    }
+    // Edit through the normal graph replacement path while the old loop is sounding.
+    Chain chain;chain.prepare(1000,64);auto live=textPatch("93");chain.editPatch(live.clone());
+    auto advance=[&](int samples){
+        while(samples>0){int size=jmin(samples,61);AudioBuffer<float> b(2,size);b.clear();chain.process(b);samples-=size;}
+        return double(chain.modStatus()["levels"]["text"]["value"]);
+    };
+    closeTo(advance(132),1./3,"Old loop in progress");
+    for(const auto draft:{"45","601"}){
+        live["mods"][0].getDynamicObject()->setProperty("text",draft);chain.editPatch(live.clone());
+        closeTo(advance(1),1./3,"Do not interrupt current loop");
+    }
+    closeTo(advance(116),1./3,"Old loop last sample");
+    closeTo(advance(1),2./3,"Latest draft begins on wrap");
+    closeTo(advance(125),0.,"New second step");
+    closeTo(advance(125),1./9,"New third step");
+    live["mods"][0].getDynamicObject()->setProperty("text","");chain.editPatch(live.clone());
+    closeTo(advance(125),0.,"Empty draft at next wrap");
+    live["mods"][0].getDynamicObject()->setProperty("text","99");chain.editPatch(live.clone());
+    closeTo(advance(1),1.,"Resume from empty text");
+    live["mods"][0].getDynamicObject()->setProperty("text","30");
+    live["mods"][0].getDynamicObject()->setProperty("glide",1.);chain.editPatch(live.clone());
+    // The empty pattern was adopted on tick 5. The two-step replacement wraps on tick 7.
+    closeTo(advance(249),1.,"Loop edit starts Glide from the sounding value");
+    closeTo(advance(31),1.-(2./3)*(31./125),"Glide into replacement text");
+    auto disconnected=textPatch("9");
+    disconnected["mods"][0].getDynamicObject()->setProperty("gates",Array<var>{});
+    Render silent(disconnected);silent.audio(257);closeTo(silent.value("text"),0.,"Disconnected clock");
+}
+void textChaos(){
+    auto model=textPatch("9,9");
+    auto* definition=model["mods"][0].getDynamicObject();
+    definition->setProperty("chaos",1.);
+    Render full(model);
+    auto run=[](Render& graph,int samples){graph.audio(samples);return graph.value("text");};
+    closeTo(run(full,63),.3439179286761114,"Chaos first target until half-step");
+    closeTo(run(full,1),.6355642403517342,"Chaos secondary target at sample 63");
+    closeTo(run(full,62),0.,"Comma remains a rest on Trigger boundary");
+    closeTo(run(full,124),0.,"Rest has no secondary accent");
+    closeTo(run(full,1),.5530043966780654,"Following glyph starts on time");
+    closeTo(run(full,125),.1362970200293112,"Next loop varies");
+    full.position=0;closeTo(run(full,1),.3439179286761114,"Seek reproduces same take");
+
+    definition->setProperty("chaos",.5);Render mild(model);
+    const auto expected=.5+.5*.3439179286761114;
+    closeTo(run(mild,1),expected,"Half Chaos blends levels");
+    closeTo(run(mild,124),expected,"Half Chaos retains the original rhythm");
+    definition->setProperty("chaos",1.);
+    definition->setProperty("glide",1.);Render smooth(model);
+    closeTo(run(smooth,1),.30596094420416403,"Glide starts from previous cycle tail");
+    closeTo(run(smooth,25),.30596094420416403+.4*(.3439179286761114-.30596094420416403),"Glide to first target");
+    closeTo(run(smooth,75),.3439179286761114+.6*(.6355642403517342-.3439179286761114),"Glide to secondary target");
+    definition->setProperty("glide",0.);
+    model["mods"][1].getDynamicObject()->setProperty("mode","envelope");Render envelope(model);
+    closeTo(run(envelope,17),0.,"Chaos waits for Trigger");
+    envelope.midi.addEvent(MidiMessage::noteOn(1,60,(uint8)100),6);
+    closeTo(run(envelope,7),.3439179286761114,"Chaos restarts on Note On");envelope.midi.clear();
+    closeTo(run(envelope,1000),.5839774106159218,"Envelope holds last Chaos target");
+    closeTo(run(envelope,250),.5839774106159218,"Held endpoint stays stable");
+
+    definition->setProperty("chaos",.87654321);
+    model["mods"][1].getDynamicObject()->setProperty("mode","free");
+    Chain original;original.editPatch(model);auto document=original.snapshot("Chaos");
+    expect(document->getIntAttribute("version")==18,"Declare Chaos snapshot");
+    Chain restored;restored.restore(*parseXML(document->toString()));
+    auto saved=restored.patch();
+    closeTo(saved["mods"][0]["chaos"],.87654321,"Recall precise Chaos amount",1.e-12);
+    Render before(model),after(saved);
+    for(int i=0;i<30;++i){
+        before.audio(97,1,32);after.audio(97,1,17);
+        closeTo(after.value("text"),before.value("text"),"Recall matches across block sizes");
+        closeTo(after.value("mix"),.75*before.value("text"),"Chaos target mapping");
+    }
+    auto legacy=original.snapshot("Pre-Chaos");
+    legacy->setAttribute("version",16);
+    auto* payload=legacy->getChildByName("Patch");
+    auto oldPatch=JSON::parse(payload->getAllSubText());
+    oldPatch["mods"][0].getDynamicObject()->removeProperty("chaos");
+    payload->deleteAllChildElements();payload->addTextElement(JSON::toString(oldPatch,true));
+    restored.restore(*legacy);
+    Render old(restored.patch());closeTo(run(old,1),1.,"v16 snapshot with no Chaos field");
+    closeTo(run(old,125),0.,"v16 rest");
+    expect(restored.snapshot("Unchanged")->getIntAttribute("version")==16,"Retain v16 when Chaos is unused");
+    // A zero-valued Chaos macro must still declare support in the snapshot.
+    definition->setProperty("chaos",0.);
+    model.getDynamicObject()->setProperty("controls",parse(R"([{"id":"macro","type":"knob","name":"Chaos","min":0,"max":100,"value":0,"maps":[{"node":"text","key":"chaos","low":0,"high":1}]}])"));
+    Chain mapped;mapped.prepare(1000,32);mapped.editPatch(model);
+    expect(mapped.snapshot("Mapped")->getIntAttribute("version")==18,"Zero-valued Chaos mapping requires v18");
+    AudioBuffer<float> sample(2,1);sample.clear();mapped.process(sample);
+    closeTo(mapped.modStatus()["levels"]["text"]["value"],1.,"Zero Chaos preserves original target");
+    mapped.setControl("macro",100);mapped.process(sample);
+    closeTo(mapped.modStatus()["levels"]["text"]["value"],.3439179286761114,"Mapped Chaos updates mid-step");
+}
+void textChaosSeed(){
+    auto model=textPatch("9,9");
+    auto* node=model["mods"][0].getDynamicObject();
+    node->setProperty("chaos",1.);
+    Chain live;live.prepare(1000,32);
+    auto setSeed=[&](int seed){node->setProperty("seed",seed);live.editPatch(model.clone());};
+    AudioBuffer<float> sample(2,1);
+    auto read=[&]{sample.clear();live.process(sample);return double(live.modStatus()["levels"]["text"]["value"]);};
+    setSeed(1);const double legacy=read();closeTo(legacy,.3439179286761114,"Seed 1 preserves v18 Chaos");
+    setSeed(0);closeTo(read(),.6614557889594529,"Seed zero is a distinct take");
+    setSeed(42);closeTo(read(),.38739618954567656,"Seed 42 selects another take");
+    setSeed(1);closeTo(read(),legacy,"Changing Seed back restores the same take");
+    setSeed(2147483647);closeTo(read(),.5798729848558867,"Maximum Seed");
+
+    // Check both the recalled node and the mapped signal over several loops.
+    node->setProperty("glide",.43);setSeed(42);
+    auto snap=live.snapshot("Selected Seed");expect(snap->getIntAttribute("version")==19,"Seeded snapshot version");
+    Chain restored;restored.restore(*parseXML(snap->toString()));
+    expect((int)restored.patch()["mods"][0]["seed"]==42,"Exact integer Seed recalled");
+    Render before(model),after(restored.patch());
+    for(int i=0;i<64;++i){
+        before.audio(37,1,17);after.audio(37,1,32);
+        closeTo(after.value("text"),before.value("text"),"Recall seeded steps, splits and Glide");
+        closeTo(after.value("mix"),.75*before.value("text"),"Recall seeded modulation mapping");
+    }
+    setSeed(1);auto old=live.snapshot("Old Chaos");
+    expect(old->getIntAttribute("version")==18,"Default Seed keeps v18");
+    auto* payload=old->getChildByName("Patch");auto patch=JSON::parse(payload->getAllSubText());
+    patch["mods"][0].getDynamicObject()->removeProperty("seed");
+    payload->deleteAllChildElements();payload->addTextElement(JSON::toString(patch,true));
+    restored.restore(*old);
+    expect((int)restored.patch()["mods"][0]["seed"]==1,"Older snapshot defaults to Seed 1");
+    Render oldRun(restored.patch()),reference(model);
+    oldRun.audio(611);reference.audio(611);closeTo(oldRun.value("text"),reference.value("text"),"v18 take preserved");
+    node->setProperty("glide",0.);node->setProperty("chaos",0.);setSeed(42);
+    closeTo(read(),1.,"Chaos zero ignores Seed");
+    expect(live.snapshot("Prepared Seed")->getIntAttribute("version")==19,"Preserve chosen Seed while Chaos is zero");
+    node->setProperty("chaos",1.);node->setProperty("seed",1);
+    model.getDynamicObject()->setProperty("controls",parse(R"([{"id":"macro","type":"knob","name":"Seed","min":0,"max":100,"value":0,"maps":[{"node":"text","key":"seed","low":0,"high":1}]}])"));
+    live.editPatch(model.clone());expect(live.snapshot("Mapped Seed")->getIntAttribute("version")==19,"Declare Seed mapping");
+    live.setControl("macro",100);closeTo(read(),.5798729848558867,"Seed mapping invalidates current step");
+    live.setControl("macro",0);closeTo(read(),.6614557889594529,"Seed mapping switches take mid-step");
+}
+void textSnapshotRecall(){
+    const String source=String::fromUTF8("９雨雨👩🏽‍🚀éé，。\r\n𠮷<&");
+    auto model=textPatch(source);
+    const double amount=.123456789;
+    model["mods"][0].getDynamicObject()->setProperty("glide",amount);
+    Chain original;original.editPatch(model);auto snapshot=original.snapshot("Text");
+    expect(snapshot->getIntAttribute("version")==16,"Text snapshot version");
+    auto xml=parseXML(snapshot->toString());expect(bool(xml),"Serialized XML parses");
+    Chain restored;restored.restore(*xml);const auto patch=restored.patch();
+    const auto& node=patch["mods"][0];
+    expect(node["text"].toString()==source && (int)node["algorithmVersion"]==1,"Restore exact Unicode text and algorithm");
+    closeTo(node["glide"],amount,"Full Glide precision",1.e-12);
+    expect(node["gates"][0].toString()=="clock" && patch["modRoutes"][0]["to"].toString()=="mix","Restore graph wiring");
+    Render before(original.patch()),after(patch);
+    std::vector<double> values;
+    for(int i=0;i<15;++i){
+        for(int n:{1,7,117}){
+            before.audio(n,1,32);after.audio(n,1,17);
+            closeTo(after.value("text"),before.value("text"),"Same restored waveform");
+            closeTo(after.value("mix"),.75*before.value("text"),"Restored target receives saved depth");
+        }
+        values.push_back(after.value("text"));
+    }
+    closeTo(values[0],1.,"Fullwidth digit");closeTo(values[1],values[2],"Repeated glyph");
+    closeTo(values[1],.17898826212133007,"Algorithm v1 Han reference");
+    closeTo(values[3],.23349203849991132,"Algorithm v1 Emoji reference");
+    closeTo(values[4],values[5],"Equivalent NFC graphemes");
+    PanelArtwork artwork;
+    artwork.theme=JSON::parse(String::fromUTF8(BinaryData::theme_json,BinaryData::theme_jsonSize))["dark"];
+    auto preview=node.clone();preview.getDynamicObject()->setProperty("textValues",Array<var>{1.,0.,1./3});
+    expect(artwork.drawing(artwork.call("bridgeModTrace",{preview,artwork.theme}))!=nullptr,"Native Text Modulator preview");
+    for(int i=6;i<=10;++i)closeTo(values[i],0.,"Comma, sentence stop and CRLF");
+    closeTo(values[14],1.,"Emoji and supplementary Han occupy one step");
+    auto invalid=patch.clone();invalid["mods"][0].getDynamicObject()->setProperty("algorithmVersion",2);
+    bool rejected=false;try{restored.editPatch(invalid);}catch(const std::exception&){rejected=true;}
+    expect(rejected,"Unknown text algorithm is rejected");
+}
+void randomModulator(){
+    auto model=patch(parse(R"([{"id":"rng","kind":"random","rate":10},{"id":"other","kind":"random","rate":10}])"));
+    auto runStep=[](Render& r,int count){r.audio(count);return r.value("rng");};
+    Render free(model);const double first=runStep(free,1);
+    expect(first>=0 && first<=1 && first!=free.value("other"),"Independent unipolar Random streams");
+    closeTo(runStep(free,99),first,"Hold until next clock tick");
+    const double second=runStep(free,1);expect(first!=second,"Free-running Random advances");
+    auto* random=model["mods"][0].getDynamicObject();
+    random->setProperty("correlation",1.);Render hold(model);closeTo(runStep(hold,510),first,"Full feedback holds first draw");
+    random->setProperty("correlation",-1.);Render alternate(model);closeTo(runStep(alternate,101),1-first,"Negative feedback mirrors");
+    random->setProperty("correlation",0.);random->setProperty("slew",1.);Render smooth(model);
+    closeTo(runStep(smooth,150),(first+second)*.5,"Smoothing spans one clock period");
+    random->setProperty("slew",0.);random->setProperty("bipolar",true);random->setProperty("amount",.25);
+    Render scaled(model);closeTo(runStep(scaled,1),.25*(2*first-1),"Bipolar Amount");
+    random->setProperty("unit","bar");random->setProperty("rate",.5);
+    Render bars(model);auto barStart=runStep(bars,1);closeTo(runStep(bars,999),barStart,"Half bar at 120 BPM");
+    expect(runStep(bars,1)!=barStart,"Bar clock advances");
+    model["mods"].getArray()->add(parse(R"({"id":"clock","kind":"trigger","unit":"hz","rate":5,"mode":"envelope"})"));
+    random->setProperty("gates",Array<var>{"clock"});
+    model.getDynamicObject()->setProperty("modRoutes",parse(R"([{"from":"rng","to":"otherMix","key":"mix","depth":1}])"));
+    model["mods"].getArray()->add(parse(R"({"id":"otherMix","kind":"modMixer"})"));
+    Chain chain;chain.editPatch(model);auto snap=chain.snapshot("Random");
+    expect(snap->getIntAttribute("version")==14,"Random snapshot version");
+    Chain restored;restored.restore(*snap);Render ext(restored.patch());
+    closeTo(runStep(ext,1300),0,"External clock waits for first trigger");
+    ext.plan.modulation.audition("clock",true);
+    closeTo(runStep(ext,1500),barStart,"One trigger produces one held value");
+    ext.plan.modulation.audition("clock",false);ext.plan.modulation.audition("clock",true);
+    closeTo(runStep(ext,1),.25*(2*second-1),"External retrigger advances independently of local Rate");
+    closeTo(ext.value("otherMix"),ext.value("rng"),"Restored Random drives modulation target");
+    random->setProperty("amount",0.);Render silent(model);silent.plan.modulation.audition("clock",true);
+    closeTo(runStep(silent,1),0,"Zero Amount");
+    auto mapped=patch(parse(R"([{"id":"rng","kind":"random","bipolar":true}])"),
+        parse(R"([{"id":"level","type":"knob","name":"Level","min":0,"max":100,"value":100,"maps":[{"node":"rng","key":"amount","low":0,"high":1}]}])"));
+    Chain controls;controls.prepare(1000,32);controls.editPatch(mapped);
+    AudioBuffer<float> block(2,8);block.clear();controls.process(block);
+    controls.setControl("level",30);controls.process(block);
+    closeTo(controls.modStatus()["levels"]["rng"]["value"],.3*(2*first-1),"Mapped Amount updates held Random output");
+    auto bypass=controls.patch();bypass["mods"][0].getDynamicObject()->setProperty("bypass",true);
+    controls.editPatch(bypass);controls.process(block);
+    closeTo(controls.modStatus()["levels"]["rng"]["value"],0,"Random bypass silences modulation");
+}
+void spectrumFollower(){
+    auto model=patch(parse(R"([{"id":"s","kind":"spectrumFollower","attack":0,"release":0},{"id":"mix","kind":"modMixer"}])"));
+    model.getDynamicObject()->setProperty("modRoutes",parse(R"([{"from":"s","to":"mix","key":"mix","depth":1}])"));
+    Chain chain;chain.prepare(48000,256);
+    auto apply=[&]{chain.editPatch(model.clone());};apply();
+    int frame=0;
+    auto feed=[&](double bass,double treble,int blocks=32){
+        AudioBuffer<float> block(2,256);
+        for(int b=0;b<blocks;++b){
+            for(int i=0;i<256;++i,++frame){
+                double t=frame*MathConstants<double>::twoPi/48000.;
+                float x=float(bass*std::sin(93.75*t)+treble*std::sin(1500*t));
+                block.setSample(0,i,x);block.setSample(1,i,-x);
+            }
+            const float tail=block.getSample(1,255);chain.process(block);
+            closeTo(block.getSample(1,255),tail,"Tap preserves main audio");
+        }
+        auto status=chain.modStatus()["levels"];double value=status["s"]["value"];
+        closeTo(status["mix"]["value"],value,"Spectrum modulation routing");return value;
+    };
+    closeTo(feed(.1,0),(-23.0103+48)/36,"Absolute in-band stereo RMS",.002);
+    closeTo(feed(0,.1),0,"Out-of-band rejection");
+    auto* item=model["mods"][0].getDynamicObject();item->setProperty("mode","share");
+    apply();closeTo(feed(.2,.2),.5,"Equal powers",.001);
+    closeTo(feed(.02,.02),.5,"Gain-independent band share",.001);
+    closeTo(feed(.0001,0),0,"Band Share silence gate");
+    auto reading=chain.graphStatus(false)["levels"]["s"];
+    expect(reading["spectrum"].size()==SpectrumFollower::columns,"Spectrum frame reaches editor");
+    feed(0,.2);reading=chain.graphStatus(false)["levels"]["s"];
+    const auto& bins=*reading["spectrum"].getArray();
+    int peak=0;for(int i=1;i<bins.size();++i)if(double(bins[i])>double(bins[peak]))peak=i;
+    const double peakHz=20*std::pow(1000.,(peak+.5)/bins.size());
+    expect(double(bins[peak])>.6 && peakHz>1250 && peakHz<1750,"Live spectrum locates the test tone");
+    feed(0,0);
+    item->setProperty("attack",120);item->setProperty("release",160);apply();
+    const double rising=feed(.2,0,16);expect(rising>0 && rising<.8,"Attack smoothing");
+    feed(.2,0,256);const double falling=feed(0,0,32);expect(falling>.2 && falling<.9,"Release smoothing");
+    auto snapshot=chain.snapshot("Spectrum Follower");expect(snapshot->getIntAttribute("version")==15,"Spectrum snapshot version");
+    chain.restore(*snapshot);closeTo(feed(.1,.1,256),.5,"Restored detector and route",.002);
+    item->setProperty("listen","");apply();closeTo(feed(.1,0),0,"Disconnected audio tap");
+    item->setProperty("listen","IN");item->setProperty("bypass",true);apply();
+    closeTo(feed(.2,0),0,"Spectrum bypass");
+
+    // Inverse stereo cancels in Mid and survives in Side. The tap must respect its port.
+    model["mods"].getArray()->add(parse(R"({"id":"split","kind":"msSplit"})"));
+    model["links"].getArray()->add(parse(R"({"from":"IN","to":"split"})"));
+    item->setProperty("listen","split");item->setProperty("listenPort",1);
+    item->setProperty("bypass",false);item->setProperty("attack",0);item->setProperty("release",0);
+    apply();closeTo(feed(.1,0),1,"Side tap selected",.001);
+    item->setProperty("listenPort",0);apply();closeTo(feed(.1,0),0,"Mid tap selected");
+    item->setProperty("listenPort",1);item->setProperty("lowHz",1000);item->setProperty("highHz",2000);
+    apply();closeTo(feed(.1,0),0,"Edited band excludes bass");
+    closeTo(feed(0,.1),1,"Edited band captures treble",.001);
+    chain.restore(*chain.snapshot("Side band"));closeTo(feed(0,.1),1,"Split port and range restored",.001);
+}
+void modulationInvert(){
+    auto model=patch(parse(R"([{"id":"negative","kind":"invert"},{"id":"positive","kind":"invert"},
+                              {"id":"source","kind":"follower","smooth":0}])"));
+    model.getDynamicObject()->setProperty("modRoutes",parse(R"([
+        {"from":"source","to":"negative","key":"input","depth":1},
+        {"from":"negative","to":"positive","key":"input","depth":1}])"));
+    Render run(model);
+    for(float x:{0.f,.37f,1.f}){
+        run.audio(65,x);
+        closeTo(run.value("negative"),-x,"Invert positive modulation");
+        closeTo(run.value("positive"),x,"Invert negative modulation");
+    }
+    model["mods"][0].getDynamicObject()->setProperty("bypass",true);
+    model["modRoutes"][0].getDynamicObject()->setProperty("depth",.5);
+    Chain chain;chain.editPatch(model);auto snapshot=chain.snapshot("Invert");
+    expect(snapshot->getIntAttribute("version")==13,"Invert snapshot version");
+    Chain restored;restored.restore(*snapshot);
+    Render bypass(restored.patch());bypass.audio(65,.8f);
+    closeTo(bypass.value("negative"),.4,"Restored bypass passes mapped input");
+    closeTo(bypass.value("positive"),-.4,"Restored downstream inversion");
+    auto rejects=[&](const var& invalid){
+        try{restored.editPatch(invalid);}catch(const std::exception&){return true;}
+        return false;
+    };
+    for(const auto* key:{"links","midiLinks"}){
+        auto invalid=model.clone();
+        invalid.getDynamicObject()->setProperty(key,parse(R"([{"from":"IN","to":"negative"}])"));
+        expect(rejects(invalid),"Reject non-modulation input");
+    }
+    auto invalid=model.clone();invalid["mods"][0].getDynamicObject()->setProperty("gates",parse(R"(["@beat"])"));
+    expect(rejects(invalid),"Reject Gate input");
+    invalid=model.clone();invalid["modRoutes"].getArray()->add(invalid["modRoutes"][0].clone());
+    expect(rejects(invalid),"Reject duplicate Invert input");
+    model["modRoutes"].getArray()->clear();Render disconnected(model);disconnected.audio(65);
+    closeTo(disconnected.value("positive"),0,"Disconnected Invert outputs zero");
+}
 void shapers(){
     auto mods=parse(R"([
         {"id":"src","kind":"follower","smooth":0},
@@ -185,7 +526,7 @@ void clocksAndCurves(){
     Render r(p);r.audio(125);closeTo(r.value("clock"),1,"eighth-note high");
     r.audio(1);closeTo(r.value("clock"),0,"eighth-note duty");r.audio(125);closeTo(r.value("clock"),1,"eighth-note next pulse");
     closeTo(r.value("shape"),.5,"PPQ curve");closeTo(r.value("wave"),1,"wave table sine frame");
-    r.plan.modulation.tableIndex("wave",1./3);r.position=250;r.audio(1);closeTo(r.value("wave"),.5,"interpolated table index");
+    r.plan.modulation.setBuiltinParameter(4,"index",0,1./3);r.position=250;r.audio(1);closeTo(r.value("wave"),.5,"interpolated table index");
     auto repeat=r.value("sh");r.position=250;r.audio(1);closeTo(r.value("sh"),repeat,"timeline random seek");
     r.bpm=60;r.position=250;r.audio(1);closeTo(r.value("shape"),.25,"tempo change");
     r.playing=false;r.audio(1);closeTo(r.value("play"),0,"transport stop");
@@ -587,6 +928,203 @@ void snapshotCompatibility(){
     recalled.restore(*old);XmlElement v1("VSPST");v1.setAttribute("version",1);recalled.restore(v1);
     expect(recalled.patch()["mods"].size()==0,"v1 and v2 load");
 }
+void vcaAndParameterModulation(){
+    auto model=patch(parse(R"([{"id":"amp","kind":"gain","gainDb":-6},{"id":"carrier","kind":"lfo","wave":"saw","bipolar":false},
+        {"id":"driver","kind":"lfo","wave":"square","rate":0.1}])"));
+    model.getDynamicObject()->setProperty("links",parse(R"([{"from":"IN","to":"amp"},{"from":"amp","to":"OUT"}])"));
+    model.getDynamicObject()->setProperty("modRoutes",parse(R"([{"from":"carrier","to":"amp","key":"amplitude","depth":0.8},
+        {"from":"driver","to":"carrier","key":"rate","depth":0},{"from":"driver","to":"carrier","key":"phase","depth":0.1}])"));
+    const double octave=std::log(2.)/std::log(50./.01);
+    for(auto sign:{1.,-1.}){
+        model["modRoutes"][1].getDynamicObject()->setProperty("depth",sign*octave);
+        Render a(model,1000),b(model,1000);
+        const auto samples=a.audio(300,1,17);
+        expect(samples==b.audio(300,1,127),"Modulation chain must not depend on the DAW block size");
+        for(int i=0;i<300;++i)
+            closeTo(samples[i],Decibels::decibelsToGain(-6.)*.8*(.1+(sign>0?2.:.5)*i/1000.),"LFO to LFO Rate and Phase to VCA");
+    }
+    Chain chain;chain.prepare(1000,512);chain.editPatch(model);
+    const auto snap=chain.snapshot("Nested modulation");
+    expect(snap->getIntAttribute("version")==20,"Declare nested parameter modulation");
+    Chain restored;restored.prepare(1000,512);restored.restore(*snap);
+    const auto state=restored.patch();
+    expect(state["mods"][0]["name"].toString()=="VCA" && state["modRoutes"].size()==3,"Restore VCA and parameter targets");
+    auto cycle=state.clone();
+    cycle["modRoutes"].getArray()->add(parse(R"({"from":"carrier","to":"driver","key":"phase","depth":1})"));
+    bool rejected=false;try{restored.editPatch(cycle);}catch(const std::exception&){rejected=true;}
+    expect(rejected && restored.patch()["modRoutes"].size()==3,"Reject a feedback loop without changing the working graph");
+
+    auto envelope=patch(parse(R"([{"id":"amp","kind":"gain"},{"id":"env","kind":"ar","attack":10,"release":0}])"),
+        parse(R"([{"id":"trim","type":"knob","name":"Trim","min":0,"max":100,"value":0,"maps":[{"node":"amp","key":"gainDb","low":0,"high":1}]}])"));
+    envelope.getDynamicObject()->setProperty("links",model["links"].clone());
+    envelope.getDynamicObject()->setProperty("modRoutes",parse(R"([{"from":"env","to":"amp","key":"amplitude","depth":1}])"));
+    chain.editPatch(envelope);
+    chain.setControl("trim",100.*54/84);
+    auto sample=[&](int n){
+        AudioBuffer<float> buffer(2,n);
+        FloatVectorOperations::fill(buffer.getWritePointer(0),1.f,n);
+        FloatVectorOperations::fill(buffer.getWritePointer(1),-.5f,n);
+        chain.process(buffer);
+        closeTo(buffer.getSample(1,n-1),-.5*buffer.getSample(0,n-1),"VCA stereo balance");
+        return buffer.getSample(0,n-1);
+    };
+    closeTo(sample(8),0.,"Closed VCA");
+    chain.audition("env",true);closeTo(sample(5),.5*Decibels::decibelsToGain(-6.),"Envelope and controller multiply");
+    closeTo(sample(8),Decibels::decibelsToGain(-6.),"Open VCA");
+    chain.audition("env",false);closeTo(sample(1),0.,"Release to silence");
+    auto base=chain.patch();base.getDynamicObject()->removeProperty("modRoutes");
+    chain.editPatch(base);closeTo(sample(8),Decibels::decibelsToGain(-6.),"Remove CV to restore trim");
+    auto legacy=chain.snapshot("Old Gain");legacy->setAttribute("version",11);
+    base["mods"][0].getDynamicObject()->setProperty("name","Gain");
+    auto* body=legacy->getChildByName("Patch");body->deleteAllChildElements();body->addTextElement(JSON::toString(base));
+    expect(chain.restore(*legacy) && chain.patch()["mods"][0]["name"].toString()=="VCA","Migrate old default name");
+    closeTo(sample(8),Decibels::decibelsToGain(-6.),"Old Gain retains its level");
+}
+void nodeBypass(){
+    Chain chain;chain.prepare(48000,64);
+    auto model=patch(parse(R"([{"id":"gain","kind":"gain","gainDb":-60},{"id":"split","kind":"lrSplit"},
+        {"id":"source","kind":"follower","smooth":0},{"id":"shape","kind":"hardClip","driveDb":20},
+        {"id":"mix","kind":"modMixer","outputDepth":0.5},{"id":"clock","kind":"trigger"},
+        {"id":"lfo","kind":"lfo","wave":"square","gates":["clock"]}])"));
+    model.getDynamicObject()->setProperty("links",parse(R"([{"from":"IN","to":"gain"},{"from":"gain","to":"split"},
+        {"from":"split","to":"OUT"},{"from":"split","fromPort":1,"to":"OUT"}])"));
+    model.getDynamicObject()->setProperty("modRoutes",parse(R"([{"from":"source","to":"shape","key":"input","depth":1},
+        {"from":"shape","to":"mix","key":"mix","depth":0.5}])"));
+    chain.editPatch(model);
+    auto render=[&](Chain& rig){
+        AudioBuffer<float> b(2,512);FloatVectorOperations::fill(b.getWritePointer(0),.2f,512);
+        FloatVectorOperations::fill(b.getWritePointer(1),-.3f,512);rig.process(b);return b;
+    };
+    auto toggle=[&](std::initializer_list<int> nodes,bool bypass){
+        auto next=chain.patch();
+        for(int i:nodes)next["mods"][i].getDynamicObject()->setProperty("bypass",bypass);
+        chain.editPatch(next);
+    };
+    closeTo(render(chain).getSample(0,511),0.,"Legacy Gain is enabled");
+    closeTo(chain.modStatus()["levels"]["mix"]["value"],.25,"Active shaper and mixer");
+    toggle({0,1,3,4,5},true);
+    auto dry=render(chain);closeTo(dry.getSample(0,511),.2,"Dry split left");
+    closeTo(dry.getSample(1,511),-.3,"Summed dry branches carry stereo once");
+    closeTo(chain.modStatus()["levels"]["mix"]["value"],.3,"Shaper and mixer pass the input");
+    closeTo(chain.modStatus()["levels"]["lfo"]["value"],0.,"Bypassed Trigger stops clock-driven LFO");
+    toggle({2},true);render(chain);
+    closeTo(chain.modStatus()["levels"]["mix"]["value"],0.,"Bypassed Follower contributes zero");
+    const auto snap=chain.snapshot("Bypass");expect(snap->getIntAttribute("version")==12,"Declare built-in bypass on save");
+    Chain restored;restored.restore(*snap);restored.prepare(48000,64);
+    closeTo(render(restored).getSample(1,511),-.3,"Restored dry audio path");
+    expect((bool)restored.patch()["mods"][5]["bypass"],"Restore Trigger bypass");
+    toggle({0,1,2,3,4,5},false);
+    closeTo(render(chain).getSample(0,511),0.,"Re-enabled Gain uses its original trim");
+    closeTo(chain.modStatus()["levels"]["mix"]["value"],.25,"Re-enabled mixer retains its weights");
+    expect(chain.snapshot("Enabled")->getIntAttribute("version")<12,"Enabled modules retain older snapshot format");
+    for(auto kind:{"msSplit","lrSplit","bandSplit"}){
+        auto def=object({{"id","split"},{"kind",kind},{"bypass",true}});
+        auto p=patch(Array<var>{def});
+        p.getDynamicObject()->setProperty("links",parse(R"([{"from":"IN","to":"split"},{"from":"split","fromPort":1,"to":"OUT"}])"));
+        Render extra(p,48000);closeTo(extra.audio(64).back(),0.,"Bypassed secondary split port");
+    }
+    auto fx=std::make_shared<Slot>();fx->id="fx";fx->fx=std::make_unique<Gain>();
+    auto hosted=patch(Array<var>{});
+    hosted.getDynamicObject()->setProperty("links",parse(R"([{"from":"IN","to":"fx"},{"from":"fx","to":"OUT"}])"));
+    Render live(hosted,48000,{fx});closeTo(live.audio(64).back(),.35,"Hosted effect enabled");
+    fx->bypass=true;closeTo(live.audio(64).back(),1.,"Hosted effect bypassed");
+}
+void routingMultiDelete(const File& module){
+    Chain chain;NodeClipboard clipboard;
+    PluginDescription effect;effect.name="RigLoom";effect.pluginFormatName="VST3";
+    effect.fileOrIdentifier=module.getFullPathName();effect.uniqueId=483787257;
+    for(const auto* id:{"first","second","third"})clipboard.nodes.push_back({effect,id,{},false,{0,0}});
+    const auto slots=chain.pasteNodes(clipboard,{0,0},{})["ids"];
+    const auto first=slots[0],keep=slots[1],third=slots[2];
+    auto model=chain.patch();auto* p=model.getDynamicObject();
+    p->setProperty("mods",parse(R"([{"id":"split","kind":"lrSplit"},{"id":"follow","kind":"follower","listen":"split","listenPort":1},
+        {"id":"clock","kind":"trigger"},{"id":"osc","kind":"lfo","gates":["clock"]}])"));
+    p->setProperty("links",Array<var>{object({{"from","IN"},{"to",keep}}),object({{"from",keep},{"to","OUT"}}),
+        object({{"from",first},{"to","split"}}),object({{"from","split"},{"to",third},{"fromPort",1}})});
+    p->setProperty("midiLinks",Array<var>{object({{"from","IN"},{"to",first}})});
+    p->setProperty("modRoutes",Array<var>{object({{"from","osc"},{"to",third},{"key",Chain::parameterKey(chain.at(2),0)},{"depth",.5}})});
+    p->setProperty("controls",parse(R"([{"id":"c","type":"knob","name":"Knob","min":0,"max":100,"value":0,"maps":[{"node":"split","key":"leftGainDb","low":0,"high":1}]}])"));
+    p->setProperty("analyzers",parse(R"([{"id":"meter","kind":"peak","name":"Meter","source":"split","sourcePort":1,"bounds":{"x":0,"y":0,"width":128,"height":96}}])"));
+    p->setProperty("controllerPosition",object({{"x",24},{"y",56}}));
+    chain.editPatch(model);
+    auto studio=makeHostedStudio(chain);
+    const Array<var> fixed{"IN","OUT","@controller","@analyzer"};
+    auto remove=[&](Array<var> ids){return studio->run(object({{"cmd","remove"},{"ids",ids}}));};
+    auto ids=fixed;for(const auto& id:Array<var>{first,third,"clock","split"})ids.add(id);
+    const auto previous=chain.captureHistoryGraph(object({{"cmd","remove"},{"ids",ids}}));
+    const auto retained=chain.findSlot(keep.toString());
+    const auto result=remove(ids),next=result["patch"];
+    auto backwards=object({{"cmd","historyChain"},{"graph",previous}});
+    const auto forwards=chain.captureHistoryGraph(backwards);
+    studio->run(backwards);
+    expect(chain.summary().size()==3 && chain.at(0).id==first.toString() && chain.at(2).id==third.toString(),"Undo restores plug-in IDs and order");
+    expect(chain.findSlot(keep.toString())==retained && JSON::toString(chain.patch()["modRoutes"])==JSON::toString(model["modRoutes"]),"Preserve live plug-in and restore its graph");
+    studio->run(object({{"cmd","historyChain"},{"graph",forwards}}));
+    expect(chain.summary().size()==1 && chain.findSlot(keep.toString())==retained,"Redo restores the deletion");
+    expect(result["chain"].size()==1 && result["chain"][0]["id"]==keep,"Remove nonadjacent plugins and modules in one edit");
+    expect(next["mods"].size()==2 && next["links"].size()==2 && next["links"][0]["to"]==keep,"Preserve unselected nodes and cables");
+    expect(next["midiLinks"].size()==0 && next["modRoutes"].size()==0 && next["controls"][0]["maps"].size()==0,"Clear deleted targets");
+    expect(next["mods"][0]["listen"]==var("") && !next["mods"][0].hasProperty("listenPort") && next["mods"][1]["gates"].size()==0,"Clear removed split and gate sources");
+    expect(next["analyzers"][0]["source"]==var("") && !next["analyzers"][0].hasProperty("sourcePort"),"Disconnect and retain analyzer");
+    ids=fixed;ids.add(keep);ids.add("follow");ids.add("osc");
+    const auto all=remove(ids),empty=all["patch"];
+    expect(all["chain"].size()==0 && empty["mods"].size()==0 && empty["links"].size()==0,"Delete every editable node");
+    expect(empty["controls"].size()==1 && empty["analyzers"].size()==1 && (int)empty["controllerPosition"]["y"]==56,"Preserve fixed node contents and position");
+    expect(JSON::toString(remove(fixed)["patch"])==JSON::toString(empty),"Fixed-node-only deletion leaves patch intact");
+}
+void builtinControlMappings(){
+    Chain chain;chain.prepare(48000,512);
+    auto p=patch(parse(R"([{"id":"gain","kind":"gain"},{"id":"lfo","kind":"lfo","wave":"saw","bipolar":false},
+        {"id":"clip","kind":"hardClip"},{"id":"split","kind":"bandSplit"},{"id":"curve","kind":"curve"}])"),
+        parse(R"([{"id":"macro","type":"knob","name":"Macro","min":0,"max":100,"value":0,"maps":[
+        {"node":"gain","key":"gainDb","low":0,"high":1},{"node":"lfo","key":"rate","low":0,"high":1},
+        {"node":"split","key":"cut1","low":0,"high":1},{"node":"curve","key":"point2","low":1,"high":0}]},
+        {"id":"xy","type":"vector","vectorMode":"xy","name":"XY","min":-100,"max":100,"value":-100,"y":-100,"maps":[
+        {"node":"clip","key":"driveDb","low":0,"high":1,"output":1}]}])"));
+    p.getDynamicObject()->setProperty("links",parse(R"([{"from":"IN","to":"clip"},{"from":"clip","to":"gain"},{"from":"gain","to":"OUT"}])"));
+    chain.editPatch(p,"macro");
+    auto render=[&](float input){
+        AudioBuffer<float> audio(2,512);
+        for(int ch=0;ch<2;++ch)FloatVectorOperations::fill(audio.getWritePointer(ch),input,512);
+        chain.process(audio);return audio.getSample(0,511);
+    };
+    closeTo(render(.25f),0.,"Mapped Gain mutes input");
+    const auto recall=chain.bindRecallControl(0);
+    chain.applyRecallControl(recall,60./84.,0.);
+    closeTo(render(.25f),.25,"Snapshot recall reaches unity Gain");
+    chain.setVector("xy",{},100.);
+    closeTo(render(.25f),1.,"Vector Y changes the active shaper drive");
+    chain.setControl("macro",100.);
+    auto current=chain.patch();
+    closeTo(current["mods"][1]["rate"],50.,"Log Rate endpoint");
+    closeTo(current["mods"][3]["cuts"][0],2499.9,"Adjacent crossover remains ordered");
+    closeTo(current["mods"][4]["points"][1]["y"],0.,"Reverse Point Output mapping");
+    expect(!current["mods"][0].hasProperty("index"),"Gain cannot acquire a wavetable field");
+    const auto snapshot=chain.snapshot("Macro");expect(snapshot->getIntAttribute("version")==11,"New built-in mapping format");
+    Chain reopened;reopened.restore(*snapshot);reopened.setControl("macro",0.);
+    closeTo(reopened.patch()["mods"][0]["gainDb"],-60.,"Restored mapping still controls Gain");
+    closeTo(reopened.patch()["mods"][4]["points"][1]["y"],1.,"Restored reverse Point Output");
+    auto invalid=reopened.patch();
+    invalid["controls"][0]["maps"][0].getDynamicObject()->setProperty("key","index");
+    bool rejected=false;try{reopened.editPatch(invalid);}catch(const std::exception&){rejected=true;}
+    expect(rejected && reopened.patch()["controls"][0]["maps"][0]["key"].toString()=="gainDb","Reject incompatible target atomically");
+    // Changing a shaper parameter must update the antialiased path as well as its static curve.
+    for(const String kind:{"distortion","hardClip","wavefolder","quantizer","transfer"}){
+        const bool quantized=kind=="quantizer";
+        const auto key=quantized?"stepDb":"driveDb";
+        const double db=quantized?-9.:17.;
+        auto def=object({{"id","shape"},{"kind",kind},{key,quantized?-60.:0.}});
+        auto model=patch(Array<var>{def});
+        Modulation::completeDefinitions(model);
+        model.getDynamicObject()->setProperty("links",parse(R"([{"from":"IN","to":"shape"},{"from":"shape","to":"OUT"}])"));
+        Render live(model,48000);
+        def.getDynamicObject()->setProperty(key,db);
+        Render reference(model,48000);
+        live.plan.modulation.setBuiltinParameter(0,key,0,db);
+        for(float input:{-.84f,.32f,.93f,-.73f,.01f})
+            closeTo(live.audio(1,input)[0],reference.audio(1,input)[0],kind+" mapped AA",.0005);
+    }
+}
 void panelPercentageRanges(){
     const auto old=patch(parse(R"([{"id":"wave","kind":"wavetable"}])"),parse(R"([
         {"id":"macro","type":"knob","name":"Macro","min":-31173518.9,"max":68623261.7,"value":-30175551.1,
@@ -668,8 +1206,8 @@ void knobPresetNames(){
         {"from":"source","to":"wave","key":"index","depth":-0.25,"label":"波表位置"}])"));
     restored.editPatch(saved);
     saved=restored.patch();
-    expect(saved["controls"][1]["name"].toString()=="Wavetable Position","legacy built-in parameter label");
-    expect(saved["modRoutes"][0]["label"].toString()=="Mixer Input" && saved["modRoutes"][1]["label"].toString()=="Wavetable Position","legacy modulation target labels");
+    expect(saved["controls"][1]["name"].toString()=="Position","legacy built-in parameter label");
+    expect(saved["modRoutes"][0]["label"].toString()=="Mixer Input" && saved["modRoutes"][1]["label"].toString()=="Position","legacy modulation target labels");
     closeTo(saved["modRoutes"][1]["depth"],-0.25,"preserve depth when updating label");
     saved["controls"][1]["maps"].getArray()->clear();restored.editPatch(saved);
     expect(restored.patch()["controls"][1]["name"].toString()==String("Bipolar Knob 3"),"unmapped knob returns to renamed default");
@@ -1424,6 +1962,200 @@ void recallEditorFit(){
     };
     expect(measure(16,16)==measure(2432,1720),"Studio canvas origin must not affect Recall framing");
 }
+void samplerPlayback(){
+    TemporaryFile file(".wav");
+    auto stream=file.getFile().createOutputStream();
+    WavAudioFormat wav;
+    std::unique_ptr<AudioFormatWriter> writer(wav.createWriterFor(stream.get(),24000,2,24,{},0));
+    expect(writer!=nullptr,"Create sampler fixture");stream.release();
+    AudioBuffer<float> pcm(2,64);
+    for(int i=0;i<64;++i){pcm.setSample(0,i,(i+1)/128.f);pcm.setSample(1,i,-(i+1)/256.f);}
+    expect(writer->writeFromAudioSampleBuffer(pcm,0,64),"Write sampler fixture");writer.reset();
+    Chain chain;chain.prepare(48000,17);
+    auto desc=chain.importSample(file.getFile());
+    expect(desc["peaks"].size()==128 && (int)desc["frames"]==64,"Decoded sampler overview");
+    auto tiny=object({{"id","tiny"},{"kind","tinySampler"},{"sample",desc}});
+    auto full=object({{"id","keys"},{"kind","sampler"},{"sample",desc},{"release",0.}});
+    auto follower=object({{"id","follow"},{"kind","follower"},{"listen","tiny"},{"smooth",0}});
+    auto model=patch(Array<var>{tiny,full,follower});
+    auto field=[&](const char* key,const char* json){model.getDynamicObject()->setProperty(key,parse(json));};
+    field("links",R"([{"from":"IN","to":"OUT"},{"from":"tiny","to":"OUT"}])");
+    field("midiLinks",R"([{"from":"IN","to":"tiny"}])");
+    chain.editPatch(model.clone());
+    auto render=[](Chain& c,int count,MidiBuffer events={},float input=0.f){
+        AudioBuffer<float> b(2,count);
+        for(int ch=0;ch<2;++ch)FloatVectorOperations::fill(b.getWritePointer(ch),input,count);
+        c.process(b,nullptr,false,&events);return b;
+    };
+    auto note=[](int key,int offset=0){MidiBuffer m;m.addEvent(MidiMessage::noteOn(1,key,(uint8)127),offset);return m;};
+    {
+        Chain lab;lab.prepare(24000,7);
+        auto sample=lab.importSample(file.getFile());
+        expect((int)sample["channels"]==2 && (double)sample["rate"]==24000 && sample["extrema"].size()==128
+               && (int)sample["extrema"][126]<0 && (int)sample["extrema"][127]>0,"Signed stereo waveform and source format");
+        auto instrument=patch(Array<var>{object({{"kind","sampler"},{"id","s"},{"sample",sample},{"playback","loop"},
+            {"start",4./64},{"end",16./64},{"loopIn",8./64},{"loopOut",12./64},{"loopStyle","pingpong"}})});
+        instrument.getDynamicObject()->setProperty("links",parse(R"([{"from":"s","to":"OUT"}])"));
+        instrument.getDynamicObject()->setProperty("midiLinks",parse(R"([{"from":"IN","to":"s"}])"));
+        auto* settings=instrument["mods"][0].getDynamicObject();
+        auto sequence=[&](std::initializer_list<int> indices){
+            lab.editPatch(instrument.clone());lab.stopSample("s");
+            const auto output=render(lab,(int)indices.size(),note(60));int i=0;
+            for(int index:indices){
+                closeTo(output.getSample(0,i),(index+1)/128.,"Loop source position");
+                closeTo(output.getSample(1,i++),-(index+1)/256.,"Loop stereo position");
+            }
+        };
+        sequence({4,5,6,7,8,9,10,11,10,9,8,9,10,11});
+        settings->setProperty("reverse",true);sequence({15,14,13,12,11,10,9,8,9,10,11,10});
+        settings->setProperty("reverse",false);settings->setProperty("tune",48.);
+        sequence({4,8,10,10,8}); // One host frame can cross several turnarounds.
+        settings->setProperty("loopOut",9./64);sequence({4,8,8,8});
+        settings->setProperty("tune",0.);settings->setProperty("loopOut",16./64);
+        settings->setProperty("loopStyle","wrap");settings->setProperty("loopCrossfade",.5);
+        sequence({4,5,6,7,8,9,10,11,12,12,12,12,12});
+        settings->setProperty("reverse",true);sequence({15,14,13,12,12,12,12,12,12});
+        settings->setProperty("reverse",false);settings->setProperty("loopStyle","pingpong");
+        settings->setProperty("loopOut",12./64);settings->setProperty("keyTrack",0.);
+        settings->setProperty("velocityAmount",0.);settings->setProperty("release",1000.);
+        lab.editPatch(instrument.clone());lab.stopSample("s");
+        MidiBuffer quiet;quiet.addEvent(MidiMessage::noteOn(1,72,(uint8)32),0);
+        auto dry=render(lab,10,quiet);
+        closeTo(dry.getSample(0,1),6./128.,"Zero Key Track and zero velocity response");
+        MidiBuffer off;off.addEvent(MidiMessage::noteOff(1,72),0);
+        dry=render(lab,10,off);
+        expect(dry.getSample(0,4)>dry.getSample(0,0) && dry.getSample(0,8)==0.f,"Release leaves ping-pong in playback direction");
+        settings->setProperty("velocityAmount",.5);settings->setProperty("keyTrack",.5);
+        lab.editPatch(instrument.clone());lab.stopSample("s");
+        dry=render(lab,20,quiet);
+        closeTo(dry.getSample(0,1),(5.+std::sqrt(2.))/128.*(.5+16./127.),"Partial key and velocity tracking");
+        auto tuned=lab.snapshot("Loop performance");
+        expect(tuned->getIntAttribute("version")==22,"Extended sampler snapshot version");
+        Chain copy;copy.prepare(24000,13);copy.restore(*tuned);
+        auto recalled=render(copy,20,quiet);
+        for(int ch=0;ch<2;++ch)for(int i=0;i<20;++i)closeTo(recalled.getSample(ch,i),dry.getSample(ch,i),"New parameters recall across blocks");
+        auto mapped=instrument.clone();
+        mapped.getDynamicObject()->setProperty("controls",parse(R"([{"id":"macro","type":"knob","name":"Performance","min":0,"max":100,"value":0,"maps":[
+            {"node":"s","key":"keyTrack","low":0,"high":1},{"node":"s","key":"velocityAmount","low":0,"high":1},
+            {"node":"s","key":"loopCrossfade","low":0,"high":1}]}])"));
+        copy.editPatch(mapped,"macro");copy.setControl("macro",100.);
+        const auto settingsAfter=copy.patch()["mods"][0];
+        closeTo(settingsAfter["keyTrack"],1.,"Mapped Key Track");
+        closeTo(settingsAfter["velocityAmount"],1.,"Mapped Velocity");
+        closeTo(settingsAfter["loopCrossfade"],.5,"Mapped Crossfade");
+        copy.stopSample("s");auto tracked=render(copy,2,quiet);
+        closeTo(tracked.getSample(0,1),7./128.*32./127.,"Mapped controls reach audio");
+        auto* tinyDef=instrument["mods"][0].getDynamicObject();
+        tinyDef->setProperty("kind","tinySampler");tinyDef->setProperty("invertPolarity",true);
+        lab.editPatch(instrument.clone());auto inverted=render(lab,9,note(72));
+        closeTo(inverted.getSample(0,8),-9./128.,"Invert left kick layer");
+        closeTo(inverted.getSample(1,8),9./256.,"Invert right kick layer");
+        copy.restore(*lab.snapshot("Inverted layer"));
+        auto layer=render(copy,9,note(72));
+        closeTo(layer.getSample(0,8),inverted.getSample(0,8),"Inverted layer snapshot recall");
+        closeTo(lab.snapSample(sample["id"].toString(),.51,0,1),.51,"No nearby left-channel crossing preserves edit");
+        TemporaryFile bipolar(".wav");auto output=bipolar.getFile().createOutputStream();
+        std::unique_ptr<AudioFormatWriter> crossing(wav.createWriterFor(output.get(),24000,2,24,{},0));expect(crossing!=nullptr,"Create crossing fixture");output.release();
+        for(int i=0;i<64;++i){pcm.setSample(0,i,(i-18)/100.f);pcm.setSample(1,i,(i-24)/100.f);}
+        expect(crossing->writeFromAudioSampleBuffer(pcm,0,64),"Write crossing fixture");crossing.reset();
+        auto crossingId=lab.importSample(bipolar.getFile())["id"].toString();
+        closeTo(lab.snapSample(crossingId,24./64,0,1),18./64,"Snap uses left channel");
+        closeTo(lab.snapSample(crossingId,24./64,20./64,1),24./64,"Snap respects adjacent marker");
+    }
+    auto notes=note(84,15);
+    notes.addEvent(MidiMessage::noteOff(1,84),17);notes.addEvent(MidiMessage::noteOn(2,36,(uint8)127),36);
+    auto out=render(chain,45,notes,.25f);
+    for(int i=0;i<45;++i){
+        double value=i<15?0:(1.+(i-(i<36?15:36))*.5)/128.;
+        closeTo(out.getSample(0,i),.25+value,"One-shot layering and sample-accurate retrigger");
+        closeTo(out.getSample(1,i),.25-value*.5,"Stereo sample");
+    }
+    closeTo(chain.modStatus()["levels"]["follow"]["value"],5./128.,"Follower receives only Tiny audio");
+    expect(!(bool)chain.exportConnections()["blocked"],"Parallel layer exports");
+    // Editing another node must not reset an active hit.
+    model["mods"][2].getDynamicObject()->setProperty("threshold",-36.);chain.editPatch(model.clone());
+    closeTo(render(chain,1).getSample(0,0),5.5/128.,"Preserve playhead across graph edits");
+    render(chain,180);
+    field("midiLinks","[]");
+    model["mods"].getArray()->add(object({{"id","clock"},{"kind","trigger"},{"mode","envelope"}}));
+    model["mods"][0].getDynamicObject()->setProperty("gates",Array<var>{"clock"});
+    chain.editPatch(model.clone());
+    auto hit=render(chain,40,note(48,29));
+    closeTo(hit.getSample(0,28),0,"Tiny waits for Trigger");closeTo(hit.getSample(0,29),1./128.,"Wired Trigger onset");
+    field("links",R"([{"from":"keys","to":"OUT"}])");
+    field("midiLinks",R"([{"from":"IN","to":"keys"}])");
+    chain.editPatch(model.clone());
+    expect(!(bool)chain.exportConnections()["blocked"],"Sampler-only instrument can export");
+    notes=note(60,3);notes.addEvent(MidiMessage::noteOn(1,72,(uint8)127),5);
+    notes.addEvent(MidiMessage::noteOff(1,60),8);
+    out=render(chain,12,notes);
+    closeTo(out.getSample(0,3),1./128.,"Root note onset");closeTo(out.getSample(0,4),1.5/128.,"24 kHz source at 48 kHz");
+    closeTo(out.getSample(0,7),6./128.,"Independent pitched voices");
+    closeTo(out.getSample(0,8),4./128.,"Note off releases matching voice");
+    auto* def=model["mods"][1].getDynamicObject();
+    def->setProperty("playback","loop");def->setProperty("reverse",true);def->setProperty("start",.125);
+    def->setProperty("end",.75);def->setProperty("loopIn",.25);def->setProperty("loopOut",.5);
+    def->setProperty("rootNote",48);def->setProperty("tune",12.);
+    chain.editPatch(model.clone());
+    out=render(chain,52,note(48));
+    for(int i=0;i<52;++i)closeTo(out.getSample(0,i),(i<32?48-i:32-(i-32)%16)/128.,"Reverse attack and sustain loop");
+    notes.clear();notes.addEvent(MidiMessage::noteOff(1,48),0);
+    closeTo(render(chain,8,notes).getMagnitude(0,8),0,"Loop stops on release");
+    auto doc=chain.snapshot("Sampler fixture");
+    expect(doc->getIntAttribute("version")==21 && doc->getChildByName("Samples")->getNumChildElements()==1,"Embed shared source once");
+    expect(file.getFile().deleteFile(),"Remove temporary source before recall");
+    auto* patchElement=doc->getChildByName("Patch");
+    auto legacy=JSON::parse(patchElement->getAllSubText());
+    for(auto& m:*legacy["mods"].getArray())if(auto* s=m["sample"].getDynamicObject())
+        for(const char* key:{"extrema","rate","channels"})s->removeProperty(key);
+    patchElement->deleteAllChildElements();patchElement->addTextElement(JSON::toString(legacy,true));
+    Chain restored;restored.prepare(48000,71);
+    restored.restore(*parseXML(doc->toString()));
+    expect(restored.patch()["mods"][0]["sample"]["extrema"].size()==128,"Legacy sample recovers waveform from embedded data");
+    auto after=render(restored,52,note(48));
+    for(int ch=0;ch<2;++ch)for(int i=0;i<52;++i)closeTo(after.getSample(ch,i),out.getSample(ch,i),"Portable restore across block sizes");
+    expect(restored.patch()["mods"][0]["gates"][0].toString()=="clock","Recall trigger route");
+    {
+        const auto xml=doc->toString();
+        std::unique_ptr<AudioProcessor> processor(createPluginFilter());
+        processor->setStateInformation(xml.toRawUTF8(),(int)xml.getNumBytesAsUTF8());
+        MemoryBlock state;processor->getStateInformation(state);
+        processor.reset(createPluginFilter());processor->setStateInformation(state.getData(),(int)state.getSize());
+        processor->prepareToPlay(48000,71);
+        AudioBuffer<float> audio(2,52);audio.clear();auto midi=note(48);processor->processBlock(audio,midi);
+        for(int ch=0;ch<2;++ch)for(int i=0;i<52;++i)closeTo(audio.getSample(ch,i),out.getSample(ch,i),"DAW project audio round trip");
+        std::unique_ptr<AudioProcessorEditor> editor(processor->createEditor());
+        for(const char* name:{"Sampler","Tiny Sampler"}){
+            auto* card=findNamedComponent(*editor,name);expect(card!=nullptr,"Native sampler card");
+            const auto image=card->createComponentSnapshot(card->getLocalBounds());
+            expect(image.isValid() && image.getWidth()>80,"Render sampler card offscreen");
+            bool play=false;
+            for(auto* child:card->getChildren())if(auto* button=dynamic_cast<TextButton*>(child))
+                play|=button->isEnabled() && button->getButtonText()==String::fromUTF8("试听");
+            expect(play,"Native sampler audition is available");
+        }
+        editor.reset();processor->releaseResources();
+    }
+    restored.stopSample("keys");closeTo(render(restored,16).getMagnitude(0,16),0,"Stop a held loop");
+    auto edited=restored.patch();
+    edited["mods"][0].getDynamicObject()->setProperty("gates",Array<var>{});
+    edited.getDynamicObject()->setProperty("links",parse(R"([{"from":"tiny","to":"OUT"}])"));
+    edited.getDynamicObject()->setProperty("midiLinks",Array<var>{});
+    restored.editPatch(edited.clone());
+    restored.audition("tiny",true);restored.audition("tiny",false);
+    closeTo(render(restored,5).getSample(0,4),3./128.,"Manual One-Shot even with a short press");
+    restored.stopSample("tiny");closeTo(render(restored,8).getMagnitude(0,8),0,"Stop a One-Shot");
+    auto* osc=edited["mods"].getArray();
+    osc->add(object({{"id","fixed"},{"kind","curves"},{"points",parse(R"([{"x":0,"y":1},{"x":1,"y":1}])")}}));
+    edited.getDynamicObject()->setProperty("modRoutes",parse(R"([{"from":"fixed","to":"tiny","key":"gainDb","depth":-1}])"));
+    restored.editPatch(edited.clone());render(restored,512);
+    restored.audition("tiny",true);
+    closeTo(render(restored,64).getMagnitude(0,64),0,"Live Gain modulation reaches silence");
+    restored.audition("tiny",false);
+    doc->getChildByName("Samples")->deleteAllChildElements();
+    bool rejected=false;try{restored.restore(*doc);}catch(const std::exception&){rejected=true;}
+    expect(rejected && (int)restored.patch()["mods"][1]["rootNote"]==48,"Incomplete recall preserves previous graph");
+}
 void hostedPreview() {
     TemporaryFile media(".wav");
     auto stream=media.getFile().createOutputStream();
@@ -1455,8 +2187,66 @@ void hostedPreview() {
 }
 
 // Driven by the WebView integration test on a private Windows desktop.
+// Exercise the packaged performance view with a cached plug-in class, without library discovery.
+void sharinganPluginHost(const File& work) {
+    const auto descriptor=JSON::parse(work.getChildFile("fixture.json"));
+    PluginDescription type;
+    type.fileOrIdentifier=descriptor["path"].toString();type.name=descriptor["name"].toString();
+    type.uniqueId=(int)descriptor["uid"];type.pluginFormatName="VST3";
+    Chain chain;
+    auto model=chain.patch();
+    model.getDynamicObject()->setProperty("mirrors",parse(R"([{"id":"eye1","kind":"sharingan","source":"fx","bounds":{"x":0,"y":0,"width":320,"height":220}},{"id":"eye2","kind":"sharingan","source":"fx","bounds":{"x":340,"y":0,"width":320,"height":220}}])"));
+    auto record=object({{"description",type.createXml()->toString()},{"state",var(MemoryBlock())}});
+    chain.restoreHistoryGraph(object({{"order",Array<var>{"fx"}},{"removed",object({{"fx",record}})},{"patch",model}}));
+    auto studio=makeHostedStudio(chain);
+    auto slot=chain.findSlot("fx");
+    Component root;root.setSize(660,220);root.addToDesktop(0);root.setVisible(true);
+    EmbeddedEditor view([&](const var& req)->var{
+        const auto cmd=req["cmd"].toString();
+        if(cmd=="appearance")return object({{"mode","dark"},{"dark",true},{"gpu",true}});
+        if(cmd=="editorBoot")return object({{"active",true},{"sharingan",true},{"dark",true}});
+        if(cmd=="editorPresented"||cmd=="editContext")return object({});
+        return studio->run(req);
+    });
+    root.addAndMakeVisible(view);view.setBounds(root.getLocalBounds());
+    view.start(Chain::bridgeModule().getChildFile("Contents/Resources/Editor/RigLoom Editor.exe"),Colours::black);
+    const auto until=Time::getMillisecondCounterHiRes()+60000;
+    while(!work.getChildFile("verified").existsAsFile() && Time::getMillisecondCounterHiRes()<until)dispatchEditorTestFrame();
+    expect(work.getChildFile("verified").existsAsFile(),"Third-party Sharingan timed out");
+    expect(chain.summary().size()==1 && slot->fx->getActiveEditor()!=nullptr,"Mirror owns the original live editor");
+    view.disconnect();studio->closeViews();
+    work.getChildFile("passed").replaceWithText("ok");
+}
+// A private-desktop host for the performance Panel. Its fixture contains only a built-in LFO.
+void sharinganHost(const File& work) {
+    Chain initial;
+    auto model=initial.patch();
+    model.getDynamicObject()->setProperty("mods",parse(R"([{"id":"osc","name":"Test LFO","kind":"lfo","rate":1.25}])"));
+    model.getDynamicObject()->setProperty("mirrors",parse(R"([{"id":"eye","kind":"sharingan","source":"osc","bounds":{"x":40,"y":24,"width":320,"height":288}}])"));
+    initial.editPatch(model);
+    auto xml=initial.snapshot("Sharingan")->toString();
+    std::unique_ptr<AudioProcessor> processor(createPluginFilter());
+    processor->setStateInformation(xml.toRawUTF8(),(int)xml.getNumBytesAsUTF8());
+    processor->prepareToPlay(48000,128);
+    std::unique_ptr<AudioProcessorEditor> editor(processor->createEditor());
+    editor->addToDesktop(0);editor->setVisible(true);
+    const auto until=Time::getMillisecondCounterHiRes()+60000;
+    AudioBuffer<float> audio(2,128);MidiBuffer midi;
+    while(!work.getChildFile("verified").existsAsFile() && Time::getMillisecondCounterHiRes()<until){
+        audio.clear();processor->processBlock(audio,midi);dispatchEditorTestFrame();
+    }
+    expect(work.getChildFile("verified").existsAsFile(),"Sharingan performance view timed out");
+    MemoryBlock saved;processor->getStateInformation(saved);
+    auto state=parseXML(saved.toString());expect(state!=nullptr,"Sharingan host state");
+    auto body=state->getChildByName("Patch");expect(body!=nullptr,"Sharingan host patch");
+    auto patch=JSON::parse(body->getAllSubText());
+    closeTo(patch["mods"][0]["rate"],2.73,"Mirrored Rate persisted on the source");
+    expect(patch["mods"].size()==1 && patch["mirrors"][0]["source"].toString()=="osc","Mirror source survived host save");
+    work.getChildFile("passed").replaceWithText("ok");
+}
 void editModeHost(const File& work) {
-    testHostedWindowSize(work.getChildFile("RigLoom.vst3"));
+    const bool historyOnly=work.getChildFile("history-only").existsAsFile();
+    if(!historyOnly)testHostedWindowSize(work.getChildFile("RigLoom.vst3"));
     std::unique_ptr<AudioProcessor> processor(createPluginFilter());
     {
         Chain initial;auto doc=initial.snapshot("Portable");
@@ -1530,6 +2320,23 @@ void editModeHost(const File& work) {
     poll.check=[&]{
         try {
             expect(Time::getMillisecondCounterHiRes()<until,"Timed out in stage "+String(stage));
+            if(historyOnly){
+                if(work.getChildFile("verified").existsAsFile()){MessageManager::getInstance()->stopDispatchLoop();return;}
+                const auto action=work.getChildFile("history-action");
+                if(!action.existsAsFile() || !workspace() || !workspace()->isVisible())return;
+                auto status=object({});const auto command=action.loadFileAsString().trim();
+                Button* back=nullptr;
+                for(auto* c:editor->getChildren())if(c->getTitle()=="Back")back=dynamic_cast<Button*>(c);
+                for(auto* c:editor->getChildren()){
+                    auto* b=dynamic_cast<DrawableButton*>(c);
+                    if(!b || (b->getName()!="Undo" && b->getName()!="Redo"))continue;
+                    expect(back && b->getX()>=back->getRight() && b->getY()==back->getY() && b->isVisible(),
+                        "History button "+b->getName()+" "+b->getBounds().toString()+" beside Back "+(back?back->getBounds().toString():"missing"));
+                    status.getDynamicObject()->setProperty(b->getName(),b->isEnabled());
+                    if(command==b->getName() && b->isEnabled())b->triggerClick();
+                }
+                work.getChildFile("history-status").replaceWithText(JSON::toString(status));action.deleteFile();return;
+            }
             const auto pickerAction=work.getChildFile("preset-action.txt");
             if(stage==0 && pickerAction.existsAsFile()){
                 for(auto* child:editor->getChildren()){
@@ -1681,6 +2488,36 @@ void testCanvasEditor(const String& path,const String& name,int uid,const File& 
 int wmain(int argc, wchar_t** argv){
     try{
         ScopedJuceInitialiser_GUI init;
+        if(argc==2 && String(argv[1])=="--samplers"){
+            samplerPlayback();std::cout<<"PASS: Sampler and Tiny Sampler DSP, routing and portable snapshots.\n";return 0;
+        }
+        if(argc==2 && String(argv[1])=="--text-seed"){
+            textChaosSeed();std::cout<<"PASS: Chaos Seed selection, live switching, mapping and snapshot recall.\n";return 0;
+        }
+        if(argc==2 && String(argv[1])=="--text-chaos"){
+            textChaos();std::cout<<"PASS: Chaos rhythm, Glide, synchronization, snapshot and control mapping.\n";return 0;
+        }
+        if(argc==2 && String(argv[1])=="--text-trigger"){
+            textTriggerSync();std::cout<<"PASS: Text Modulator Trigger sync, Glide and live edits.\n";return 0;
+        }
+        if(argc==2 && String(argv[1])=="--text-snapshot"){
+            textSnapshotRecall();std::cout<<"PASS: Text Modulator Unicode, snapshot and routed output.\n";return 0;
+        }
+        if(argc==2 && String(argv[1])=="--analysis-plots"){
+            testAnalysisPlots();std::cout<<"PASS: analysis signal, snapshot and native panel rendering.\n";return 0;
+        }
+        if(argc==3 && String(argv[1])=="--routing-delete"){
+            routingMultiDelete(File(String(argv[2])));
+            std::cout<<"PASS: mixed routing deletion and fixed node protection.\n";return 0;
+        }
+        if(argc==2 && String(argv[1])=="--node-bypass"){
+            nodeBypass();midiAndBypass();frequencyBands();builtinControlMappings();
+            std::cout<<"PASS: node bypass, routing, modulation and snapshot recall.\n";return 0;
+        }
+        if(argc==2 && String(argv[1])=="--builtin-controls"){
+            builtinControlMappings();vcaAndParameterModulation();spectrumFollower();randomModulator();modulationInvert();shapers();shaperAudioRouting();clocksAndCurves();mixerAndSplitOutputFaders();snapshotCompatibility();
+            std::cout<<"PASS: built-in control mapping, audio output and snapshot recall.\n";return 0;
+        }
         if (argc==4 && String(argv[1])=="--vst2-insert") {
             testVst2Insert(File(String(argv[2])),File(String(argv[3])));return 0;
         }
@@ -1688,6 +2525,8 @@ int wmain(int argc, wchar_t** argv){
             testCanvasEditor(argv[2],argv[3],String(argv[4]).getHexValue32(),File(String(argv[5])));
             return 0;
         }
+        if (argc==3 && String(argv[1])=="--sharingan-plugin") { sharinganPluginHost(File(String(argv[2])));return 0; }
+        if (argc==3 && String(argv[1])=="--sharingan-host") { sharinganHost(File(String(argv[2])));return 0; }
         if (argc==3 && String(argv[1])=="--edit-mode") {
             editModeHost(File(String(argv[2]))); return 0;
         }
@@ -1706,7 +2545,7 @@ int wmain(int argc, wchar_t** argv){
             testNestedBridge(File(String(argv[2])), archives);
             return 0;
         }
-        hostedPreview();envelopes();acousticGates();clocksAndCurves();triggerModule();audioTargets();combinedSources();mixers();audioUtilities();mixerAndSplitOutputFaders();stereoUtility();frequencyBands();graphAnimations();snapshotCompatibility();panelPercentageRanges();panelLayoutsAndMappings();panelRegions();panelColoursAndMeters();exportConnections();
+        samplerPlayback();textTriggerSync();textSnapshotRecall();textChaos();textChaosSeed();hostedPreview();envelopes();acousticGates();clocksAndCurves();triggerModule();audioTargets();combinedSources();spectrumFollower();randomModulator();modulationInvert();mixers();audioUtilities();mixerAndSplitOutputFaders();stereoUtility();frequencyBands();graphAnimations();snapshotCompatibility();nodeBypass();builtinControlMappings();vcaAndParameterModulation();panelPercentageRanges();panelLayoutsAndMappings();panelRegions();panelColoursAndMeters();exportConnections();
         auxiliaryInsertChannels();midiAndBypass();knobPresetNames();recallScopeAnimation();recallPanelFaces();testPanelSnapshots();recallPresetStartup();recallEditorFit();vectorControlPads();recallHostAutomation();analyzerTaps();verticalMeterRecall();testAnalysisPlots();panelTextItems();shapers();shaperAudioRouting();
         std::cout<<"PASS: audio modulation, panel geometry, regions, cross-target ranges, naming, snapshot compatibility and export routing checks.\n";
         return 0;

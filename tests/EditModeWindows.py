@@ -288,6 +288,32 @@ def check_depth_drag(page):
         }""")
 
 
+def check_envelope_readouts(page):
+    node=page.locator('[data-node="qa-readout-adsr"]')
+    def readouts():
+        return node.locator('input[data-param]').evaluate_all("""fields=>Object.fromEntries(fields.map(f=>[
+            f.dataset.param,[f.value+' '+f.nextElementSibling.textContent,
+                f.closest('.modDial').querySelector('[role="slider"]').getAttribute('aria-valuetext')]
+        ]))""")
+    def attack_value():
+        return page.evaluate("()=>modById('qa-readout-adsr').attack")
+    try:
+        page.evaluate("""async()=>{await commit(p=>{(p.mods??=[]).push({...modDefaults('adsr'),id:'qa-readout-adsr',
+            attack:7251.8,decay:49142.7,sustain:.65,release:2024.9});});}""")
+        expected={'attack':'7.3 s','decay':'49.1 s','sustain':'65.0 %','release':'2.0 s'}
+        assert readouts()=={k:[v,v] for k,v in expected.items()}
+        field=node.locator('[data-param="attack"]')
+        field.focus();field.blur()
+        assert attack_value()==7251.8
+        for typed,stored,shown in [('1',1000,'1000.0 ms'),('1000.1',1000.1,'1.0 s'),('7.2518',7251.8,'7.3 s')]:
+            field.fill(typed);field.press('Tab')
+            page.wait_for_function("value=>modById('qa-readout-adsr').attack===value",arg=stored)
+            assert readouts()['attack']==[shown,shown]
+    finally:
+        page.evaluate("""async()=>{await commit(p=>{p.mods=p.mods.filter(m=>m.id!=='qa-readout-adsr');
+            delete p.positions['qa-readout-adsr'];});}""")
+
+
 def check_builtin_control_sizes(page):
     cdp=page.context.new_cdp_session(page)
     errors=[]
@@ -368,6 +394,66 @@ def check_builtin_control_sizes(page):
             Object.assign(p,beforeSizes);});Object.assign(camera,sizeCamera);mapRenderer.viewport.fit(sizeCamera,true);}}""")
 
 
+def check_utility_pan(panel):
+    dial=panel.locator('.modDial:has(input[data-param="pan"])')
+    field=dial.locator('input')
+    slider=dial.get_by_role('slider')
+    for value,label in [(0,'Center'),(-35,'35 % L'),(36,'36 % R'),(-14.8,'14.8 % L'),(-100,'100 % L'),(100,'100 % R')]:
+        field.fill(str(value));field.press('Tab')
+        wait_until(lambda:slider.get_attribute('aria-valuetext')==label)
+        assert dial.locator('.panReadout').is_visible() and dial.locator('.panReadout').inner_text()==label
+        assert dial.evaluate("""(dial,value)=>{
+            const path=dial.querySelector('.dialFill'),mark=dial.querySelector('.dialMark');
+            const angle=Number(mark.getAttribute('transform').match(/rotate\\(([^ ]+)/)[1]);
+            if(Math.abs(angle-value*1.35)>.001)return false;
+            if(value===0)return !path.getAttribute('d')&&!!dial.querySelector('.zeroTick');
+            const start=path.getPointAtLength(0),end=path.getPointAtLength(path.getTotalLength());
+            return Math.abs(start.x-56)<.01&&Math.abs(start.y-19)<.01&&Math.sign(end.x-56)===Math.sign(value);
+        }""",value)
+    slider.press('ArrowLeft')
+    wait_until(lambda:slider.get_attribute('aria-valuetext')=='98 % R')
+    slider.evaluate("""s=>s.dispatchEvent(new PointerEvent('pointerdown',{
+        bubbles:true,button:0,ctrlKey:true,isPrimary:true,pointerId:7}))""")
+    wait_until(lambda:slider.get_attribute('aria-valuetext')=='Center')
+
+
+def check_modulation_scope_motion(page):
+    page.evaluate("""()=>{
+        const wave=el('div','','modWave'),model=modDefaults('lfo');
+        document.body.append(wave);updateNodeTrace(wave,model);
+        const show=createLiveScope(wave,model);
+        const trace=[-.9,-.5,.2,.6,-.5,.1,.5,1,-.8,-.1];
+        const reading={trace,value:.3,position:-1,signal:true};
+        const raf=window.requestAnimationFrame,cancel=window.cancelAnimationFrame,pending=new Map();
+        let serial=0;
+        window.requestAnimationFrame=fn=>{pending.set(++serial,fn);return serial;};
+        window.cancelAnimationFrame=id=>pending.delete(id);
+        function frame(time){
+            const callbacks=[...pending.values()];pending.clear();callbacks.forEach(fn=>fn(time));
+        }
+        try{
+            show(model,reading,true,0);frame(17);
+            const layer=wave.querySelector('.liveScopeLayer'),line=layer.querySelector('.liveLine');
+            const first=line.getAttribute('d');frame(34);
+            if(!first||!line.getAttribute('d').startsWith(first)||first===line.getAttribute('d'))
+                throw Error('Scope did not progressively present the same sample batch');
+            model.phase=.45;updateNodeTrace(wave,model);
+            if(!wave.contains(layer)||!line.getAttribute('d'))throw Error('Live sweep lost during phase edit');
+            for(let i=1;i<=32;i++){
+                show(model,reading,true,40*i);frame(40*i+17);frame(40*i+34);
+            }
+            if(line.getAttribute('d').split('M').length!==3)throw Error('Sweep wrap connected old and new samples');
+            if(!layer.querySelector('.livePeaks').getAttribute('d'))throw Error('Sub-frame peaks lost');
+            show(null,{},false,Infinity);frame(1600);
+            if(pending.size||wave.classList.contains('liveScope')||line.getAttribute('d'))throw Error('Stopped scope kept drawing');
+            show(model,reading,true,2000);frame(2017);
+            if(line.getAttribute('d')!==first)throw Error('Restart replayed obsolete samples');
+        }finally{
+            show(null,{},false,Infinity);wave.remove();window.requestAnimationFrame=raf;window.cancelAnimationFrame=cancel;
+        }
+    }""")
+
+
 def check_stereo_utility(page):
     page.evaluate("""()=>{window.beforeUtility=structuredClone(state.patch);window.utilityCamera={...camera};}""")
     panel=page.locator('.modPanel[data-kind="utility"]')
@@ -379,6 +465,7 @@ def check_stereo_utility(page):
             await commit(p=>{p.links=[{from:'IN',to:id},{from:id,to:'OUT'}];});
         }""")
         assert panel.locator('.modDial').count()==4
+        check_utility_pan(panel)
         assert not panel.locator('[data-param="bassHz"]').is_visible()
         preview=os.environ.get('RIGLOOM_UTILITY_PREVIEW')
         if preview:
@@ -541,6 +628,7 @@ def check_band_split(page, work):
     cdp=page.context.new_cdp_session(page)
     try:
         assert ports.count()==3 and cuts()==[250,2500]
+        compact_width=node.evaluate("n=>n.offsetWidth")
         audio.touch()
         wait_until(lambda: node.locator('.bandLevel').evaluate_all("""fills=>{
             const h=fills.map(e=>Number(e.style.transform.slice(7,-1)));
@@ -548,7 +636,8 @@ def check_band_split(page, work):
         }"""))
         audio.unlink()
         wait_until(lambda: node.locator('.bandLevel').evaluate_all("fills=>fills.every(e=>e.style.transform==='scaleY(0)')"))
-        wait_until(lambda: node.locator('.modReading').text_content()=='−∞ dBFS')
+        assert node.locator('.modReading').count()==0
+        assert node.get_by_role('button',name='Bypass',exact=True).get_attribute('aria-pressed')=='false'
         handle=node.get_by_role('slider',name='Crossover 1',exact=True)
         rect=handle.bounding_box()
         plot=node.locator('.bandPlot').bounding_box()
@@ -573,6 +662,12 @@ def check_band_split(page, work):
         wait_until(lambda: ports.count()==3)
         count.select_option('16')
         wait_until(lambda: ports.count()==16)
+        assert node.evaluate("n=>n.offsetWidth")>compact_width
+        assert node.locator('.bandZone').evaluate_all("""zones=>zones.every(zone=>
+            zone.offsetWidth>=23 && !zone.querySelector('.bandLegend').hidden)""")
+        assert node.locator('.bandHz').evaluate_all("""labels=>labels.every((label,i)=>
+            getComputedStyle(label).visibility==='visible' && (!i ||
+            labels[i-1].getBoundingClientRect().right<=label.getBoundingClientRect().left))""")
         assert node.get_by_role('button',name='Add band').is_disabled()
         selector.select_option('14')
         assert node.locator('input[data-cut="14"]').is_visible()
@@ -1342,6 +1437,8 @@ def check_routing_menus(page, ids):
         selectNodes([]);menu(canvas).get('全选').click();check(allSelected(),'Select every routing node');
         selectNodes([]);chain.dispatchEvent(new KeyboardEvent('keydown',{key:'a',ctrlKey:true,bubbles:true,cancelable:true}));
         check(allSelected(),'Ctrl+A on routing canvas');
+        check(menu(canvas).has('删除'),'Multiple editable nodes can be deleted from the canvas menu');
+        selectNodes(['IN','OUT',systemId('controller'),systemId('analyzer')]);
         check(!menu(node('IN')).has('删除'),'Fixed endpoints cannot be removed');
         await activateView('panel');
         const panel=menu($('surfaceCanvas').querySelector('.surfaceWorld'));
@@ -1364,7 +1461,10 @@ def check_routing_menus(page, ids):
         const modMenu=menu(node('lfo'));modMenu.get('复制').click();await edits;
         menu(node('lfo')).get('创建副本').click();await edits;
         const [clone]=nodeSelection;check(clone!=='lfo'&&modById(clone)?.kind==='lfo','Duplicate the module');
+        menu(node(clone)).get('创建副本').click();await edits;
+        const [secondClone]=nodeSelection;selectNodes([clone,secondClone,'IN']);
         menu(node(clone)).get('删除').click();await edits;
+        check(!modById(clone)&&!modById(secondClone)&&node('IN'),'Remove the selected modules and retain IN');
         menu(canvas).get('粘贴').click();await edits;
         check(!modById(clone)&&modById('lfo')&&modById([...nodeSelection][0])?.kind==='lfo','Paste copied module after deleting duplicate');
     }""", ids)
@@ -1513,7 +1613,7 @@ def check_mapping_rows(page):
         assert card.locator('h4').all_text_contents()==[fixture['heading'],'Wave']
         wait_until(lambda: rows.first.locator('.mappingParameter').text_content()==first['name'])
         assert 'Source A' not in card.inner_text()
-        assert rows.nth(1).locator('.mappingParameter').text_content()=='Wavetable Position'
+        assert rows.nth(1).locator('.mappingParameter').text_content()=='Position'
         trigger=rows.first.locator('.mappingParameter')
         trigger.press('Enter');page.get_by_role('searchbox',name='Search parameters').press('Escape')
         assert trigger.evaluate('e=>e===document.activeElement')
@@ -1726,6 +1826,65 @@ def check_canvas_split(page, hwnd, touch):
         page.evaluate("v=>{Object.assign(camera,v);mapRenderer.viewport.fit(v,true);scheduleCanvasEditors();}", before)
 
 
+def check_editor_motion_handoff(page):
+    page.evaluate("""async()=>{
+        const original=request, layouts=[], applied=[];
+        const id=state.chain[0].id, frame=editorFrames.get(id);
+        const node=$('chain').querySelector('[data-node="'+CSS.escape(id)+'"]');
+        let acknowledge;
+        const wait=new Promise(resolve=>acknowledge=resolve);
+        request=async(cmd,args)=>{
+            if(cmd==='canvasEditors'){layouts.push(args);if(!args.items.length)await wait;}
+            return original(cmd,args);
+        };
+        try{
+            // The host has a frame that has not yet reached this DOM node.
+            editorFrames.delete(id);updateNodeEditor(node,id);
+            const first=moveCanvasWithEditors(()=>applied.push(1));
+            const next=moveCanvasWithEditors(()=>applied.push(2));
+            if(applied.length)throw Error('Canvas moved before native windows were hidden');
+            // An editor entering the viewport without a decoded frame must also stay parked.
+            if(canvasEditorLayout().length)throw Error('Cold editor placed during motion');
+            acknowledge();await Promise.all([first,next]);
+            if(applied.join()!=='1,2'||!layouts.length||layouts.some(l=>l.items.length))
+                throw Error('Unexpected motion layout or lost input');
+            if(!editorFrames.has(id))throw Error('Native preview missing after handoff');
+        }finally{
+            acknowledge();request=original;editorFrames.set(id,frame);updateNodeEditor(node,id);
+            cancelCanvasMotion();scheduleCanvasEditors();
+        }
+    }""")
+
+
+def check_editor_first_entry(page):
+    page.evaluate("""async()=>{
+        const before={...camera}, id=state.chain[0].id;
+        const n=$('chain').querySelector('[data-node="'+CSS.escape(id)+'"]');
+        const face=n.querySelector('.nativeEditorBounds'), box=$('chain');
+        const fit=x=>mapRenderer.viewport.fit({x,y:n.offsetTop-30},true);
+        try{
+            await moveCanvasWithEditors(()=>fit(n.offsetLeft+10000));
+            editorFrames.delete(id);prewarmed.delete(id);updateNodeEditor(n,id);
+            await moveCanvasWithEditors(()=>fit(n.offsetLeft+n.offsetWidth+80));
+            if(face.textContent||!['none','normal','""'].includes(getComputedStyle(face,'::after').content))
+                throw Error('Placeholder text in the cold editor');
+            const deadline=performance.now()+3000;
+            while(!editorFrames.has(id)&&performance.now()<deadline){
+                await new Promise(requestAnimationFrame);
+                await moveCanvasWithEditors();
+                if(requestedEditorIds.length)throw Error('Live window placed while scrolling');
+            }
+            if(!editorFrames.has(id)||n.getBoundingClientRect().right>box.getBoundingClientRect().left)
+                throw Error('Preview was not decoded before first entry');
+            await moveCanvasWithEditors(()=>fit(n.offsetLeft-20));
+            if(!face.style.backgroundImage.includes('data:image/jpeg')||face.textContent)
+                throw Error('First visible frame did not show the editor');
+        }finally{
+            cancelCanvasMotion();mapRenderer.viewport.fit(before,true);scheduleCanvasEditors();
+        }
+    }""")
+
+
 def check_plugin_drop(page, desktop):
     page.evaluate("""async () => {
         window.beforeDrop = structuredClone(state.patch); window.dropView = {...camera};
@@ -1754,9 +1913,22 @@ def check_plugin_drop(page, desktop):
         return next(iter(hosts),None)
     page.evaluate("waitForCanvasPaint()")
     wait_until(lambda:page.evaluate("!canvasFrame && !canvasBusy && !canvasQueued && !canvasMotion"))
+    disclosure=page.locator('.editorDisclosure').first
+    wait_until(live_editor)
+    disclosure.press('Space')
+    wait_until(lambda:disclosure.get_attribute('aria-expanded')=='false' and not live_editor())
+    page.locator('#nodePanels').press('Space')
+    disclosure.press('Enter')
+    wait_until(live_editor)
+    assert disclosure.get_attribute('aria-expanded')=='true' and page.locator('#nodePanels').get_attribute('aria-pressed')=='false'
+    page.locator('#nodePanels').press('Space')
     hwnd=wait_until(live_editor)
     node=page.locator(".expandedFx").first
     wait_until(lambda:node.evaluate("n=>editorFrames.has(n.dataset.node)"))
+    check_editor_motion_handoff(page)
+    wait_until(lambda:win32gui.IsWindowVisible(hwnd))
+    check_editor_first_entry(page)
+    wait_until(lambda:win32gui.IsWindowVisible(hwnd))
     assert node.evaluate("""n=>{
         const id='fixed-size-test',test=document.createElement('div'),scale=camera.scale;
         test.className='patchNode';test.dataset.node=id;
@@ -1778,7 +1950,7 @@ def check_plugin_drop(page, desktop):
             await syncCanvasEditors(false);
             request=(cmd,args)=>{if(cmd==='canvasEditors')calls.push(args);return original(cmd,args);};
             for(let i=0;i<16;++i){
-                moveCanvasWithEditors(()=>mapRenderer.viewport.fit({x:at.x+i,y:at.y},false));
+                await moveCanvasWithEditors(()=>mapRenderer.viewport.fit({x:at.x+i,y:at.y},false));
                 const slot=n.querySelector('.nativeEditorBounds');
                 if(!slot.style.backgroundImage.includes('data:image/jpeg')||Math.abs(camera.x-at.x-i)>1)return false;
                 await new Promise(requestAnimationFrame);
@@ -1918,9 +2090,117 @@ def check_edit_preset_browser(page, work, desktop):
     print("PASS: Edit Mode opens the native preset browser, cancels, protects edits and loads back into the canvas.",flush=True)
 
 
-def main(host, bundle, check_picker, check_theme):
+def check_batch_sharingan(page):
+    sources = page.evaluate("state.patch.mods.map(m=>m.id)")
+    page.evaluate("()=>selectAllGraphNodes()")
+    page.locator(".patchNode.modNode .nodeTitle").first.dispatch_event("contextmenu", {"button": 2})
+    page.get_by_role("menuitem", name="添加到 Panel", exact=True).evaluate("b=>b.click()")
+    page.evaluate("()=>edits")
+    cards = page.evaluate("state.patch.mirrors")
+    assert sorted(card["source"] for card in cards) == sorted(sources)
+    assert len({card["id"] for card in cards}) == len(sources)
+    for i, card in enumerate(cards):
+        a = card["bounds"]
+        for other in cards[:i]:
+            b = other["bounds"]
+            assert (a["x"] + a["width"] <= b["x"] or b["x"] + b["width"] <= a["x"] or
+                    a["y"] + a["height"] <= b["y"] or b["y"] + b["height"] <= a["y"])
+    for redo in (False, True, False):
+        page.locator("#chain").dispatch_event("keydown", {"key": "z", "ctrlKey": True, "shiftKey": redo})
+        page.evaluate("()=>edits")
+        assert page.evaluate("state.patch.mirrors??[]") == (cards if redo else [])
+
+
+def check_edit_history(page,work):
+    def toolbar(action='status'):
+        marker=work/'history-action'
+        pending=work/'pending-history-action'
+        pending.write_text(action);pending.replace(marker)
+        wait_until(lambda:not marker.exists())
+        return json.loads((work/'history-status').read_text(encoding='utf-8-sig'))
+    def count(n):
+        page.wait_for_function("n=>(state.patch.mods??[]).length===n",arg=n)
+    assert toolbar()=={'Undo':False,'Redo':False}
+    page.evaluate("()=>addMod('invert')")
+    count(1)
+    assert toolbar('Undo')=={'Undo':True,'Redo':False}
+    count(0)
+    assert toolbar('Redo')=={'Undo':False,'Redo':True}
+    count(1)
+    page.evaluate("""async()=>{await commit(p=>{p.regions=[{id:'history-region',name:'Region',
+        bounds:{x:24,y:48,width:200,height:160}}];});}""")
+    page.keyboard.press('Control+z')
+    page.wait_for_function("()=>!state.patch.regions?.length")
+    page.keyboard.press('Control+Shift+z')
+    page.wait_for_function("()=>state.patch.regions?.[0]?.id==='history-region'")
+    page.evaluate("async()=>{await deleteGraphNodes([state.patch.mods[0].id]);}")
+    count(0)
+    page.keyboard.press('Control+z');count(1)
+    page.evaluate("()=>addMod('ad')");count(2)
+    assert toolbar()=={'Undo':True,'Redo':False}
+    check_batch_sharingan(page)
+    field=page.locator('[data-mod-kind="ad"] input[data-param="attack"]')
+    for value in ['25.4','38.2','55.5']:
+        field.fill(value)
+        page.wait_for_function("v=>state.patch.mods.find(m=>m.kind==='ad').attack===v",arg=float(value))
+    field.blur();page.keyboard.press('Control+z')
+    page.wait_for_function("()=>document.querySelector('[data-mod-kind=ad] input[data-param=attack]').value==='10.0'")
+    page.keyboard.press('Control+Shift+z')
+    page.wait_for_function("()=>document.querySelector('[data-mod-kind=ad] input[data-param=attack]').value==='55.5'")
+    dial=field.locator('xpath=ancestor::*[contains(@class,"modDial")][1]').get_by_role('slider')
+    dial.scroll_into_view_if_needed()
+    bounds=dial.bounding_box();x=bounds['x']+bounds['width']/2;y=bounds['y']+bounds['height']/2
+    cdp=page.context.new_cdp_session(page)
+    try:
+        for kind,dy in [('touchStart',0),('touchMove',-7),('touchMove',-14),('touchMove',-21),('touchEnd',0)]:
+            cdp.send('Input.dispatchTouchEvent',dict(type=kind,touchPoints=[] if kind=='touchEnd' else [dict(x=x,y=y+dy)]))
+            page.evaluate("()=>edits")
+    finally:cdp.detach()
+    assert field.input_value()!='55.5'
+    page.keyboard.press('Control+z')
+    page.wait_for_function("()=>document.querySelector('[data-mod-kind=ad] input[data-param=attack]').value==='55.5'")
+    for _ in range(8):
+        if not toolbar()['Undo']:break
+        page.keyboard.press('Control+z')
+        page.evaluate("()=>edits")
+    assert toolbar()=={'Undo':False,'Redo':True}
+    assert not page.evaluate("state.dirty")
+    page.locator('#new').evaluate('button=>button.click()')
+    wait_until(lambda:toolbar()=={'Undo':False,'Redo':False})
+    print("PASS: native history icons, shortcuts, Routing deletion, Panel edits, grouped input, branching and New.",flush=True)
+
+
+def check_sharingan(page, plugin):
+    cards = page.locator(".mirrorStage .sharingan")
+    if plugin:
+        assert cards.count() == 2
+        wait_until(lambda: page.evaluate("nodeEditorSizes.get('fx')?.hasFrame && editorFrames.has('fx')"))
+        assert page.evaluate("mirrorPluginItems(1).length") == 1
+        x = page.evaluate("mirrorPluginItems(1)[0].bounds[0]")
+        cards.nth(1).locator(".mirrorPlugin").evaluate("slot => slot.click()")
+        wait_until(lambda: page.evaluate("mirrorPluginItems(1)[0].bounds[0]") > x + 100)
+        assert cards.first.locator(".mirrorPluginFace").evaluate("f=>f.style.backgroundImage.startsWith('url(')")
+    else:
+        cards.locator(".liveScopeLayer").wait_for(state="attached")
+        rate = cards.locator("[data-param=rate]")
+        rate.fill("2.73")
+        rate.press("Tab")
+        page.evaluate("()=>edits")
+        assert page.evaluate("async()=>(await request('patch')).mods[0].rate") == 2.73
+    bypass = cards.first.locator("button.bypass")
+    for value in ("true", "false"):
+        bypass.evaluate("b=>b.click()")
+        wait_until(lambda: bypass.get_attribute("aria-pressed") == value)
+        if plugin:
+            assert cards.nth(1).locator("button.bypass").get_attribute("aria-pressed") == value
+
+
+def main(host, bundle, check_picker, check_theme, history_only=False, mirror_mode=None, fixture=None):
     with tempfile.TemporaryDirectory(prefix="rigloom-edit-") as tmp:
         work = Path(tmp)
+        if fixture:
+            (work/'fixture.json').write_text(json.dumps(fixture), encoding='utf-8')
+        if history_only:(work/'history-only').touch()
         if check_picker:
             (work / "presets").mkdir()
             pref = work / "local" / "RigLoom" / "preset-directory.txt"
@@ -1952,7 +2232,7 @@ def main(host, bundle, check_picker, check_theme):
                        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=0 --no-first-run")
             flags = win32con.CREATE_NO_WINDOW | win32con.CREATE_SUSPENDED
             proc, thread, _, _ = win32process.CreateProcess(str(exe), subprocess.list2cmdline(
-                [str(exe), "--edit-mode", str(work)]), None, None, False, flags, env, str(work), startup)
+                [str(exe), mirror_mode or "--edit-mode", str(work)]), None, None, False, flags, env, str(work), startup)
             win32job.AssignProcessToJobObject(job, proc)
             win32process.ResumeThread(thread)
             with sync_playwright() as pw:
@@ -1968,6 +2248,19 @@ def main(host, bundle, check_picker, check_theme):
                     except (OSError, IndexError, Error):
                         pass
                 page = wait_until(workspace)
+                if mirror_mode:
+                    assert page.url.endswith('?sharingan')
+                    check_sharingan(page, fixture is not None)
+                    (work/'verified').touch()
+                    wait_until(lambda: (work/'passed').exists())
+                    print('PASS: Sharingan ' + ('third-party editor' if fixture else 'LFO, live waveform and project recall'))
+                    return
+                if history_only:
+                    wait_until(lambda:page.evaluate("innerWidth>500"))
+                    check_edit_history(page,work)
+                    (work/'verified').touch()
+                    wait_until(lambda:(work/'passed').exists())
+                    return
                 gpu_session=page.context.browser.new_browser_cdp_session()
                 try:
                     gpu=gpu_session.send('SystemInfo.getInfo')['gpu']
@@ -1999,7 +2292,9 @@ def main(host, bundle, check_picker, check_theme):
                 check_panel_text(page)
                 check_analysis_plots(page,work)
                 check_builtin_control_sizes(page)
+                check_envelope_readouts(page)
                 check_stereo_utility(page)
+                check_modulation_scope_motion(page)
                 check_trigger_module(page)
                 check_mixer_split_faders(page)
                 check_band_split(page,work)
@@ -2107,4 +2402,11 @@ def main(host, bundle, check_picker, check_theme):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), "--check-picker" in sys.argv[3:], "--check-theme" in sys.argv[3:])
+    args = sys.argv[3:]
+    mirror_mode = next((s for s in args if s in ("--sharingan-host", "--sharingan-plugin")), None)
+    fixture = None
+    if mirror_mode == "--sharingan-plugin":
+        path, name, uid = args[args.index(mirror_mode) + 1:]
+        fixture = dict(path=str(Path(path).resolve(strict=True)), name=name, uid=int(uid, 0))
+    main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), "--check-picker" in args, "--check-theme" in args,
+         "--history-only" in args, mirror_mode, fixture)
