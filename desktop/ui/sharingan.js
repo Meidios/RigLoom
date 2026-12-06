@@ -18,9 +18,10 @@ function createSharingan(card,mirror){
     fx.dataset.source=initial.id;fx.dataset.mirror=mirror.id;
     fx.addEventListener('scroll',scheduleCanvasEditors);
     fx.onclick=()=>{preferredMirror=mirror.id;lastCanvasLayout='';scheduleCanvasEditors();};
-  }else body.append(el('span',sharinganRuntime?'未连接':'在右侧选择 Routing Source','meta'));
+  }else body.append(el('span',sharinganRuntime?'Not connected':'Choose a Routing Source in the inspector','meta'));
   return {
     name:()=>source()?.name??'Sharingan',
+    disconnect(){panel?.disconnect?.();},
     update(){
       const model=source();if(panel&&model)panel.update(model);
       if(bypass){bypass.setAttribute('aria-pressed',String(!!model?.bypass));card.classList.toggle('bypassed',!!model?.bypass);}
@@ -35,7 +36,7 @@ function createSharingan(card,mirror){
         face.style.height=Math.max(fx.clientHeight,Math.ceil(height))+'px';
         face.style.backgroundSize=width>0&&height>0?width+'px '+height+'px':'contain';
         face.style.backgroundImage=editorFrames.get(mirror.source)??'';
-        face.textContent=size?.error??(floatingEditors.has(mirror.source)?'已在独立窗口打开':'');
+        face.textContent=size?.error??(floatingEditors.has(mirror.source)?'Open in a separate window':'');
       }
     },
     activity(status){
@@ -48,6 +49,7 @@ function mirrorPluginScale(slot,size){
   return size?.baseWidth&&size.baseHeight?bounded(Math.min(slot.clientWidth/size.baseWidth,slot.clientHeight/size.baseHeight),.25,1):1;
 }
 function mirrorPluginItems(baseScale){
+  if(runtimeMirrors?.warmSources)return runtimeMirrors.warmSources.map(id=>({id,prewarm:true}));
   if(document.hidden||document.querySelector('dialog[open]'))return [];
   const box=sharinganRuntime?document.documentElement:$('surfaceCanvas');
   const rect=node=>{
@@ -90,12 +92,28 @@ async function startSharinganRuntime(){
     canvasViews.panel.scale=scale;stage.style.transform='scale('+scale+')';
     for(const {m,card,title,view} of entries){
       const r=m.bounds;Object.assign(card.style,{left:(r.x-x)+'px',top:(r.y-y)+'px',width:r.width+'px',height:r.height+'px'});
-      title.textContent=view.name();view.update();
+      const name=view.name();
+      title.textContent=m.showName===true?name:'';
+      card.setAttribute('aria-label',name);view.update();
     }
     scheduleCanvasEditors();
   }
-  runtimeMirrors={update:layout,activity:status=>entries.forEach(e=>e.view.activity(status))};
+  const warmSources=[...new Set(entries.map(({m})=>m.source).filter(id=>state.chain.some(s=>s.id===id)))];
+  runtimeMirrors={update:layout,activity:status=>entries.forEach(e=>e.view.activity(status)),warmSources};
   layout();window.addEventListener('resize',layout);
+  if(warmSources.length){
+    const deadline=performance.now()+450;
+    do{
+      lastCanvasLayout='';
+      await syncCanvasEditors(false);
+      if(warmSources.every(id=>editorFrames.has(id)||nodeEditorSizes.get(id)?.error))break;
+      await new Promise(resolve=>setTimeout(resolve,32));
+    }while(performance.now()<deadline);
+  }
+  await waitForCanvasPaint();
+  await request('editorPresented');
+  runtimeMirrors.warmSources=null;
+  scheduleCanvasEditors();
   let busy=false,nextPatch=0;
   setInterval(async()=>{
     if(busy||document.hidden||!entries.some(e=>modById(e.m.source)))return;busy=true;
@@ -108,5 +126,4 @@ async function startSharinganRuntime(){
       }
     }catch(error){notice(error.message,true);}finally{busy=false;}
   },50);
-  await request('editorPresented');
 }

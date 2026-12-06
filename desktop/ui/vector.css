@@ -1,12 +1,12 @@
 .vectorFace{min-width:0;min-height:0;display:grid;place-items:center;container-type:size}
 .vectorGrid{position:relative;width:min(100cqw,100cqh);aspect-ratio:1;box-sizing:border-box;border-radius:5px;background:var(--canvas);box-shadow:inset 1px 2px 4px #0004,inset -1px -1px 1px #ffffff12;touch-action:none;cursor:crosshair;outline-offset:1px}
-.vectorGrid:focus-visible{outline:2px solid var(--link)}
+.vectorGrid:focus-visible{outline:2px solid var(--muted)}
 .vectorPlane{position:absolute;inset:7px;border:1px solid var(--edge);background-image:linear-gradient(to right,transparent calc(50% - .5px),var(--edge) 50%,transparent calc(50% + 1px)),linear-gradient(to bottom,transparent calc(50% - .5px),var(--edge) 50%,transparent calc(50% + 1px)),linear-gradient(to right,var(--edge) 1px,transparent 1px),linear-gradient(to bottom,var(--edge) 1px,transparent 1px);background-size:100% 100%,100% 100%,12.5% 12.5%,12.5% 12.5%}
 .vectorPuck,.vectorAnchor{position:absolute;transform:translate(-50%,-50%);border-radius:50%;pointer-events:none}
 .vectorPuck{width:10px;height:10px;background:var(--wireAudio);box-shadow:0 1px 3px #0008}
 .widget.hasColor .vectorPuck{background:var(--controlAccent)}
 .vectorAnchor{width:6px;height:6px;background:var(--wireMod)}
-.widget.vectorWidget{grid-template-rows:22px minmax(0,1fr) 20px}
+.widget.vectorWidget{grid-template-rows:var(--widget-title-height) minmax(0,1fr) 20px}
 .vectorFields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;align-items:center}
 .vectorFields .field{display:flex;flex-direction:row;align-items:center;gap:4px;margin:0;font-size:11px;color:var(--muted)}
 .vectorFields input{box-sizing:border-box;width:100%;min-width:0;height:19px;padding:0 3px;text-align:center;font:inherit;font-variant-numeric:tabular-nums}

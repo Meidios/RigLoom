@@ -24,12 +24,12 @@ internal static class PluginWorker {
         timeout.CancelAfter(TimeSpan.FromSeconds(35));
         try {
             await p.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-            if (p.ExitCode != 0 || !File.Exists(output)) throw new IOException("插件未返回类型信息。");
+            if (p.ExitCode != 0 || !File.Exists(output)) throw new IOException("The plugin did not return category information.");
             return JsonNode.Parse(await File.ReadAllTextAsync(output, token).ConfigureAwait(false));
         } catch (OperationCanceledException) {
             StopWorker();
             token.ThrowIfCancellationRequested();
-            throw new IOException("插件扫描超时。");
+            throw new IOException("The plugin scan timed out.");
         } finally { File.Delete(output); }
     }
 }
@@ -113,7 +113,7 @@ internal sealed class CategoryScanner(string cacheDirectory, Func<string, Cancel
                 result[i] = module;
                 if (reused) Interlocked.Increment(ref cached);
             } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
-                if (File.Exists(path) || Directory.Exists(path)) result[i] = (old ?? new(path, "未分类")) with { Stamp = null, ReadFailed = true };
+                if (File.Exists(path) || Directory.Exists(path)) result[i] = (old ?? new(path, PluginCategories.Uncategorized)) with { Stamp = null, ReadFailed = true };
             }
             if (result[i]?.ReadFailed == true) Interlocked.Increment(ref failed);
             int n = Interlocked.Increment(ref done);

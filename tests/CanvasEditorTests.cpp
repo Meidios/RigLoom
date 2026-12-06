@@ -1,4 +1,6 @@
 #include "CanvasEditors.h"
+#include "EmbeddedEditor.h"
+#include <iostream>
 
 using namespace vstools;
 
@@ -6,6 +8,60 @@ void dispatchEditorTestFrame(){
     MSG msg;
     while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}
     Sleep(1);
+}
+
+void runEmbeddedStartupChild(const String& parentHandle){
+    const auto parent=reinterpret_cast<HWND>(static_cast<intptr_t>(parentHandle.getLargeIntValue()));
+    const auto child=CreateWindowExW(0,L"STATIC",L"",WS_CHILD,0,0,1,1,parent,nullptr,GetModuleHandleW(nullptr),nullptr);
+    require(child!=nullptr,"Create the startup test child");
+    require(SetWindowSubclass(child,[](HWND window,UINT message,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR)->LRESULT{
+        if(message==WM_COPYDATA)return 1;
+        if(message==WM_APP+74){
+            RECT viewport{};
+            if(GetClientRect(GetParent(window),&viewport))
+                SetWindowPos(window,nullptr,0,0,viewport.right,viewport.bottom,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+            return 0;
+        }
+        return DefSubclassProc(window,message,w,l);
+    },1,0)!=FALSE,"Listen for native viewport updates");
+    const auto send=[&](const var& request){
+        auto json=JSON::toString(request,true);
+        COPYDATASTRUCT packet{0x524c01,(DWORD)json.getNumBytesAsUTF8(),const_cast<char*>(json.toRawUTF8())};
+        DWORD_PTR received{};
+        require(SendMessageTimeoutW(parent,WM_COPYDATA,reinterpret_cast<WPARAM>(child),reinterpret_cast<LPARAM>(&packet),
+                                    SMTO_ABORTIFHUNG,3000,&received) && received,"Connect the startup test child");
+    };
+    send(object({{"cmd","editorBoot"}}));
+    RECT client{};
+    const auto deadline=Time::getMillisecondCounterHiRes()+2000.;
+    do{
+        dispatchEditorTestFrame();
+        GetClientRect(child,&client);
+    }while(client.right<=1 && Time::getMillisecondCounterHiRes()<deadline);
+    send(object({{"cmd","startupResult"},{"width",client.right},{"height",client.bottom}}));
+    DestroyWindow(child);
+}
+
+void testEmbeddedStartup(){
+    Component root;
+    root.setSize(800,500);root.addToDesktop(0);root.setVisible(true);
+    var result;
+    EmbeddedEditor view([&](const var& request)->var{
+        if(request["cmd"].toString()=="startupResult")result=request;
+        return object({});
+    });
+    root.addChildComponent(view);
+    view.setBounds(13,19,624,377);
+    view.start(File::getSpecialLocation(File::currentExecutableFile),Colours::black);
+    // Resize before dispatching the child's first message, as when activating a warm shell.
+    view.activate({624,377});
+    const auto deadline=Time::getMillisecondCounterHiRes()+8000.;
+    while(!result.isObject() && Time::getMillisecondCounterHiRes()<deadline)dispatchEditorTestFrame();
+    RECT expected{};
+    require(GetClientRect(static_cast<HWND>(view.getHWND()),&expected) && expected.right>1 && result.isObject() &&
+            (int)result["width"]==expected.right && (int)result["height"]==expected.bottom,
+            "The initial handshake must replay the viewport size for a late child");
+    std::cout<<"PASS: late embedded editor receives the current viewport on first contact.\n";
 }
 
 // Optional integration check. Load exactly the cached class supplied by the caller.
@@ -76,9 +132,14 @@ void testCanvasEditor(const String& path,const String& name,int uid,const File& 
                 String(label)+": the native canvas extends past the editor");
         require(std::abs((double)status["baseWidthPx"]-baseW)<1 && std::abs((double)status["baseHeightPx"]-baseH)<1,
                 String(label)+": zoom changed the reference size");
+        return Point<int>{nativeW,nativeH};
     };
     exercise("first",160,90,.65f,1,{224,96});
-    exercise("first-zoom",160,90,.65f);
+    const auto firstZoomSize=exercise("first-zoom",160,90,.65f);
+    exercise("wheel-zoom",170,86,.673626f);
+    panel.hide();
+    const auto restoredZoomSize=exercise("wheel-restore",160,90,.65f);
+    require(restoredZoomSize==firstZoomSize,"Returning to the original canvas scale changed the native editor size");
     exercise("full",160,90,1);
     exercise("move",32,40,1);
     exercise("zoom-out",40,80,.65f);
@@ -102,13 +163,15 @@ void testCanvasEditor(const String& path,const String& name,int uid,const File& 
     auto layout=object({{"enabled",true},{"items",Array<var>{item}}});
     auto warm=object({{"enabled",true},{"items",Array<var>{object({{"id",id},{"prewarm",true}})}}});
     editors.sync(chain,warm,parent);
+    editors.sync(chain,layout,parent);
+    editors.sync(chain,object({{"enabled",true},{"items",Array<var>{}}}),parent);
     const auto deadline=Time::getMillisecondCounterHiRes()+3000;
     while(!(bool)editors.status()["sizes"][Identifier(id)]["hasFrame"] && Time::getMillisecondCounterHiRes()<deadline)
         dispatchEditorTestFrame();
     const auto preview=editors.sync(chain,warm,parent)["previews"][Identifier(id)].toString();
     require(preview.isNotEmpty(),"No preview before the editor entered the viewport");
     for(auto child=GetWindow(parent,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT))
-        require(!IsWindowVisible(child),"Prewarming exposed a child window");
+        require(!IsWindowVisible(child),"A cancelled placement exposed a child window after prewarming");
     editors.sync(chain,layout,parent);
     HWND live=nullptr;
     for(auto child=GetWindow(parent,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT))

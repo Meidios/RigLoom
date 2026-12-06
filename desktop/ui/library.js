@@ -6,28 +6,11 @@ const expansion=new Map();
 const librarySelection=new Set(),groupDragType='application/x-snapshot-library-selection';
 let multiMode=false,rangeAnchor=null;
 
-// Category keys remain stable across languages, including the keys in earlier catalogs.
-const categoryNames=[
-  ['混响','Reverb'],['延迟','Delay'],['均衡','EQ'],['动态','Dynamics'],['滤波','Filter'],['调制','Modulation'],
-  ['失真与饱和','Distortion & Saturation'],['音高','Pitch'],['立体声与空间','Stereo & Spatial'],
-  ['分析与测量','Analysis & Metering'],['修复与降噪','Restoration & Noise Reduction'],['多效果','Multi-Effects'],
-  ['母带','Mastering'],['乐器','Instrument'],['工具','Utility'],['信号发生器','Signal Generator'],
-  ['离线处理','Offline Processing'],['人声','Vocals'],['多类别模块','Multiple Categories'],
-  ['通用效果器','General Effects'],['未分类','Uncategorized'],['鼓','Drum'],['贝斯','Bass'],
-  ['外部设备','External'],['网络','Network'],['声道转换','Up-Downmix']
-];
-const englishCategories=new Map(categoryNames);
-const chineseCategories=new Map(categoryNames.map(([zh,en])=>[en.toLowerCase(),zh]));
-function displayCategory(category,language) {
-  const name=language==='zh'?chineseCategories.get(category.toLowerCase()):englishCategories.get(category);
-  return name??category;
-}
-
 function syncLibrarySelection() {
   $('library').classList.toggle('multiMode',multiMode);
   $('multiMode').setAttribute('aria-pressed',String(multiMode));
   $('bulkTools').hidden=!multiMode;
-  $('bulkCount').textContent='已选 '+librarySelection.size+' 个';
+  $('bulkCount').textContent=librarySelection.size+' selected';
   $('assignSelected').disabled=!librarySelection.size;
   for(const row of $('modules').querySelectorAll('.moduleRow')){
     const checked=librarySelection.has(row.dataset.plugin);
@@ -78,26 +61,26 @@ function groupDialog({paths=[],id=null}={}) {
   const assigning=paths.length>0;
   editingGroup={paths,id};
   const first=state.modules.find(m=>m.Path.toLowerCase()===paths[0]);
-  $('libraryDialogTitle').textContent=assigning?(paths.length>1?'整理 '+paths.length+' 个插件':'整理 '+moduleName(first?.Path||paths[0])):group?'编辑分组':'新建自定义分组';
+  $('libraryDialogTitle').textContent=assigning?(paths.length>1?'Organize '+paths.length+' plugins':'Organize '+moduleName(first?.Path||paths[0])):group?'Edit Group':'New Custom Group';
   $('groupChoiceField').hidden=!assigning;
   $('groupNameField').hidden=assigning;
   $('groupName').value=group?.name||'';
   $('groupError').hidden=true;
   $('deleteGroup').hidden=!group;
-  $('deleteGroup').title='组内插件将回到自动分类';
+  $('deleteGroup').title='Return plugins in this group to their automatic categories';
   if(assigning){
-    const select=$('groupChoice');select.replaceChildren(new Option('自动分类',''));
+    const select=$('groupChoice');select.replaceChildren(new Option('Automatic Category',''));
     for(const g of prefs.groups)select.add(new Option(g.name,g.id));
-    select.add(new Option('新建自定义分组…','new'));
+    select.add(new Option('New Custom Group…','new'));
     const current=new Set(paths.map(key=>prefs.assigned[key]||''));
     if(current.size===1)select.value=[...current][0];
-    else{const mixed=new Option('选择目标分组','mixed');mixed.disabled=true;select.add(mixed,0);select.value='mixed';}
+    else{const mixed=new Option('Choose a Group','mixed');mixed.disabled=true;select.add(mixed,0);select.value='mixed';}
   }
   $('libraryDialog').showModal();
   (assigning?$('groupChoice'):$('groupName')).focus();
 }
 function assignGroup(prefs,key,id) {
-  if(id&&!prefs.groups.some(g=>g.id===id))throw Error('该分组已删除，请重新选择。');
+  if(id&&!prefs.groups.some(g=>g.id===id))throw Error('This group was deleted. Choose another group.');
   if(id)prefs.assigned[key]=id;else delete prefs.assigned[key];
 }
 async function saveGroup(remove=false) {
@@ -106,16 +89,16 @@ async function saveGroup(remove=false) {
   try{
     await changeLibrary(prefs=>{
       const existing=prefs.groups.find(g=>g.id===id);
-      if(id&&!existing)throw Error('该分组已删除。');
+      if(id&&!existing)throw Error('This group was deleted.');
       if(remove){
         prefs.groups=prefs.groups.filter(g=>g.id!==id);
         for(const key of Object.keys(prefs.assigned))if(prefs.assigned[key]===id)delete prefs.assigned[key];
         return;
       }
-      if(assigning&&choice==='mixed')throw Error('请选择目标分组。');
+      if(assigning&&choice==='mixed')throw Error('Choose a destination group.');
       if(!assigning||choice==='new'){
-        if(!name)throw Error('请输入分组名称。');
-        if(prefs.groups.some(g=>g.id!==id&&g.name.toLowerCase()===name.toLowerCase()))throw Error('已有同名自定义分组。');
+        if(!name)throw Error('Enter a group name.');
+        if(prefs.groups.some(g=>g.id!==id&&g.name.toLowerCase()===name.toLowerCase()))throw Error('A custom group already uses this name.');
         if(existing)existing.name=name;
         else{destination=crypto.randomUUID();prefs.groups.push({id:destination,name});}
       }
@@ -127,7 +110,7 @@ async function saveGroup(remove=false) {
       endLibrarySelection();focusLibraryItem(paths[0],'.groupAssign');
       if(libraryPrefs.grouping==='vendor'){
         const group=libraryPrefs.groups.find(g=>g.id===destination);
-        notice(group?'已将 '+paths.length+' 个插件归入「'+group.name+'」':'已恢复自动分类');
+        notice(group?`Assigned to ${group.name}.`:'Restored automatic categories.');
       }
     }
     else ($('modules').querySelector('[data-section="'+CSS.escape(destination||'')+'"] .groupHeading')||$('createGroup')).focus({preventScroll:true});
@@ -137,11 +120,11 @@ async function saveGroup(remove=false) {
 function moduleRow(module,favorites) {
   const path=module.Path,key=path.toLowerCase(),name=moduleName(path);
   const row=el('div','','moduleRow');row.dataset.plugin=key;
-  const check=el('input','','pickPlugin');check.type='checkbox';check.setAttribute('aria-label','选择 '+name);
+  const check=el('input','','pickPlugin');check.type='checkbox';check.setAttribute('aria-label','Select '+name);
   check.checked=librarySelection.has(key);row.classList.toggle('picked',check.checked);
   check.onclick=e=>pickPlugin(key,e.shiftKey);
   const starred=favorites.has(key);
-  const star=button((starred?'取消收藏 ':'收藏 ')+name,starred?'star-filled':'star',async()=>{
+  const star=button((starred?'Remove from favorites: ':'Add to favorites: ')+name,starred?'star-filled':'star',async()=>{
     await changeLibrary(p=>{
       if(starred)p.favorites=p.favorites.filter(v=>v!==key);
       else if(!p.favorites.includes(key))p.favorites.push(key);
@@ -149,7 +132,7 @@ function moduleRow(module,favorites) {
     focusLibraryItem(key,'.moduleStar');
   });
   star.classList.add('moduleStar');star.setAttribute('aria-pressed',String(starred));
-  const load=el('button','','module');load.title=path+(module.Vendor?'\n厂家 · '+module.Vendor:'')+(module.Declaration?'\n插件声明 · '+module.Declaration:'')+'\nCtrl 点击多选，Shift 点击连续选择';
+  const load=el('button','','module');load.title=path+(module.Vendor?'\nVendor · '+module.Vendor:'')+(module.Declaration?'\nDeclared categories · '+module.Declaration:'')+'\nCtrl-click to select multiple plugins. Shift-click to select a range.';
   load.append(el('span',name),el('small',key.endsWith('.dll')?'VST2':'VST3','format'));
   load.draggable=true;
   load.ondragstart=e=>{
@@ -159,7 +142,7 @@ function moduleRow(module,favorites) {
   };
     load.ondragend=()=>{$('chain').classList.remove('dropActive');clearInsertion($('chain').querySelector('.graphWorld'));};
   load.onclick=act(e=>multiMode||e.ctrlKey||e.shiftKey?pickPlugin(key,e.shiftKey):inspect(path,name));
-  const organize=button('整理 '+name,'ellipsis',()=>groupDialog({paths:organizeKeys(key)}));organize.classList.add('groupAssign');
+  const organize=button('Organize '+name,'ellipsis',()=>groupDialog({paths:organizeKeys(key)}));organize.classList.add('groupAssign');
   row.oncontextmenu=e=>{e.preventDefault();groupDialog({paths:organizeKeys(key)});};
   row.append(check,star,load,organize);
   return row;
@@ -198,7 +181,7 @@ function renderLibrary() {
   for(const m of state.modules){
     const key=m.Path.toLowerCase();
     if(prefs.onlyFavorites&&!favorites.has(key))continue;
-    const label=byVendor?(m.Vendor?.trim().replace(/\s+/g,' ')||'未知厂家'):displayCategory(m.Category,state.categoryLanguage);
+    const label=byVendor?(m.Vendor?.trim().replace(/\s+/g,' ')||'Unknown vendor'):m.Category;
     if(term&&!moduleName(m.Path).toLowerCase().includes(term)&&!(byVendor&&label.toLowerCase().includes(term)))continue;
     const automatic=byVendor?'vendor:'+label.toLowerCase():'category:'+m.Category;
     const id=!byVendor&&groups.has(prefs.assigned[key])?prefs.assigned[key]:automatic;
@@ -211,9 +194,9 @@ function renderLibrary() {
   const ordered=[...groups.values()].sort((a,b)=>{
     if(a.custom&&b.custom)return 0;
     if(a.custom!==b.custom)return a.custom?-1:1;
-    const unknown=byVendor?'vendor:未知厂家':'category:未分类';
+    const unknown=byVendor?'vendor:unknown vendor':'category:Uncategorized';
     if(a.id===unknown)return 1;if(b.id===unknown)return -1;
-    return a.name.localeCompare(b.name,byVendor||state.categoryLanguage==='zh'?'zh-CN':'en');
+    return a.name.localeCompare(b.name,'en');
   });
   for(const g of ordered){
     const section=el('section','','libraryGroup');section.dataset.section=g.id;
@@ -225,7 +208,7 @@ function renderLibrary() {
     const items=el('div','','groupItems');
     function fill(){
       if(items.childElementCount)return;
-      if(!g.items.length){if(!filtering)items.append(el('p','将插件拖到此组','dropHint'));return;}
+      if(!g.items.length){if(!filtering)items.append(el('p','Drag plugins into this group','dropHint'));return;}
       for(const m of g.items)items.append(moduleRow(m,favorites));
     }
     if(open)fill();items.hidden=!open;
@@ -235,13 +218,13 @@ function renderLibrary() {
     };
     head.append(toggle);
     if(g.custom){
-      const edit=button('编辑分组 '+g.name,'ellipsis',()=>groupDialog({id:g.id}));
+      const edit=button('Edit Group '+g.name,'ellipsis',()=>groupDialog({id:g.id}));
       edit.classList.add('editGroup');head.append(edit);allowGroupDrop(section,g.id);
     }
     section.append(head,items);fragment.append(section);
   }
-  if(!count)fragment.append(empty(prefs.onlyFavorites?'star':'search',term?'没有匹配的插件':prefs.onlyFavorites?'没有收藏的插件':'Plugin Library 为空',
-    term?'试试其他名称':prefs.onlyFavorites?'关闭星标过滤后，可在插件行点星收藏。':'点击 Plugin Library 右上角的刷新按钮进行增量扫描。'));
+  if(!count)fragment.append(empty(prefs.onlyFavorites?'star':'search',term?'No matching plugins':prefs.onlyFavorites?'No favorite plugins':'Plugin Library is empty',
+    term?'Try another search term.':prefs.onlyFavorites?'Turn off the favorites filter to find plugins to star.':'Click Refresh in the Plugin Library to run an incremental scan.'));
   list.replaceChildren(fragment);syncLibrarySelection();
 }
 function initLibrary(){

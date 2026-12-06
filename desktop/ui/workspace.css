@@ -35,10 +35,6 @@
     background: var(--inset-face);
     box-shadow: var(--inset-edge);
   }
-  [data-theme="dark"] .patchNode.selected:not(.modNode) {
-    border-color: var(--link);
-    box-shadow: inset 0 0 0 1px var(--selection), var(--raised-edge);
-  }
 
   /* List rows and canvas controls keep their own hit areas and state artwork. */
   [data-theme="dark"] :where(nav,.workspaceToolbar,.heading,.subhead,.librarySearch,.patchTools,.configCard,

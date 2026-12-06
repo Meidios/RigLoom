@@ -6,7 +6,8 @@ bool isAudioUtility(const String& kind) {
 }
 int utilityOutputs(const var& def) {
     const auto kind=def["kind"].toString();
-    if(kind=="msSplit" || kind=="lrSplit")return 2;
+    if(const auto* module=patchModuleType(kind))return (int)module->audio.size();
+    if(kind=="msSplit" || kind=="lrSplit" || kind=="macroOscillator" || kind=="operatorFm")return 2;
     if(kind!="bandSplit")return 1;
     const auto& cuts=def["cuts"];
     if(cuts.isVoid())return 3;
@@ -158,10 +159,13 @@ void AudioUtility::inherit(AudioUtility& old) {
         for(auto& filter:bank.align)filter.setCutoffFrequency(next);
     }
 }
-void AudioUtility::process(AudioBuffer<float>& first,int count) {
+void AudioUtility::process(AudioBuffer<float>& first,int count,AudioBuffer<float>* dry) {
     if(stereo){stereo->process(first,count);return;}
     if(kind=="gain" || kind=="audioMixer"){
-        auto start=gain.getCurrentValue();first.applyGainRamp(0,count,start,gain.skip(count));return;
+        const auto start=gain.getCurrentValue(),end=gain.skip(count);
+        first.applyGainRamp(0,count,start,end);
+        if(dry)dry->applyGainRamp(0,count,start,end);
+        return;
     }
     if(kind!="bandSplit"){
         auto* l=first.getWritePointer(0);auto* r=first.getWritePointer(1);

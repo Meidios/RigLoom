@@ -27,15 +27,12 @@ OutputDir=..\releases
 CloseApplications=yes
 RestartApplications=no
 MinVersion=10.0
-LanguageDetectionMethod=uilanguage
 
 [Languages]
 Name: "en"; MessagesFile: "compiler:Default.isl"
-Name: "zh"; MessagesFile: "ChineseSimplified.isl"
 
 [Messages]
 en.SelectDirLabel3=Choose the VST3 directory used by your DAW. Setup places RigLoom.vst3 inside it.
-zh.SelectDirLabel3=选择 DAW 使用的 VST3 插件目录。安装向导会将完整的 RigLoom.vst3 放入该目录。
 
 [Files]
 Source: "..\dist\RigLoom.vst3\*"; DestDir: "{app}\RigLoom.vst3"; Flags: ignoreversion recursesubdirs createallsubdirs

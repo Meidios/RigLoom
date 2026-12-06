@@ -360,6 +360,12 @@ function modTrace(m,paint=defaultPanelPaint,phase=0){
     facePart(svg,'path',{class:'traceLine',d:path,fill:'none',stroke:paint.accent});
     return svg;
   }
+  if(m.kind==='trigger'&&m.outputMode==='trigger'){
+    const pulses=m.mode==='envelope'?[19]:[19,53,87];
+    const path='M2 29 '+pulses.map(x=>'H'+x+' V3 V29').join(' ')+' H104';
+    facePart(svg,'path',{class:'traceLine',d:path});
+    return svg;
+  }
   if(m.kind==='wavetable'){
     for(const index of [.38,.72,1]){
       const frame={...m,index},stack=Array.from({length:70},(_,i)=>{

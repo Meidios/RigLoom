@@ -34,8 +34,8 @@
       </Grid>
       <ControlTemplate.Triggers>
         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="face" Property="Background" Value="{DynamicResource hoverFace}"/><Setter TargetName="face" Property="BorderBrush" Value="{DynamicResource muted}"/></Trigger>
-        <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="face" Property="BorderBrush" Value="{DynamicResource link}"/></Trigger>
-        <Trigger Property="IsDropDownOpen" Value="True"><Setter TargetName="face" Property="BorderBrush" Value="{DynamicResource link}"/></Trigger>
+        <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="face" Property="BorderBrush" Value="{DynamicResource muted}"/></Trigger>
+        <Trigger Property="IsDropDownOpen" Value="True"><Setter TargetName="face" Property="Background" Value="{DynamicResource pressedFace}"/></Trigger>
         <Trigger Property="IsEnabled" Value="False"><Setter Property="Foreground" Value="{DynamicResource disabled}"/><Setter TargetName="face" Property="Background" Value="{DynamicResource bg}"/><Setter TargetName="face" Property="BorderBrush" Value="{DynamicResource edge}"/></Trigger>
       </ControlTemplate.Triggers>
     </ControlTemplate></Setter.Value></Setter>
@@ -81,8 +81,8 @@
       </Border>
       <ControlTemplate.Triggers>
         <Trigger Property="IsChecked" Value="True"><Setter TargetName="Box" Property="Background" Value="{DynamicResource accent}"/><Setter TargetName="Tick" Property="Visibility" Value="Visible"/></Trigger>
-        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource link}"/></Trigger>
-        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="FocusBox" Property="BorderBrush" Value="{DynamicResource link}"/></Trigger>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource ink}"/></Trigger>
+        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="FocusBox" Property="BorderBrush" Value="{DynamicResource muted}"/></Trigger>
       </ControlTemplate.Triggers>
     </ControlTemplate></Setter.Value></Setter>
   </Style>

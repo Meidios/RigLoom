@@ -237,6 +237,26 @@ void testVst2Insert(const File& module,const File& rigLoom) {
     std::cout<<"PASS: "<<desc.name<<" insert, snapshot, packaged VST3 stereo audio and bypass."<<std::endl;
 }
 
+std::unique_ptr<AudioPluginInstance> loadBouncePlugin(const File& file,const String& xml,bool instrument){
+    AudioPluginFormatManager manager;manager.addFormat(new VST3PluginFormat);
+    PluginDescription type;type.name=instrument?"RigLoom Instrument":"RigLoom";
+    type.pluginFormatName="VST3";type.fileOrIdentifier=file.getFullPathName();
+    type.isInstrument=instrument;
+    // JUCE hashes of the published RigLoom classes.
+    type.uniqueId=instrument?415889668:483787257;
+    String error;auto make=[&]{
+        auto plugin=manager.createPluginInstance(type,48000,113,error);
+        require(plugin!=nullptr,"Open named RigLoom VST3: "+error);return plugin;
+    };
+    auto plugin=make();loadChain(*plugin,xml);
+    const auto project=hostState(*plugin);plugin.reset();plugin=make();
+    plugin->setStateInformation(project.getData(),(int)project.getSize());return plugin;
+}
+
+std::unique_ptr<AudioPluginInstance> loadBouncePlugin(const File& file,const String& xml){
+    return loadBouncePlugin(file,xml,false);
+}
+
 void testNestedBridge(const File& module, const StringArray& archives) {
     checkBypassLatency();
     AudioPluginFormatManager manager;

@@ -1,4 +1,67 @@
 <svg xmlns="http://www.w3.org/2000/svg">
+  <symbol id="arpeggiator" viewBox="0 0 106 32">
+    <g stroke-width="1.8">
+      <rect x="7" y="23" width="9" height="5" rx="1.5"/>
+      <rect x="21" y="16.5" width="9" height="5" rx="1.5"/>
+      <rect x="35" y="10" width="9" height="5" rx="1.5"/>
+      <rect x="49" y="3.5" width="9" height="5" rx="1.5" fill="currentColor"/>
+      <rect x="63" y="10" width="9" height="5" rx="1.5"/>
+      <rect x="77" y="16.5" width="9" height="5" rx="1.5"/>
+      <rect x="91" y="23" width="9" height="5" rx="1.5"/>
+    </g>
+  </symbol>
+  <symbol id="midi" viewBox="0 0 106 32">
+    <rect x="10" y="4" width="56" height="24" rx="3"/>
+    <path opacity=".65" d="M18 18v10m8-10v10M34 4v24m8-10v10m8-10v10m8-10v10"/>
+    <path fill="currentColor" stroke="none" d="M15.5 4h5v15h-5zM23.5 4h5v15h-5zM39.5 4h5v15h-5zM47.5 4h5v15h-5zM55.5 4h5v15h-5z"/>
+    <path opacity=".55" d="M78 5v22m12-22v22"/>
+    <path stroke-width="4" d="M75 12h6m6 8h6"/>
+  </symbol>
+  <symbol id="osc" viewBox="0 0 106 32">
+    <path opacity=".35" d="M4 16h98"/>
+    <path d="M4 25Q16 22 38 6q3-2 4 2l5 16q1 3 4 2L84 6q3-2 4 2l5 16q1 3 4 1l5-2"/>
+  </symbol>
+  <symbol id="macroOscillator" viewBox="0 0 106 32">
+    <path d="M5 18 19 6v12L33 6v12L47 6v12L61 6v12L75 6v12L89 6v12h12"/>
+    <path opacity=".6" d="M5 27h14v-5h15v5h15v-5h15v5h15v-5h15v5h7"/>
+  </symbol>
+  <symbol id="operatorFm" viewBox="0 0 106 32">
+    <path opacity=".48" d="M13 11v8m16-8v8m16-8v8M13 23v4h32v-4m-16 0v4"/>
+    <rect x="9" y="4" width="8" height="7" rx="1.5"/><rect x="25" y="4" width="8" height="7" rx="1.5"/>
+    <rect x="41" y="4" width="8" height="7" rx="1.5"/><rect x="9" y="16" width="8" height="7" rx="1.5"/>
+    <rect x="25" y="16" width="8" height="7" rx="1.5"/><rect x="41" y="16" width="8" height="7" rx="1.5"/>
+    <path d="M57 16c5 0 6-9 10-9s3 17 8 17 3-15 7-15 4 11 8 11 4-4 8-4"/>
+  </symbol>
+  <symbol id="altWarper" viewBox="0 0 106 32">
+    <path opacity=".45" stroke-dasharray="2 3" d="M5 16c11-13 20-13 31 0s20 13 31 0 21-13 34 0"/>
+    <path d="M5 16C19 16 23 3 29 3s8 22 21 22c9 0 16-17 27-17 10 0 12 8 24 8"/>
+  </symbol>
+  <symbol id="phaseDispersion" viewBox="0 0 106 32">
+    <path opacity=".4" d="M4 27h98M65 4v23"/>
+    <path d="M4 7h35c13 0 18 2 26 11s14 6 37 6"/>
+    <circle cx="65" cy="18" r="2.4"/>
+  </symbol>
+  <symbol id="saturator" viewBox="0 0 106 32">
+    <path opacity=".35" d="M5 17h96"/>
+    <path d="M5 18c9 0 10-11 20-11h5c11 0 13 18 24 18h5c12 0 13-18 25-18h6c5 0 8 4 11 8"/>
+  </symbol>
+  <symbol id="eq" viewBox="0 0 106 32">
+    <path opacity=".35" d="M5 17h96"/>
+    <path d="M5 17c12 0 13-10 22-10s11 10 23 10c10 0 11 8 17 8s8-8 16-8h18"/>
+    <circle cx="27" cy="7" r="2.3"/><circle cx="67" cy="25" r="2.3"/>
+  </symbol>
+  <symbol id="reverb" viewBox="0 0 106 32">
+    <path opacity=".35" d="M6 26h94"/>
+    <path d="M12 26V6m5 20V11m5 15V16m5 10v-7m3 7c5-1 6-17 15-17s21 15 52 17"/>
+  </symbol>
+  <symbol id="delay" viewBox="0 0 106 32">
+    <path opacity=".35" d="M7 26h92"/>
+    <path d="M15 26V5m22 21V11m22 15V16m22 10v-6"/>
+  </symbol>
+  <symbol id="filter" viewBox="0 0 106 32">
+    <path opacity=".3" d="M7 4v23h92M51 5v22"/>
+    <path d="M8 14h27c8 0 10-8 16-8s9 8 15 13 13 7 31 7"/>
+  </symbol>
   <symbol id="sampler" viewBox="0 0 106 32">
     <path opacity=".5" d="M10 4v24m0-24h5m81 0v24m0-24h-5M10 16h86"/>
     <path d="M17 13v6m5-11v16m5-20v24m5-17v10m5-13v16m5-17v18m5-13v8m5-11v14m5-12v10m5-9v8m5-11v14m5-12v10m5-8v6m5-7v8m5-6v4"/>
@@ -49,6 +112,11 @@
       <text x="80" y="29" font-family="Segoe UI,sans-serif" font-weight="600" font-size="13">S</text>
     </g>
   </symbol>
+  <symbol id="scanner" viewBox="0 0 106 32">
+    <path opacity=".45" d="M13 5h25c14 0 17 11 29 11M13 27h25c14 0 17-11 29-11"/>
+    <path d="M13 12h32c12 0 15 4 22 4h25M13 20h32c12 0 15-4 22-4"/>
+    <circle cx="92" cy="16" r="2.4" fill="currentColor" stroke="none"/>
+  </symbol>
   <symbol id="lrSplit" viewBox="0 0 106 32">
     <path d="M13 16h20c14 0 14-9 26-9h12M33 16c14 0 14 9 26 9h12"/>
     <g fill="currentColor" stroke="none">
@@ -62,5 +130,39 @@
     <path fill="currentColor" fill-opacity=".15" d="M19 26c15 0 17-20 30-20h8c13 0 15 20 30 20Z" stroke="none"/>
     <path opacity=".7" d="M6 6h15c14 0 16 20 30 20M55 26c14 0 16-20 30-20h15"/>
     <path d="M19 26c15 0 17-20 30-20h8c13 0 15 20 30 20"/>
+  </symbol>
+  <symbol id="harmonicBand" viewBox="0 0 106 32">
+    <path opacity=".4" d="M9 26H97M9 18H97M9 10H97"/>
+    <path d="M13 26q9 0 12-10t10 0q3 10 9 10q6 0 10-16t9 0q4 16 10 16q4 0 7-8t7 0q3 8 7 8"/>
+  </symbol>
+  <symbol id="crystal" viewBox="0 0 106 32">
+    <path d="M33 9 53 3 73 9 81 19 53 29 25 19Z M33 9l20 9 20-9 M53 18v11 M25 19l28-1 28 1 M53 3v15"/>
+  </symbol>
+  <symbol id="cistern" viewBox="0 0 106 32">
+    <path d="M22 16c0-16 62-16 62 0s-62 16-62 0Z M34 16c0-9 38-9 38 0s-38 9-38 0Z"/>
+    <circle cx="53" cy="16" r="2" fill="currentColor"/>
+  </symbol>
+  <symbol id="loom" viewBox="0 0 106 32">
+    <path d="M15 6h76M15 11q36-9 76 0M15 16q36 10 76 0M15 21q36-4 76 0M15 26h76"/>
+  </symbol>
+  <symbol id="slide" viewBox="0 0 106 32">
+    <path d="M13 6h80M13 13h80M13 20h80M13 27h80 M36 4l18 25" />
+  </symbol>
+  <symbol id="paperTrace" viewBox="0 0 106 32">
+    <path d="M10 9c13 0 24-8 36-4s19 7 30 3 15-4 20-3M10 17c16 0 15-6 32-4s17 6 30 5 19-4 24-1M10 26q17 0 27-5t35 4q14 4 24-1"/>
+    <path opacity=".45" d="M52 3v26"/>
+  </symbol>
+  <symbol id="wake" viewBox="0 0 106 32">
+    <path d="M17 7h24v12h15v7h20 M30 26h17v-9h16V9h23"/>
+    <circle cx="76" cy="26" r="2.5" fill="currentColor"/><circle cx="86" cy="9" r="2.5" fill="currentColor"/>
+  </symbol>
+  <symbol id="imageScanner" viewBox="0 0 106 32">
+    <rect x="17" y="4" width="72" height="24" rx="3"/>
+    <path opacity=".55" d="m19 24 21-11 15 10 9-6 23 10M57 6v20M19 15h68"/>
+    <circle cx="57" cy="15" r="2.8" fill="currentColor"/>
+  </symbol>
+  <symbol id="strata" viewBox="0 0 106 32">
+    <path opacity=".45" d="m29 13 24 7 24-7M29 20l24 7 24-7"/>
+    <path d="M29 8 53 2l24 6v14l-24 8-24-8Z M29 8l24 7 24-7 M53 15v15"/>
   </symbol>
 </svg>

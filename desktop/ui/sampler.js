@@ -59,7 +59,7 @@ function createSampleWave(host,editable,save){
       handle.style.left=percent+'%';
       const time=model.sample?.rate?sampleTimeText(bounds[key]*model.sample.frames/model.sample.rate)+' · ':'';
       const label=handle.getAttribute('aria-label'),value=time+currentText(percent)+' %';
-      handle.title=label+' · '+value+'\nShift + 拖动微调 · Alt + 方向键移动一帧';
+      handle.title=label+' · '+value+'\nShift-drag to fine-tune · Alt + arrow key to move one frame';
       handle.setAttribute('aria-valuetext',value);
       const [min,max]=sampleMarkerLimits(draft??model,key);
       handle.setAttribute('aria-valuemin',String(roundTenth(min*100)));

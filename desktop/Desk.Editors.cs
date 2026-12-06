@@ -14,14 +14,25 @@ public partial class Desk {
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern int RegisterWindowMessage(string name);
 
     void TrackEditorChanges() {
-        if (!openedEditor && !dirty && exportedState == null)
-            exportedState = (string?)engine.Call(new { cmd = "snapshot", name = Label });
+        if (!openedEditor && !dirty && exportedState == null) {
+            exportedName = Label;
+            exportedState = (string?)engine.Call(new { cmd = "snapshot", name = exportedName });
+        }
         openedEditor = true;
     }
 
     // Native plug-in children receive their own Win32 input, outside the WebView DOM.
     void FilterEditorInput(ref MSG msg, ref bool handled) {
-        if (handled || !ready || closing || mirrorRuntime) return;
+        if (handled || !ready || closing) return;
+        const int keyDown = 0x0100, keyUp = 0x0101;
+        if ((msg.message is keyDown or keyUp) && msg.wParam == 0x20 && msg.hwnd == host.Handle &&
+            !Web.IsKeyboardFocusWithin && Web.IsEnabled && IsEnabled && !ComponentDispatcher.IsThreadModal &&
+            Keyboard.Modifiers == ModifierKeys.None) {
+            handled = true;
+            if (msg.message == keyDown && (msg.lParam.ToInt64() & (1L << 30)) == 0) host.ForwardTransportSpace();
+            return;
+        }
+        if (mirrorRuntime) return;
         const int mouseWheel = 0x020a, control = 0x0008;
         if (msg.message == mouseWheel || (CanvasWheel != 0 && msg.message == CanvasWheel)) {
             long keys = msg.wParam.ToInt64();
@@ -36,7 +47,6 @@ public partial class Desk {
             }
             return;
         }
-        const int keyDown = 0x0100;
         if (msg.message == keyDown && msg.wParam == 0x53 && IsEnabled && !ComponentDispatcher.IsThreadModal) {
             var modifiers = Keyboard.Modifiers;
             if (modifiers == ModifierKeys.Control || modifiers == (ModifierKeys.Control | ModifierKeys.Shift)) {

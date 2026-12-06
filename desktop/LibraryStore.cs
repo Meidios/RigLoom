@@ -18,9 +18,12 @@ internal sealed class LibraryStore(string settingsDirectory, string libraryDirec
 
     // The native host also reads roots.txt when loading an effect.
     private readonly string rootsFile = Path.Combine(settingsDirectory, "roots.txt");
-    private readonly string languageFile = Path.Combine(settingsDirectory, "category-language.txt");
     private readonly string preferVst3File = Path.Combine(settingsDirectory, "prefer-vst3.txt");
+    // PresetLibrary in the native editor reads the same preference.
+    private readonly string presetFolderFile = Path.Combine(Path.GetDirectoryName(libraryDirectory)!, "RigLoom", "preset-directory.txt");
     private readonly string catalogFile = Path.Combine(libraryDirectory, "library-index-v1.json");
+    internal static readonly string DefaultPresetFolder = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments, Environment.SpecialFolderOption.DoNotVerify), "RigLoom", "Presets");
     internal string MetadataCache => Path.Combine(libraryDirectory, "CategoryCache-v2");
 
     internal string LogDirectory => Path.Combine(libraryDirectory, "Logs");
@@ -55,13 +58,24 @@ internal sealed class LibraryStore(string settingsDirectory, string libraryDirec
     public string[] ReadFolders() => File.Exists(rootsFile) ? File.ReadAllLines(rootsFile) : [];
     public void SaveFolders(string[] folders) => WriteAtomic(rootsFile, temp => File.WriteAllLines(temp, folders));
 
-    public string ReadLanguage() => File.Exists(languageFile) && File.ReadAllText(languageFile).Trim() == "zh" ? "zh" : "en";
+    internal string ReadPresetFolder() {
+        try {
+            using var file = new FileStream(presetFolderFile, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            using var reader = new StreamReader(file);
+            var folder = reader.ReadToEnd().Trim();
+            return Path.IsPathFullyQualified(folder) ? folder : DefaultPresetFolder;
+        } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+            return DefaultPresetFolder;
+        }
+    }
+
+    internal void SavePresetFolder(string folder) {
+        var setting = StringComparer.OrdinalIgnoreCase.Equals(folder, DefaultPresetFolder) ? "default" : folder;
+        WriteAtomic(presetFolderFile, temp => File.WriteAllText(temp, setting));
+    }
+
     public bool ReadPreferVst3() => !File.Exists(preferVst3File) || File.ReadAllText(preferVst3File).Trim() != "0";
     public void SavePreferVst3(bool enabled) => WriteAtomic(preferVst3File, temp => File.WriteAllText(temp, enabled ? "1" : "0"));
-    public void SaveLanguage(string language) {
-        if (language is not ("en" or "zh")) throw new ArgumentOutOfRangeException(nameof(language));
-        WriteAtomic(languageFile, temp => File.WriteAllText(temp, language));
-    }
 
     public LibraryModule[] ReadCatalog() {
         if (!File.Exists(catalogFile)) return [];
@@ -70,7 +84,12 @@ internal sealed class LibraryStore(string settingsDirectory, string libraryDirec
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (modules == null || modules.Any(m => m == null || string.IsNullOrWhiteSpace(m.Path)
             || !Path.IsPathFullyQualified(m.Path) || string.IsNullOrWhiteSpace(m.Category) || !paths.Add(m.Path)))
-            throw new InvalidDataException("插件库索引无效。");
+            throw new InvalidDataException("The plugin index is invalid.");
+        for (int i = 0; i < modules.Length; ++i) {
+            var module = modules[i];
+            var label = PluginCategories.EnglishLabel(module.Category);
+            if (label != module.Category) modules[i] = module with { Category = label };
+        }
         return modules;
     }
 
@@ -87,7 +106,7 @@ internal sealed class LibraryStore(string settingsDirectory, string libraryDirec
             return new FileStream(Path.Combine(libraryDirectory, "library-scan.lock"), FileMode.OpenOrCreate,
                 FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
         } catch (IOException ex) when ((ex.HResult & 0xffff) is 32 or 33) {
-            throw new IOException("另一个 RigLoom 窗口正在扫描插件。", ex);
+            throw new IOException("Another RigLoom window is already scanning plugins.", ex);
         }
     }
 

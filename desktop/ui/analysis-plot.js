@@ -4,6 +4,7 @@ const analyzerTypes={
   peak:{name:'Stereo Peak Meter',unit:'dBFS',description:'L/R Sample Peak · dBFS'},
   monoPeak:{name:'Mono Peak Meter',unit:'dBFS',description:'Mono Sample Peak · (L + R) / 2 · dBFS'},
   loudness:{name:'Loudness Meter',unit:'LUFS',description:'Gated Integrated · Short-Term (3 s) · Momentary (400 ms)'},
+  correlation:{name:'Stereo Correlation Meter',unit:'L/R · 300 ms',description:'Stereo Correlation · 300 ms',horizontalOnly:true},
   oscilloscope:{name:'Oscilloscope',unit:'L / R · 20 ms',description:'Stereo Waveform · 20 ms · Rising Zero Crossing',plot:true},
   spectrum:{name:'Spectrum',unit:'Hz · dBFS',description:'Stereo Peak Spectrum · 4096-point Hann FFT',plot:true}
 };
@@ -70,6 +71,7 @@ function analysisPlot(kind){
 
 // Static thumbnails are separate from live panel readings.
 function analyzerPreview(kind){
+  if(kind==='correlation')return {correlation:.7};
   if(kind==='peak')return {l:-12,r:-7.5};
   if(kind==='monoPeak')return {mono:-9.3};
   if(kind==='loudness')return {m:-17.2,s:-19.8,i:-20.4};
@@ -79,4 +81,18 @@ function analyzerPreview(kind){
     return {left:sample(x=>wave(x,0)),right:sample(x=>wave(x,.65)*.65)};
   }
   return {bands:sample(x=>-83+55*Math.exp(-((x-.28)**2)/.019)+37*Math.exp(-((x-.59)**2)/.045)+5*Math.sin(90*x)),maxHz:20000};
+}
+function correlationFace(){
+  const element=el('div','','correlationFace'),value=el('output'),rail=el('div','','correlationRail');
+  value.setAttribute('aria-live','off');
+  const bar=el('span','','correlationFill'),scale=el('div','','correlationScale');
+  rail.append(bar);scale.append(el('span','−1'),el('span','0'),el('span','+1'));element.append(value,rail,scale);
+  return {element,show(reading){
+    const v=reading?.correlation,valid=Number.isFinite(v);
+    const text=valid?currentText(v):'—';
+    if(value.textContent!==text)value.textContent=text;
+    value.setAttribute('aria-label','Stereo Correlation · '+text);
+    rail.style.setProperty('--correlation-width',valid?Math.abs(v)*50+'%':'0%');
+    rail.classList.toggle('negative',valid&&v<0);
+  }};
 }

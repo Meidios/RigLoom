@@ -45,11 +45,18 @@ function commit(change,changedId='',onApplied,inspectorEdit) {
   const group=historyGroup();
   releaseSurfaceTriggers();
   return queueGraphEdit(async session=>{
-    const next=sharinganRuntime?await request('patch'):structuredClone(state.patch);
-    if(change(next)===false)return;
+    const current=sharinganRuntime?await request('patch'):state.patch;
+    const next=structuredClone(current),edit={};
+    if(change(next,edit)===false)return;
+    const modeEdits=[];
+    for(const w of current.panelWidgets??[]){
+      if(w.kind!=='modeSelector'||!w.node||!w.key)continue;
+      const before=modById(w.node,current),after=modById(w.node,next);
+      if(before&&after&&before[w.key]!==after[w.key])modeEdits.push({node:w.node,key:w.key});
+    }
     const performed=new Map();liveDuringEdit=performed;
     let updated;
-    try{updated=await request('editPatch',{patch:next,changed:changedId,historyGroup:group});}
+    try{updated=await request('editPatch',{patch:next,changed:changedId,historyGroup:group,modeEdits,...edit});}
     finally{liveDuringEdit=null;}
     if(state!==session)return;
     for(const [id,value] of performed){
@@ -180,7 +187,7 @@ function initPatch() {
 }
 function updateWireHint() {
   $('mapTools').hidden=!sourcePort&&!selectedWire&&nodeSelection.size<2;
-  $('wireHint').textContent=sourcePort?(sourceKind==='control'?'Select a target node':sourceKind==='gate'?'Select a Gate / Reset input':'Select a target input')+' · Esc 取消':selectedWire?ioWireName(selectedWire):nodeSelection.size>1?'已选 '+nodeSelection.size+' 个节点':'';
+  $('wireHint').textContent=sourcePort?(sourceKind==='control'?'Select a target node':sourceKind==='gate'?'Select a Gate / Reset input':'Select a target input')+' · Esc to cancel':selectedWire?ioWireName(selectedWire):nodeSelection.size>1?nodeSelection.size+' nodes selected':'';
   $('unlink').hidden=!selectedWire;
   scheduleCanvasEditors();
   document.querySelectorAll('.port.output').forEach(p=>p.classList.toggle('armed',p.dataset.id===sourcePort&&p.dataset.port===sourceKind&&(!armedChannel||armedChannel===p.dataset.channel)));
@@ -197,7 +204,7 @@ function disconnect() {
   return disconnectWire(selectedWire);
 }
 function showWireInspector(box) {
-  if(selectedWire.type==='control'||selectedWire.type==='analysis'){showIoWire(box,selectedWire);return;}
+  if(['control','analysis','scope'].includes(selectedWire.type)){showIoWire(box,selectedWire);return;}
   if(selectedWire.type && selectedWire.type!=='midi'){showModWire(box,selectedWire);return;}
   const head=el('div','','paramHead');head.append(el('h3',selectedWire.type==='midi'?'MIDI Connection':'Audio Connection'),el('p',ioWireName(selectedWire)),action('Disconnect',disconnect));box.append(head);
 }
@@ -210,7 +217,7 @@ function activateView(mode) {
 }
 function updateGridSnapButton() {
   const button=$('gridSnap'),map=view==='map';
-  const label=(map?'Routing':'应用面板')+' 网格吸附';
+  const label=(map?'Routing':'Panel')+' Grid Snap';
   button.setAttribute('aria-controls',map?'chain':'surfaceCanvas');
   button.setAttribute('aria-label',label);
   button.setAttribute('aria-pressed',String(snapGrid[view]));
@@ -220,7 +227,6 @@ function updateWorkspaceChrome() {
   for(const mode of ['map','panel']){
     const active=mode===view;
     $(mode+'Tab').setAttribute('aria-pressed',String(active));
-    $(mode+'Pane').classList.toggle('isActive',active);
   }
   $('dualView').setAttribute('aria-pressed',String(dualView));
   $('nodePanels').hidden=!dualView&&view!=='map';
@@ -234,13 +240,13 @@ function updateWorkspaceChrome() {
   const nregions=state.patch.regions?.length??0;
   const meters=state.patch.analyzers?.length??0,texts=state.patch.texts?.length??0;
   $('mapTab').title='Routing · Plugins: '+state.chain.length+(nmods?' · Modules: '+nmods:'');
-  $('panelTab').title='Panel · '+visiblePanelControls(state.patch).length+' 个控件'+(meters?' · Analyzers: '+meters:'')+(nregions?' · '+nregions+' 个区域':'')+(texts?' · '+texts+' 项文字':'');
+  $('panelTab').title='Panel · Controls: '+(visiblePanelControls(state.patch).length+(state.patch.panelWidgets?.length??0))+(meters?' · Analyzers: '+meters:'')+(nregions?' · Regions: '+nregions:'')+(texts?' · Text items: '+texts:'');
   const area=$(view+'Pane').querySelector('.canvasArea');
   if($('notice').parentElement!==area)area.append($('notice'));
 }
 function renderPatch() {
   if(!state.patch)return;
-  if(armedChannel&&!controlOutput(armedChannel))clearWireSource();
+  if(sourceKind==='control'&&armedChannel&&!controlOutput(armedChannel))clearWireSource();
   if(graphMenu?.matches('.parameterMenu')){
     const {channel,modSource,node}=graphMenu.dataset;
     if(!(modSource?modById(modSource):controlOutput(channel))||!targetForControl(node))closeGraphMenu();
@@ -249,7 +255,7 @@ function renderPatch() {
   const mapBox=$('chain'),panelBox=$('surfaceCanvas'),deck=$('canvasDeck');
   const layoutChanged=deck.classList.contains('dual')!==dualView;
   if(mapRenderer&&(layoutChanged||!showMap))mapRenderer.viewport.capture();
-  if(mapRenderer&&!showMap){releaseSurfaceTriggers();mapRenderer.viewport.destroy();mapRenderer=null;}
+  if(mapRenderer&&!showMap){releaseSurfaceTriggers();mapRenderer.destroy();mapRenderer=null;}
   if(panelRenderer&&(layoutChanged||!showPanel))panelRenderer.viewport.capture();
   if(panelRenderer&&!showPanel){
     releaseSurfaceTriggers();
@@ -273,7 +279,7 @@ function curve(x,y,u,v,bend=0) { const d=Math.max(36,Math.abs(u-x)*.46);return '
 function createMap(box) {
   const frame=el('div','','graphFrame'),world=el('div','','graphWorld');
   const wires=document.createElementNS(svgNS,'svg');wires.classList.add('wires');world.append(wires);
-  const nodes=new Map(),cables=new Map(),positionDrafts=new Map();
+  const nodes=new Map(),cables=new Map(),positionDrafts=new Map(),portGroups=new WeakMap();
   const viewport=createCanvasViewport(box,'map',frame,world,()=>{
     let left=0,top=0,right=0,bottom=0;
     for(const n of nodes.values()){
@@ -283,17 +289,22 @@ function createMap(box) {
     return {left,top,right,bottom};
   });
   function anchor(id,side,kind='audio',channel){
-    const n=nodes.get(id),p=n.querySelector('.'+side+'[data-port="'+kind+'"]'+(channel?'[data-channel="'+CSS.escape(channel)+'"]':''));
-    let x=p.offsetWidth/2,y=p.offsetHeight/2;
-    for(let e=p;e&&e!==n;e=e.offsetParent){x+=e.offsetLeft;y+=e.offsetTop;}
-    return [n.offsetLeft+n.clientLeft+x,n.offsetTop+n.clientTop+y];
+    const n=nodes.get(id),selector='.'+side+'[data-port="'+kind+'"]';
+    const exact=channel==null?null:n.querySelector(selector+'[data-channel="'+CSS.escape(String(channel))+'"]');
+    const p=exact??n.querySelector(selector);
+    // Row-bound jacks can sit inside bordered, fractional-height containers.
+    const r=p.getBoundingClientRect();
+    const center=worldPoint(world,{clientX:r.left+r.width/2,clientY:r.top+r.height/2});
+    return [center.x,center.y];
   }
   function redraw(moved) {
     scheduleCanvasEditors();
     for(const {from,to,line,hit,flow} of cables.values()) {
       if(moved&&!moved.has(from)&&!moved.has(to))continue;
       const edge=hit.graphLink;
-      const d=curve(...anchor(from,'output',edge.out??'audio',edge.type==='control'?edge.channel:edge.fromPort),...anchor(to,'input',edge.input??'audio',edge.type==='analysis'?edge.channel:null),edge.bend??0);
+      const sourceJack=edge.type==='control'?edge.channel:edge.fromPort;
+      const targetJack=edge.type==='analysis'||edge.type==='scope'?edge.channel:edge.toPort??0;
+      const d=curve(...anchor(from,'output',edge.out??'audio',sourceJack),...anchor(to,'input',edge.input??'audio',targetJack),edge.bend??0);
       if(line.getAttribute('d')!==d){line.setAttribute('d',d);flow.setAttribute('d',d);hit.setAttribute('d',d);hit.graphPath=new Path2D(d);}
       line.classList.toggle('selected',!!selectedWire&&edgeKey(selectedWire)===edgeKey(edge));
     }
@@ -333,41 +344,91 @@ function createMap(box) {
   }
   async function connect(from,to,out,input,channel,fromPort){
     clearWireSource();selectedWire=null;updateWireHint();
-    if(out==='audio'&&input==='audio')await commit(p=>p.links.push(fromPort?{from,to,fromPort}:{from,to}));
-    else if(out==='midi'&&input==='midi')await commit(p=>(p.midiLinks??=[]).push({from,to}));
+    if(out==='audio'&&input==='audio')await commit(p=>{
+      const toPort=Number(channel??0);
+      p.links.push({from,to,...(fromPort?{fromPort}:{}),...(toPort?{toPort}:{})});
+    });
+    else if(out==='midi'&&input==='midi')await commit(p=>(p.midiLinks??=[]).push({from,to,...(fromPort?{fromPort}:{})}));
     else if(out==='audio'&&input==='analysis')await commit(p=>{const m=p.analyzers?.find(m=>m.id===channel);if(m)setAudioSource(m,'source',from,fromPort);});
-    else await connectModPorts(from,to,out,input,fromPort);
+    else if(out==='value'&&input==='scope')await commit(p=>setAudioSource(panelItem(p,channel),'source',from,fromPort));
+    else await connectModPorts(from,to,out,input,fromPort,Number(channel??0));
   }
-  function port(id,side,kind='audio',channel=null){
+  function portChannels(jack){
+    return portGroups.get(jack)?.map((_,i)=>i)??[jack.dataset.channel];
+  }
+  function canConnectChannels(output,input,sourceChannel,targetChannel){
+    const {id:from,port:out}=output.dataset,{id:to,port:into}=input.dataset;
+    const fromPort=Number(sourceChannel??0),toPort=Number(targetChannel??0);
+    if(out==='audio'&&into==='audio')
+      return !state.patch.links.some(r=>r.from===from&&r.to===to&&(r.fromPort??0)===fromPort&&(r.toPort??0)===toPort);
+    if(out==='midi')return !(state.patch.midiLinks??[]).some(r=>r.from===from&&r.to===to
+      &&(!fromPort||!r.fromPort||r.fromPort===fromPort));
+    if(out==='gate')return !hasGateConnection(modById(to),from,fromPort,toPort);
+    const fixed=into==='target'&&inputMapping(modById(to)?.kind);
+    if(out==='value'&&fixed)return !(state.patch.modRoutes??[]).some(r=>r.from===from&&(r.fromPort??0)===fromPort&&r.to===to&&r.key===fixed.key);
+    return true;
+  }
+  function choosePortChannel(jack,x,y,available,choose){
+    const labels=portGroups.get(jack);
+    if(!labels)return choose(jack.dataset.channel);
+    const input=jack.classList.contains('input'),signal=jack.dataset.signal;
+    const title=nodeName(jack.dataset.id)+' '+(signal==='gate'?'Gate':signalNames[signal])+' '+(input?'Input':'Output');
+    const unavailable=input?'Connected':'In Use';
+    return showCanvasMenu({clientX:x,clientY:y},box,labels.map((label,i)=>{
+      const enabled=available(i);
+      return [label,enabled?'':unavailable,enabled,()=>choose(i)];
+    }),title);
+  }
+  function join(output,input,x,y){
+    const {id:from,port:kind}=output.dataset,{id:to,port:targetKind}=input.dataset;
+    const session=state;
+    const ready=()=>state===session&&output.isConnected&&input.isConnected;
+    const canConnect=(fromChannel,toChannel)=>canConnectChannels(output,input,fromChannel,toChannel);
+    function wire(fromChannel,toChannel){
+      if(!ready()||!canConnect(fromChannel,toChannel))return;
+      const fromPort=Number(fromChannel??0);
+      if(kind==='control')return chooseMappedParameter(fromChannel,to,x,y);
+      if(kind==='value'&&targetKind!=='scope'){
+        const target=targetKind==='target'&&inputMapping(modById(to)?.kind);
+        if(target)return editInspector(model=>{
+          let routes=model.modRoutes??=[];
+          if(routes.some(r=>r.from===from&&r.to===to&&r.key===target.key&&(r.fromPort??0)===fromPort))return false;
+          if(target.key==='input'||target.key==='scanCv')routes=model.modRoutes=routes.filter(r=>r.to!==to || r.key!==target.key);
+          routes.push({from,to,...target,depth:1,...(fromPort?{fromPort}:{})});
+        });
+        return chooseMappedParameter(null,to,x,y,from,null,null,fromPort);
+      }
+      return connect(from,to,kind,targetKind,toChannel,fromPort);
+    }
+    if(portGroups.has(output)||portGroups.has(input)){
+      clearWireSource();selectedWire=null;updateWireHint();
+    }
+    const inputs=portChannels(input);
+    function chooseInput(fromChannel){
+      if(!ready())return;
+      return choosePortChannel(input,x,y,toChannel=>canConnect(fromChannel,toChannel),toChannel=>wire(fromChannel,toChannel));
+    }
+    return choosePortChannel(output,x,y,fromChannel=>inputs.some(toChannel=>canConnect(fromChannel,toChannel)),chooseInput);
+  }
+  function port(id,side,kind='audio',channel=null,labels=[]){
     const p=el('button','','port '+side);p.dataset.id=id;p.dataset.port=kind;p.dataset.signal=portSignal[kind];
+    if(labels.length>1){
+      portGroups.set(p,labels);
+      p.setAttribute('aria-haspopup','menu');
+    }else if(labels.length===1){
+      if(labels[0]!==portNames[kind])p.dataset.label=labels[0];
+      channel=channel??'0';
+    }
     if(channel)p.dataset.channel=channel;
     let dragged=false;
     function compatible(other){
       if(!other||other.dataset.id===id||other.classList.contains(side))return false;
       const output=side==='output'?p:other,input=side==='input'?p:other;
       if(output.dataset.signal!==input.dataset.signal)return false;
-      if(input.dataset.port==='reset' && modById(input.dataset.id)?.kind==='textModulator')return modById(output.dataset.id)?.kind==='trigger';
-      const from=output.dataset.id,to=input.dataset.id;
-      if(output.dataset.port==='audio'&&input.dataset.port==='audio')return !state.patch.links.some(r=>r.from===from&&r.to===to&&(r.fromPort??0)===Number(output.dataset.channel??0));
-      if(output.dataset.port==='midi')return !(state.patch.midiLinks??[]).some(r=>r.from===from&&r.to===to);
-      const fixed=input.dataset.port==='target'&&inputMapping(modById(to)?.kind);
-      if(output.dataset.port==='value'&&fixed)return !(state.patch.modRoutes??[]).some(r=>r.from===from&&r.to===to&&r.key===fixed.key);
-      return true;
-    }
-    async function join(output,input,x,y){
-      const from=output.dataset.id,to=input.dataset.id,kind=output.dataset.port;
-      if(kind==='control')return chooseMappedParameter(output.dataset.channel,to,x,y);
-      if(kind==='value'){
-        const target=input.dataset.port==='target'&&inputMapping(modById(to)?.kind);
-        if(target)return editInspector(model=>{
-          let routes=model.modRoutes??=[];
-          if(routes.some(r=>r.from===from&&r.to===to&&r.key===target.key))return false;
-          if(target.key==='input')routes=model.modRoutes=routes.filter(r=>r.to!==to || r.key!==target.key);
-          routes.push({from,to,...target,depth:1});
-        });
-        return chooseMappedParameter(null,to,x,y,from);
-      }
-      return connect(from,to,kind,input.dataset.port,input.dataset.channel,Number(output.dataset.channel??0));
+      if(input.dataset.port==='reset' && ['textModulator','imageScanner'].includes(modById(input.dataset.id)?.kind)
+          && modById(output.dataset.id)?.kind!=='trigger')return false;
+      const inputs=portChannels(input);
+      return portChannels(output).some(from=>inputs.some(to=>canConnectChannels(output,input,from,to)));
     }
     p.onclick=act(async e=>{
       if(dragged&&e.detail>0)return;
@@ -427,7 +488,7 @@ function createMap(box) {
           // Upstream nodes cannot take this output. For a reverse drag, exclude downstream sources.
           const neighbors=new Map(),blocked=new Set([id]),pending=[id];
           for(const edge of graphEdges()){
-            if(edge.type==='control'||edge.type==='analysis')continue;
+            if(['control','analysis','scope'].includes(edge.type))continue;
             const [a,b]=side==='output'?[edge.to,edge.from]:[edge.from,edge.to];
             if(!neighbors.has(a))neighbors.set(a,[]);neighbors.get(a).push(b);
           }
@@ -458,18 +519,43 @@ function createMap(box) {
     else if(mod){
       node.classList.add('modNode');
       node.dataset.modKind=mod.kind;
-      if(hasAudioPorts(mod.kind)){
-        if(modKinds[mod.kind].sampler)node.append(port(id,'input','midi'),port(id,'input','reset'));
-        else node.append(port(id,'input','audio'));
-        if(!modKinds[mod.kind].split)node.append(port(id,'output','audio'));
+      const spec=patchModuleSpec(mod.kind);
+      if(spec){
+        node.classList.add('patchModuleNode');
+        const add=(side,signal,labels)=>{
+          if(labels.length)node.append(port(id,side,signal,null,labels));
+        };
+        if(spec.instrument||spec.midiEffect)add('input','midi',['MIDI']);
+        add('input','audio',spec.audioInputs);
+        add('input','reset',spec.triggers);
+        add('input','target',['Parameters']);
+        add('output','audio',selectableAudioOutputs(mod));
+        add('output','midi',spec.midiOutputs);
+        add('output','gate',spec.gates);
+        add('output','value',spec.values);
+      }else if(mod.kind==='imageScanner')node.append(port(id,'input','reset'),port(id,'output','audio'),port(id,'output','value'));
+      else if(hasAudioPorts(mod.kind)){
+        if(mod.kind==='macroOscillator'||mod.kind==='operatorFm'){
+          const trigger=port(id,'input','reset');trigger.dataset.label='Trigger';
+          node.append(port(id,'input','midi'),trigger);
+        }else if(modKinds[mod.kind].sampler)node.append(port(id,'input','midi'),port(id,'input','reset'));
+        else if(mod.kind==='osc')node.append(port(id,'input','midi'));
+        else if(mod.kind!=='scanner')node.append(port(id,'input','audio'));
+        if(!modKinds[mod.kind].split&&!['macroOscillator','operatorFm'].includes(mod.kind))node.append(port(id,'output','audio'));
       }
-      if(mod.kind==='trigger')node.append(port(id,'output','gate'));
-      else if(!modKinds[mod.kind].audio)node.append(port(id,'output','value'),port(id,'input',inputMapping(mod.kind)?'target':modKinds[mod.kind].audioTap?'tap':'reset'));
+      if(mod.kind==='midi'){
+        node.append(port(id,'output','midi'),port(id,'output','gate'));
+        for(const [channel,label] of midiValueOutputs(mod))node.append(port(id,'output','value',String(channel),[label]));
+        node.dataset.ccs=JSON.stringify(mod.ccs);
+      }else if(mod.kind==='trigger')node.append(port(id,'output','gate'));
+      else if(!modKinds[mod.kind].audio&&!spec){
+        if(mod.kind==='follower')node.append(port(id,'output','gate'));
+        node.append(port(id,'output','value'),port(id,'input',inputMapping(mod.kind)?'target':modKinds[mod.kind].audioTap?'tap':'reset'));
+      }
       node.classList.toggle('shaperNode',shaperIds.includes(mod.kind));
-      if(mod.kind==='follower')node.append(port(id,'output','gate'));
       const fixed=inputMapping(mod.kind);
-      if(mod.kind==='gain')node.append(port(id,'input','target'));
-      if((!modKinds[mod.kind].audio||modKinds[mod.kind].sampler)&&builtinControlCatalog[mod.kind])node.append(port(id,'input',fixed?'parameter':'target'));
+      if(mod.kind==='gain'||mod.kind==='scanner')node.append(port(id,'input','target'));
+      if(!spec&&acceptsParameterModulation(mod.kind)&&builtinControlCatalog[mod.kind])node.append(port(id,'input',fixed?'parameter':'target'));
       if(fixed)node.querySelector('[data-port=target]').dataset.label=fixed.label;
       node.modPanel=createModPanel(mod,port);
       node.append(node.modPanel.element);
@@ -491,8 +577,13 @@ function createMap(box) {
       }
     }
     if(!system&&!endpoint){
-      node.append(bypassButton(id,mod?.bypass));
+      node.append(bypassButton(id,mod?.bypass,true));
       if(!mod||builtinControlCatalog[mod.kind]){node.classList.add('mappable');node.append(port(id,'input','mapping'));}
+    }
+    // Reserve the header for Mapping and bypass. Channel rows own their nested jacks.
+    if(!system)for(const side of ['input','output']){
+      const ports=node.querySelectorAll(':scope > .port.'+side+':not([data-port=mapping])');
+      ports.forEach((p,i)=>p.style.setProperty('--port-row',i+(endpoint?0:1)));
     }
     bindNodeGestures(node,title,id,redraw,positionDrafts);
     return node;
@@ -504,12 +595,13 @@ function createMap(box) {
     try{
       node.modPanel.update(mod);
       return {width:node.offsetWidth,height:node.offsetHeight};
-    }finally{node.remove();}
+    }finally{node.modPanel.disconnect?.();node.remove();}
   }
   function update(cameraCaptured=false){
     if(!cameraCaptured)viewport.capture();
     const ids=['IN',...state.chain.map(s=>s.id),'OUT',...(state.patch.mods??[]).map(m=>m.id),systemId('controller'),systemId('analyzer')],keep=new Set(ids);
     for(const [id,node] of nodes)if(!keep.has(id)){
+      node.modPanel?.disconnect?.();
       node.remove();nodes.delete(id);positionDrafts.delete(id);editorFrames.delete(id);prewarmed.delete(id);frameCapture.delete(id);
       panelViewExceptions.delete(id);
     }
@@ -518,7 +610,9 @@ function createMap(box) {
     ids.forEach((id,i)=>{
       const endpoint=id==='IN'||id==='OUT',slot=state.chain[i-1],mod=modById(id),system=systemKind(id);
       let node=nodes.get(id);
-      if(node&&(node.dataset.system??null)!==system){node.remove();nodes.delete(id);positionDrafts.delete(id);node=null;}
+      if(node&&((node.dataset.system??null)!==system||(mod?.kind==='midi'&&node.dataset.ccs!==JSON.stringify(mod.ccs)))){
+        node.modPanel?.disconnect?.();node.remove();nodes.delete(id);positionDrafts.delete(id);node=null;
+      }
       if(!node){
         node=createNode(id,endpoint,mod,system);
         world.insertBefore(node,nodes.get('OUT')??null);nodes.set(id,node);
@@ -527,6 +621,7 @@ function createMap(box) {
       else if(!endpoint){
         const bypassed=!!(mod??slot).bypass;
         node.classList.toggle('bypassed',bypassed);
+        if(mod?.kind==='scanner')node.classList.toggle('scannerMapped',state.patch.controls.some(c=>c.maps.some(m=>m.node===id)));
         node.querySelector('.bypass').setAttribute('aria-pressed',String(bypassed));
         if(mod)node.modPanel.update(mod);else updateNodeEditor(node,id);
       }
@@ -551,7 +646,8 @@ function createMap(box) {
       title.querySelector('strong').textContent=endpoint?id:mod?mod.name:slot.name;
       for(const p of node.querySelectorAll('.port')){
         const side=p.classList.contains('input')?'Input':'Output';
-        p.title=title.title+' · '+portNames[p.dataset.port]+' '+side+(p.dataset.label?' · '+p.dataset.label:'');p.setAttribute('aria-label',p.title);
+        const type=mod?.kind==='trigger'&&mod.outputMode==='trigger'&&p.dataset.port==='gate'?'Trigger':portNames[p.dataset.port];
+        p.title=title.title+' · '+type+' '+side+(p.dataset.label?' · '+p.dataset.label:'');p.setAttribute('aria-label',p.title);
       }
     });
     syncCables();viewport.fit(camera,true);redraw();
@@ -576,9 +672,13 @@ function createMap(box) {
       let active=false;
       switch(edge.type){
         case 'control':break;
-        case 'midi':active=ports?.midi;break;
-        case 'gate':active=source?.gatePulse;break;
-        case 'mod':active=source?.signal && edge.depth!==0 && !bypass.has(edge.to);break;
+        case 'midi':active=edge.fromPort?ports?.midiChannels&(1<<(edge.fromPort-1)):ports?.midi;break;
+        case 'gate':active=source?.gateMask==null?source?.gatePulse:source.gateMask&(1<<(edge.fromPort??0));break;
+        case 'mod':case 'scope':{
+          const signal=source?.midiValues?.[edge.fromPort??0]?.active??
+            (source?.valueMask==null?source?.signal:source.valueMask&(1<<(edge.fromPort??0)));
+          active=signal && edge.depth!==0 && !bypass.has(edge.to);break;
+        }
         case 'listen':case 'analysis':active=(ports?.audio??0)&(1<<(edge.fromPort??0));break;
         default:active=status?.links?.[edge.audioIndex];break;
       }
@@ -591,7 +691,7 @@ function createMap(box) {
       node.modPanel.showActivity?.(mod,reading,status.rendered,now,status.ports?.[mod.id]);
     }
   }
-  return {viewport,update,redraw,measureMod,pointSettings:id=>nodes.get(id)?.modPanel?.pointSettings,
+  return {viewport,update,redraw,measureMod,destroy(){for(const node of nodes.values())node.modPanel?.disconnect?.();viewport.destroy();},pointSettings:id=>nodes.get(id)?.modPanel?.pointSettings,
     triggerSettings:id=>nodes.get(id)?.modPanel?.triggerSettings,
     hasSignals:()=>cables.size>0||state.patch.mods?.length>0,showActivity,clearActivity,pulseControl,updateTrace(mod){
     nodes.get(mod.id)?.modPanel?.update(mod);
@@ -611,7 +711,8 @@ function updateLocalControl(patch,c,value,graph,y){
     const n=bounded(map.low+t*(map.high-map.low),0,1),{min,max,scale,element}=spec;
     const offset=min===0?1:0;
     let v=scale==='log'||scale==='cut'?bounded((min+offset)*Math.pow((max+offset)/(min+offset),n)-offset,min,max):min+n*(max-min);
-    if(scale==='cut'){
+    if(spec.band!==undefined)mod.bands.find(b=>b.id===spec.band)[spec.field]=v;
+    else if(scale==='cut'){
       const left=mod.cuts[element-1]??min,right=mod.cuts[element+1]??max,gap=Math.min(.1,(right-left)/3);
       mod.cuts[element]=bounded(v,element?left+gap:min,element+1<mod.cuts.length?right-gap:max);
     }else if(scale==='point')mod.points[element].y=v;
@@ -645,23 +746,24 @@ function setLive(c,value,display,y) {
 async function editSurface(box,rev) {
   if(panelSelection.size>1){
     const group=el('div','','configCard');box.append(group);
-    group.append(el('h3','已选 '+panelSelection.size+' 项'),el('p',panelCountText(),'meta'));
+    group.append(el('h3',panelSelection.size+' items selected'),el('p',panelCountText(),'meta'));
     const actions=el('div','','widgetTools');
-    actions.append(action('就地复制',()=>insertPanelItems({duplicate:true})),action('删除所选',()=>deletePanelItems()));
+    actions.append(action('Duplicate',()=>insertPanelItems({duplicate:true})),action('Delete Selection',()=>deletePanelItems()));
     group.append(actions);return;
   }
   const mirror=state.patch?.mirrors?.find(m=>m.id===controlId);
   if(mirror){
     const form=el('div','','configCard');box.append(form);form.append(el('h3','Sharingan'));
-    const source=selectField(form,'Routing Source');source.append(new Option('选择组件',''));
+    const source=selectField(form,'Routing Source');source.append(new Option('Choose a component',''));
     for(const item of [...(state.patch.mods??[]),...state.chain])source.append(new Option(nodeName(item.id,' - '),item.id));
     source.value=mirror.source;
     source.onchange=act(()=>commit(p=>{const item=panelItem(p,mirror.id);if(item)item.source=source.value;}));
+    panelNameField(form,mirror);
     panelItemLayout(box,mirror,'mirrors');return;
   }
   const text=state.patch?.texts?.find(item=>item.id===controlId);
   if(text){
-    const form=el('div','','configCard'),label=el('label','文字','field'),field=panelTextField(text);
+    const form=el('div','','configCard'),label=el('label','Text','field'),field=panelTextField(text);
     form.append(el('h3',panelTextName(text)),label);label.append(field);box.append(form);
     panelColorField(form,text);panelItemLayout(box,text,'texts');
     refreshInspectorValues=()=>{
@@ -669,6 +771,8 @@ async function editSurface(box,rev) {
     };
     return;
   }
+  const component=state.patch?.panelWidgets?.find(w=>w.id===controlId);
+  if(component)return showPanelWidgetSettings(box,component);
   const region=state.patch?.regions?.find(r=>r.id===controlId);
   const analyzer=state.patch?.analyzers?.find(m=>m.id===controlId);
   const bank=state.patch?.controlGroups?.find(g=>g.id===controlId);
@@ -676,7 +780,7 @@ async function editSurface(box,rev) {
   if(bank){
     const header=el('div','','configCard');box.append(header);
     header.append(el('h3',(bank.type==='slider'?'Slider':names[bank.type])+'-'+bank.members.length));
-    const groupName=inputField(header,'组件名称','text',bank.name);
+    const groupName=inputField(header,'Component Name','text',bank.name);
     liveField(groupName,()=>groupName.value.trim()||null,value=>editInspector(p=>{
       const g=panelItem(p,bank.id);
       if(g.name===value)return false;
@@ -688,15 +792,17 @@ async function editSurface(box,rev) {
         }
       }
       g.name=value;
-    },{field:groupName}),()=>panelItem(state.patch,bank.id).name,'名称不能为空。');
+    },{field:groupName}),()=>panelItem(state.patch,bank.id).name,'Enter a name.');
+    panelNameField(header,bank);
     channelSelect=selectField(header,'Channel');
     for(const id of bank.members)channelSelect.add(new Option(channelCaption(bank,panelItem(state.patch,id)),id));
     if(!bank.members.includes(selectedChannelId))selectedChannelId=bank.members[0];
     channelSelect.value=selectedChannelId;channelSelect.onchange=()=>selectPanelChannel(bank.id,channelSelect.value);
   }
-  const c=region??analyzer??state.patch?.controls.find(v=>v.id===(bank?selectedChannelId:controlId));if(!c){box.append(empty('settings-2','未选择控件','点击面板上的控件或区域标题以编辑。'));return;}
-  const form=el('div','','configCard');box.append(form);form.append(el('h3',bank?'Channel Parameters':region?'区域':analyzer?analyzerTypes[c.kind].name:c.type==='vector'?'Vector-'+c.vectorMode.toUpperCase():names[c.type]));
-  const name=inputField(form,'名称','text',c.name);
+  const c=region??analyzer??state.patch?.controls.find(v=>v.id===(bank?selectedChannelId:controlId));if(!c){box.append(empty('settings-2','No item selected','Click a Panel item or a region title to edit it.'));return;}
+  const form=el('div','','configCard');box.append(form);form.append(el('h3',bank?'Channel Parameters':region?'Region':analyzer?analyzerTypes[c.kind].name:c.type==='vector'?'Vector-'+c.vectorMode.toUpperCase():names[c.type]));
+  const name=inputField(form,'Name','text',c.name);
+  if(!region&&!bank)panelNameField(form,c);
   const model=()=>panelItem(state.patch,c.id);
   let auto;
   liveField(name,()=>name.value.trim()||null,value=>{
@@ -706,7 +812,7 @@ async function editSurface(box,rev) {
       if(item.name===value&&!item.autoName)return false;
       item.name=value;if(auto)item.autoName=false;
     },{field:name});
-  },()=>model().name,'名称不能为空。');
+  },()=>model().name,'Enter a name.');
   refreshInspectorValues=()=>{
     const item=model();if(!item)return;
     if(document.activeElement!==name)name.value=item.name;
@@ -751,6 +857,8 @@ async function editSurface(box,rev) {
   const naming=el('label','','autoName');auto=el('input');auto.type='checkbox';auto.checked=!!c.autoName;
   naming.append(auto,el('span','Use Mapped Parameter Name'));form.append(naming);
   auto.onchange=act(()=>{const checked=auto.checked;return editInspector(p=>{panelItem(p,c.id).autoName=checked;});});
+  const isBipolar=item=>item.bipolar??(item.min<0);
+  const polarity=c.type==='slider'||c.type==='knob'?selectField(form,'Polarity'):null;
   const group=el('div','','pair');form.append(group);
   const endpoints=c.type!=='button'?['Minimum','Maximum']:c.buttonMode==='trigger'?['Released Value','Pressed Value']:['Off Value','On Value'];
   const min=inputField(group,endpoints[0]+' (%)','number',currentText(c.min)),max=inputField(group,endpoints[1]+' (%)','number',currentText(c.max));
@@ -758,13 +866,42 @@ async function editSurface(box,rev) {
   current.readOnly=c.buttonMode==='trigger';
   showCurrent(current,c.value);
   const range={min:c.min,max:c.max};
-  const floor=(c.bipolar??(c.min<0))?-100:0;
+  const floor=()=>isBipolar(model()??c)?-100:0;
   function syncLimits(){
-    min.min=floor;min.max=(Math.ceil(range.max*10)-1)/10;
+    min.min=floor();min.max=(Math.ceil(range.max*10)-1)/10;
     max.min=(Math.floor(range.min*10)+1)/10;max.max=100;
     current.min=range.min;current.max=range.max;
   }
   syncLimits();
+  if(polarity){
+    polarity.add(new Option('Unipolar','unipolar'));
+    polarity.add(new Option('Bipolar','bipolar'));
+    polarity.value=isBipolar(c)?'bipolar':'unipolar';
+    polarity.title='Change the percentage scale while keeping the current position.';
+    polarity.onchange=act(async()=>{
+      const bipolar=polarity.value==='bipolar';
+      try{
+        await editInspector(p=>{
+          const item=panelItem(p,c.id);
+          if(!item||isBipolar(item)===bipolar)return false;
+          const convert=v=>bipolar?2*v-100:(v+100)/2;
+          let low=convert(item.min),high=convert(item.max);
+          // A very narrow legacy range can map both endpoints to the same number.
+          if(low>=high){low=bipolar?-100:0;high=100;}
+          const position=(item.value-item.min)/(item.max-item.min);
+          Object.assign(item,{bipolar,min:low,max:high,value:bounded(low+position*(high-low),low,high)});
+        },{control:c.id,field:polarity});
+      }finally{
+        const item=polarity.isConnected&&model();
+        if(item){
+          polarity.value=isBipolar(item)?'bipolar':'unipolar';
+          range.min=item.min;range.max=item.max;syncLimits();
+          min.value=currentText(item.min);max.value=currentText(item.max);showCurrent(current,item.value);
+        }
+      }
+    });
+    bindOptionReset(polarity,'unipolar');
+  }
   for(const [field,key] of [[min,'min'],[max,'max']]){
     let entry={};
     field.addEventListener('focus',()=>{entry={};});
@@ -782,7 +919,7 @@ async function editSurface(box,rev) {
         const value=item.type==='button'?(original.on?hi:lo):bounded(original.value,lo,hi);
         Object.assign(item,{min:lo,max:hi,value});
       },{control:c.id,field});
-    },()=>currentText(model()[key]),'请输入有效的百分比。',{defaultValue:()=>bounded(key==='min'?floor:100,Number(field.min),Number(field.max)),range:()=>({
+    },()=>currentText(model()[key]),'Enter a valid percentage.',{defaultValue:()=>bounded(key==='min'?floor():100,Number(field.min),Number(field.max)),range:()=>({
       value:range[key],step:1,min:Number(field.min),max:Number(field.max)
     })});
   }
@@ -794,7 +931,7 @@ async function editSurface(box,rev) {
     const item=panelItem(p,c.id);
     if(item.value===value)return false;
     item.value=value;
-  },{control:c.id,field:current}),()=>currentText(model().value),c.type==='button'?'当前值须为关闭值或开启值。':'当前值须在控件范围内。',{
+  },{control:c.id,field:current}),()=>currentText(model().value),c.type==='button'?'Enter the Off or On value.':'Enter a value within the control range.',{
     defaultValue:()=>panelDefaultValue(model()),range:()=>({...range,value:model().value,step:c.type==='button'?range.max-range.min:0})
   });
   panelColorField(form,c);
@@ -805,7 +942,7 @@ async function editSurface(box,rev) {
 function panelItemLayout(box,c,collection){
   const layout=panelLayoutFields(box,c),items=state.patch[collection],order=items.findIndex(x=>x.id===c.id);
   const tools=el('div','','widgetTools');layout.append(tools);
-  for(const [label,iconName,delta] of [['上移一层','arrow-up',1],['下移一层','arrow-down',-1]]){
+  for(const [label,iconName,delta] of [['Bring Forward','arrow-up',1],['Send Backward','arrow-down',-1]]){
     const b=button(label,iconName,()=>commit(p=>{
       const peers=p[collection],i=peers.findIndex(x=>x.id===c.id);
       if(i>=0&&i+delta>=0&&i+delta<peers.length)[peers[i],peers[i+delta]]=[peers[i+delta],peers[i]];
@@ -813,11 +950,11 @@ function panelItemLayout(box,c,collection){
     b.disabled=order+delta<0||order+delta>=items.length;tools.append(b);
   }
   const region=collection==='regions';
-  tools.append(button(region?'删除区域':collection==='texts'?'删除文字':collection==='analyzers'?'Remove Analyzer':'删除控件','trash-2',()=>deletePanelItems([c.id])));
+  tools.append(button(region?'Remove Region':collection==='texts'?'Remove Text':collection==='analyzers'?'Remove Analyzer':'Remove Control','trash-2',()=>deletePanelItems([c.id])));
   return layout;
 }
 async function editPanelMappings(mappings,c,rev){
-  const header=el('div','','mappingHeading'),count=el('small',c.maps.length+' 个目标');mappings.append(header);
+  const header=el('div','','mappingHeading'),count=el('small','Targets: '+c.maps.length);mappings.append(header);
   header.append(el('h3','Parameter Mapping'),count);
   const destinations=[...state.chain,...(state.patch.mods??[]).filter(m=>builtinControlCatalog[m.kind])];
   if(!destinations.length){mappings.append(el('p','Add an effect or built-in module to select a target parameter.','meta'));return;}
@@ -836,11 +973,11 @@ async function editPanelMappings(mappings,c,rev){
   let editing,loadTicket=0,parameters=[];
   function renderRows(){
     for(const row of mappings.querySelectorAll('.mapRow'))row.remove();
-    count.textContent=maps().length+' 个目标';
+    count.textContent='Targets: '+maps().length;
     for(const m of maps()){
       const row=el('div','','mapRow'),desc=el('div');
       desc.append(el('strong',(source?vectorChannels(c)[m.output]+' → ':'')+(m.label||m.key)),el('small',nodeName(m.node)),el('small',currentText(100*m.low)+'% → '+currentText(100*m.high)+'%'));
-      const edit=action('编辑',()=>switchEditor(m));edit.title='编辑 '+nodeName(m.node)+' · '+(m.label||m.key);
+      const edit=action('Edit',()=>switchEditor(m));edit.title='Edit '+nodeName(m.node)+' · '+(m.label||m.key);
       row.append(desc,edit,button('Remove Mapping','trash-2',()=>commit(p=>{
         const item=panelItem(p,c.id);item.maps=item.maps.filter(x=>!same(x,m.node,m.key));
       })));mappings.insertBefore(row,add);

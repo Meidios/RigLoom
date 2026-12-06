@@ -8,6 +8,18 @@ try {
         $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty, $id)
         $dialog.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
     }
+    $labels = @{
+        GeneralNav = 'General'; FoldersNav = 'Plugin Folders'; PresetsNav = 'Presets'; GuideNav = 'User Guide';
+        UpdateNav = 'Updates'; FeedbackNav = 'Feedback'; AboutNav = 'About';
+        DarkTheme = 'Dark'; LightTheme = 'Light'; SystemTheme = 'Follow System';
+        SaveSettings = 'Save'; CancelSettings = 'Cancel'
+    }
+    foreach ($id in $labels.Keys) {
+        if ((FindControl $id).Current.Name -cne $labels[$id]) { throw "Unexpected Settings label for $id." }
+    }
+    if ((FindControl 'EnglishLanguage') -or (FindControl 'ChineseLanguage')) {
+        throw 'Settings should offer no language selector.'
+    }
     $selection = [Windows.Automation.SelectionItemPattern]::Pattern
     if (-not (FindControl $Expected).GetCurrentPattern($selection).Current.IsSelected) {
         throw "Expected $Expected to be selected."

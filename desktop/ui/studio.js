@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const bridge = window.chrome.webview;
 const pending = new Map();
 let serial = 0, selected = -1, loading = false;
-let state = { name: '', dirty: false, modules: [], categoryLanguage:'en', chain: [] };
+let state = { name: '', dirty: false, modules: [], chain: [] };
 const historySession=crypto.randomUUID();
 let gestureNumber=0,historyPointer=false;
 const historyGroup=()=>historyPointer || document.activeElement?.matches('input:not([type=range]),textarea')
@@ -37,9 +37,8 @@ bridge.addEventListener('message', ({data}) => {
     act(async()=>{
       document.activeElement?.blur(); releaseSurfaceTriggers(); await edits; await request('exitEdit');
     })();
-  } else if (data.presetSaved) {
-    $('title').textContent=state.name=data.presetSaved;
-    state.dirty=false; $('dirty').hidden=true;
+  } else if (data.presetRenamed) {
+    $('title').textContent=state.name=data.presetRenamed;
   } else if (data.historyShortcut) {
     act(()=>replayHistory(data.historyShortcut))();
   } else if (data.saveShortcut) {
@@ -50,9 +49,8 @@ bridge.addEventListener('message', ({data}) => {
     state.libraryScan=data.libraryScan;showLibraryScan(data.libraryScan);
     if(data.modules){state.modules=data.modules;renderLibrary();}
   }
-  else if (data.categoryLanguage) {
-    state.categoryLanguage=data.categoryLanguage;
-    if(data.modules)state.modules=data.modules;
+  else if (data.modules) {
+    state.modules=data.modules;
     renderLibrary();
   }
   else {
@@ -78,11 +76,24 @@ function icon(name) { const node=el('i'); paintIcon(node,name); node.setAttribut
 function button(label, name, action) {
   const b=el('button','','icon'); b.title=label; b.setAttribute('aria-label',label); b.append(icon(name)); b.onclick=act(action); return b;
 }
-function bypassButton(id,pressed){
+function bypassButton(id,pressed,useRoutingSelection=false){
   const b=button('Bypass','power',async()=>{
     b.disabled=true;
     try{
-      if(modById(id))await editInspector(p=>{
+      if(useRoutingSelection && nodeSelection.has(id) && nodeSelection.size>1){
+        const selection=new Set(nodeSelection);
+        releaseSurfaceTriggers();
+        await queueGraphEdit(async session=>{
+          const nodes=[...session.chain,...(session.patch.mods??[])].filter(node=>selection.has(node.id));
+          if(!nodes.length)return;
+          const value=nodes.some(node=>!node.bypass);
+          const changes=nodes.map(node=>({id:node.id,value}));
+          const result=await request('bypassNodes',{changes});
+          if(state!==session || !result.previous.length)return;
+          state.chain=result.chain;state.patch=result.patch;
+          modified();notice();renderPatch();await paintInspector();
+        });
+      }else if(modById(id))await editInspector(p=>{
         const mod=modById(id,p);if(!mod)return false;
         mod.bypass=!mod.bypass;
       });
@@ -125,7 +136,7 @@ document.addEventListener('keydown',e=>{
 async function inspect(path,name,point,insertEdge=null) {
   if (loading) return;
   const session=state;
-  loading=true; notice('正在读取 '+name+'…');
+  loading=true; notice('Loading '+name+'…');
   try {
     const types=await request('inspect',{path});
     if(state!==session)return;
@@ -140,13 +151,15 @@ async function inspect(path,name,point,insertEdge=null) {
 }
 function add(path,type,point,insertEdge=null) {
   return queueGraphEdit(async session=>{
-    const chain=await request('add',{path,uid:type.uid,position:point,outputPosition:point&&outputPosition(),insertEdge});
+    const {pos,midiPosition}=type.instrument?placeInstrument(point,{width:141,height:83}):{pos:point};
+    const chain=await request('add',{path,uid:type.uid,position:pos,outputPosition:point&&outputPosition(),insertEdge,midiPosition});
     const patch=await request('patch');
     if(state!==session)return;
     state.chain=chain;state.patch=patch;view='map';selectNodes([chain.at(-1).id]);
     modified();notice();$('library').classList.remove('open');renderChain();
     $('chain').focus({preventScroll:true});
     if(!point||insertEdge)$('chain').querySelector('.patchNode.selected .nodeTitle')?.scrollIntoView({block:'nearest',inline:'nearest'});
+    if(midiPosition)revealInstrumentPair(chain.at(-1).id);
     await paintInspector();
   });
 }
@@ -160,10 +173,33 @@ async function paintInspector(pendingEdits) {
   // A newly selected item may depend on an edit still being applied to the previous one.
   if(pendingEdits){await pendingEdits;if(rev!==paramsRevision)return;}
   const index=selected,slot=state.chain[index];
-  $('inspectorTitle').textContent=view==='panel'?(panelSelection.size>1?'面板多选':state.patch?.regions?.some(r=>r.id===controlId)?'区域设置':state.patch?.texts?.some(t=>t.id===controlId)?'文字设置':state.patch?.analyzers?.some(m=>m.id===controlId)?'Analyzer Settings':'控件设置'):'Node Parameters';
+  $('inspectorTitle').textContent=view==='panel'?(panelSelection.size>1?'Panel Selection':state.patch?.regions?.some(r=>r.id===controlId)?'Region Settings':state.patch?.texts?.some(t=>t.id===controlId)?'Text Settings':state.patch?.analyzers?.some(m=>m.id===controlId)?'Analyzer Settings':'Control Settings'):'Node Parameters';
   if (view==='panel') { await editSurface(box,rev); return; }
   if (selectedWire) { showWireInspector(box); return; }
   if(nodeSelection.size===1&&systemKind([...nodeSelection][0])){showSystemInspector(box,systemKind([...nodeSelection][0]));return;}
+  if(nodeSelection.size===1 && nodeSelection.has('OUT')){
+    const card=el('div','','configCard'),label=el('label','','autoName'),check=el('input');
+    check.type='checkbox';
+    label.append(check,el('span','Dry Compensation'));
+    card.append(el('h3','OUT'),label,el('p','Restores dry signal level on Delay and Reverb paths feeding OUT. Compensation follows Mix and Bypass.','meta'));
+    box.append(card);
+    refreshInspectorValues=()=>{check.checked=!!state.patch.dryCompensation;};
+    refreshInspectorValues();
+    check.onchange=act(async()=>{
+      const checked=check.checked;
+      try{
+        await editInspector(p=>{
+          if(!!p.dryCompensation===checked)return false;
+          if(checked)p.dryCompensation=true;
+          else delete p.dryCompensation;
+        },{field:check});
+      }catch(error){
+        if(check.isConnected && check.checked===checked)check.checked=!!state.patch.dryCompensation;
+        throw error;
+      }
+    });
+    return;
+  }
   if(selectedMod && modById(selectedMod)){await editMod(box,modById(selectedMod),rev);return;}
   if(!slot) { box.append(empty('sliders-horizontal','No Effect Selected','Select a plug-in to view its connections.')); return; }
   $('inspectorTitle').textContent='Plugin Connections';
@@ -174,8 +210,8 @@ async function paintInspector(pendingEdits) {
   });
   open.id='inspectorEditor';open.dataset.node=slot.id;
   updateEditorAction(open);head.append(open);
-  const bypass=bypassButton(slot.id,slot.bypass);
-  const remove=button('移除节点','trash-2',()=>deleteGraphNodes([slot.id]));
+  const bypass=bypassButton(slot.id,slot.bypass,true);
+  const remove=button('Remove Node','trash-2',()=>deleteGraphNodes([slot.id]));
   head.append(bypass,remove); box.append(head);
   const updateConnections=pluginConnections(box,slot.id),updateMappings=existingModEditor(box,slot.id);
   refreshInspectorValues=()=>{updateConnections();updateMappings();};
@@ -186,8 +222,32 @@ document.addEventListener('keydown',e=>{
   e.preventDefault();
   if (!e.repeat) e.target.click();
 });
+let transportSpaceHeld=false;
+window.addEventListener('keydown',e=>{
+  if(e.key!==' '||e.defaultPrevented)return;
+  if(!e.repeat)transportSpaceHeld=false;
+  const target=e.target;
+  const textInput=target instanceof HTMLInputElement && ['text','search','email','password','tel','url'].includes(target.type);
+  const editingText=target.isContentEditable || ((textInput || target instanceof HTMLTextAreaElement) && !target.readOnly);
+  if(!transportSpaceHeld && (e.isComposing||e.ctrlKey||e.altKey||e.metaKey||e.shiftKey
+      ||document.querySelector('dialog[open]')||editingText
+      ||(target instanceof HTMLSelectElement && CSS.supports('selector(:open)') && target.matches(':open'))))return;
+  // Capture Space before a component's key handler or the browser activates the focused control.
+  e.preventDefault();e.stopImmediatePropagation();
+  if(!e.repeat){
+    transportSpaceHeld=true;
+    act(()=>request('hostTransportSpace'))();
+  }
+},true);
+window.addEventListener('keyup',e=>{
+  if(e.key!==' '||!transportSpaceHeld)return;
+  transportSpaceHeld=false;
+  e.preventDefault();e.stopImmediatePropagation();
+},true);
+window.addEventListener('blur',()=>{transportSpaceHeld=false;});
 async function apply(next,reset) {
   if(!next)return; state=next;
+  if(next.openRouting)view='map';
   if(reset){closeGraphMenu();resetGraph();resetSurfaceCanvas();}
   showLibraryScan(state.libraryScan);
   $('title').textContent=state.name; $('dirty').hidden=!state.dirty; renderLibrary(); renderChain(); await renderParams();
@@ -195,7 +255,7 @@ async function apply(next,reset) {
 function reviewExportConnections(check) {
   const dialog=$('exportReview'), back=$('reviewConnections');
   dialog.dataset.severity=check.blocked?'error':'warning';
-  $('exportTitle').textContent=check.blocked?'无法保存快照':'Check Routing Before Saving';
+  $('exportTitle').textContent=check.blocked?'Could Not Save Snapshot':'Check Routing Before Saving';
   $('exportExplanation').textContent=check.blocked
     ?'No audio source is connected to OUT. Select a port to locate it on the canvas.'
     :'OUT is connected. Check the unconnected ports below.';
@@ -208,7 +268,7 @@ function reviewExportConnections(check) {
     if(issue.node==='IN')detail='Main input is not connected to an effect or OUT';
     else if(issue.node==='OUT')detail='No audio input connected to OUT';
     else if(check.blocked&&issue.port==='output')detail='Audio output has no route to OUT';
-    locate.type='button';locate.title='在节点画布中定位此端口';
+    locate.type='button';locate.title='Locate this port in Routing';
     locate.append(el('strong',issue.label),el('span',detail),icon('chevron-right'));
     locate.onclick=()=>{target=issue;dialog.close('review');};
     row.append(locate);return row;
@@ -289,8 +349,8 @@ const saveSnapshot=act(async cmd=>{
     if(next && state===session){
       $('title').textContent=state.name=next.name;
       // Live controls update on input, before the host acknowledges them.
-      if (liveControlRevision===revision) { state.dirty=false; $('dirty').hidden=true; }
-      notice('已保存「'+next.name+'」。');
+      if (liveControlRevision===revision) { state.dirty=!!next.dirty; $('dirty').hidden=!state.dirty; }
+      notice(`Saved “${next.name}”.`);
     }
   }finally{
     saveTrigger.disabled=false;
@@ -298,16 +358,16 @@ const saveSnapshot=act(async cmd=>{
   }
 });
 for (const cmd of ['save','saveAs']) $(cmd).onclick=()=>saveSnapshot(cmd);
-for(const cmd of ['new','open']) $(cmd).onclick=act(async()=>{
-  const trigger=$(cmd);
-  if(trigger.disabled)return;
-  trigger.disabled=true;
+const presetsButton=$('open');
+presetsButton.onclick=act(async()=>{
+  if(presetsButton.disabled)return;
+  presetsButton.disabled=true;
   try {
     releaseSurfaceTriggers();
     await edits;
-    const next=await request(cmd); if(!next)return;
+    const next=await request('open'); if(!next)return;
     await apply(next,true); notice();
-  } finally {trigger.disabled=false;}
+  } finally {presetsButton.disabled=false;}
 });
 initLibrary();
 $('settings').onclick=act(()=>request('settings'));
@@ -322,6 +382,7 @@ if(sharinganRuntime)initNodeEditors();else initPatch();
     builtinControlCatalog=await request('parameters',{builtinCatalog:true});
     if(sharinganRuntime){await startSharinganRuntime();return;}
     await apply(await request('ready'),true);
+    if(state.routingReview?.issue?.node)await locateExportPort(state.routingReview.issue,state.routingReview.blocked);
     await waitForCanvasPaint();
     await request('editorPresented');
   } catch (error) { await request('editorError',{message:error.message}); }

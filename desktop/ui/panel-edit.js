@@ -28,13 +28,13 @@ function togglePanelItem(id){
 }
 function selectAllPanelItems(){
   const p=state.patch;
-  choosePanelItems([...(p.regions??[]),...visiblePanelControls(p),...(p.analyzers??[]),...(p.texts??[]),...(p.mirrors??[])].map(item=>item.id));
+  choosePanelItems([...(p.regions??[]),...visiblePanelControls(p),...(p.analyzers??[]),...(p.texts??[]),...(p.mirrors??[]),...(p.panelWidgets??[])].map(item=>item.id));
 }
 function panelCountText(){
   const regions=(state.patch.regions??[]).filter(r=>panelSelection.has(r.id)).length;
   const meters=(state.patch.analyzers??[]).filter(m=>panelSelection.has(m.id)).length;
   const texts=(state.patch.texts??[]).filter(t=>panelSelection.has(t.id)).length,controls=panelSelection.size-regions-meters-texts;
-  return [controls&&controls+' 个控件',meters&&'Analyzers: '+meters,regions&&regions+' 个区域',texts&&texts+' 项文字'].filter(Boolean).join(' · ');
+  return [controls&&'Controls: '+controls,meters&&'Analyzers: '+meters,regions&&'Regions: '+regions,texts&&'Text items: '+texts].filter(Boolean).join(' · ');
 }
 
 // Clamp the common displacement so that a group retains even its off-grid spacing at a canvas edge.
@@ -52,10 +52,11 @@ function capturePanelItems(p,selection){
   const copyEntry=(collection,item)=>{
     const model=structuredClone(item);
     if(model.buttonMode==='trigger')model.value=model.min;
-    const gates=(p.mods??[]).filter(m=>m.gates?.includes(item.id)).map(m=>m.id);
+    const gates=(p.mods??[]).flatMap(m=>(m.gates??[]).map(gateEdge)
+      .filter(edge=>edge.from===item.id).map(edge=>({modId:m.id,toPort:edge.toPort??0})));
     return {collection,model,gates};
   };
-  for(const collection of ['regions','controls','controlGroups','analyzers','texts','mirrors']){
+  for(const collection of ['regions','controls','controlGroups','analyzers','texts','mirrors','panelWidgets']){
     (p[collection]??[]).forEach((item,i)=>{
       if(!selection.has(item.id))return;
       const entry=copyEntry(collection,item);
@@ -74,7 +75,7 @@ function copyPanelItems(){
   const selected=new Set(panelSelection);
   return queueGraphEdit(()=>{
     const copy=capturePanelItems(state.patch,selected);
-    if(copy){panelClipboard=copy;notice('已复制 '+copy.entries.length+' 项。');}
+    if(copy){panelClipboard=copy;notice('Items copied: '+copy.entries.length);}
   });
 }
 async function insertPanelItems({duplicate=false,point}={}){
@@ -82,7 +83,7 @@ async function insertPanelItems({duplicate=false,point}={}){
   let copy,inserted=[],nextPoint,missing=0;
   await commit(p=>{
     copy=duplicate?capturePanelItems(p,revision===panelSelectionRevision?panelSelection:original):panelClipboard;
-    if(!copy)throw Error(duplicate?'请先选择控件或区域。':'请先复制控件或区域。');
+    if(!copy)throw Error(duplicate?'Select the Panel items to duplicate.':'Copy Panel items before pasting.');
     let dest=point??copy.next;
     if(!point&&!duplicate){
       const box=$('surfaceCanvas');
@@ -102,6 +103,10 @@ async function insertPanelItems({duplicate=false,point}={}){
       if(item.members)item.members=item.members.map(id=>ids.get(id));
       if(copy.entries.includes(entry)){item.bounds.x+=delta.x;item.bounds.y+=delta.y;inserted.push(item.id);}
       if(collection==='mirrors'&&item.source&&!targets.has(item.source)&&!modById(item.source,p)){item.source='';++missing;}
+      if(collection==='panelWidgets'){
+        if(item.source&&!modById(item.source,p)){setAudioSource(item,'source','');++missing;}
+        if(item.node&&!targets.has(item.node)&&!modById(item.node,p)){item.node='';item.key='';++missing;}
+      }
       if(collection==='analyzers'&&item.source){
         const source=modById(item.source,p);
         const ports=hasAudioPorts(source?.kind)?Math.max(1,outputLabels(source).length):
@@ -115,9 +120,9 @@ async function insertPanelItems({duplicate=false,point}={}){
         });
         missing+=model.maps.length-item.maps.length;
       }
-      for(const modId of gates){
+      for(const {modId,toPort} of gates){
         const mod=modById(modId,p);
-        if(mod)(mod.gates??=[]).push(item.id);
+        if(mod)(mod.gates??=[]).push(toPort?{from:item.id,toPort}:item.id);
         else ++missing;
       }
       (p[collection]??=[]).push(item);
@@ -145,9 +150,10 @@ function deletePanelItems(ids=panelSelection){
     p.controls=p.controls.filter(c=>!removed.has(c.id));
     if(p.regions)p.regions=p.regions.filter(r=>!removed.has(r.id));
     if(p.mirrors)p.mirrors=p.mirrors.filter(m=>!removed.has(m.id));
+    if(p.panelWidgets)p.panelWidgets=p.panelWidgets.filter(w=>!removed.has(w.id));
     if(p.texts)p.texts=p.texts.filter(t=>!removed.has(t.id));
     if(p.analyzers)p.analyzers=p.analyzers.filter(m=>!removed.has(m.id));
-    for(const m of p.mods??[])if(m.gates)m.gates=m.gates.filter(id=>!removed.has(id));
+    for(const m of p.mods??[])if(m.gates)m.gates=m.gates.filter(edge=>!removed.has(gateEdge(edge).from));
   },'',()=>setPanelSelection([...panelSelection].filter(id=>!removed.has(id))));
 }
 function nudgePanelItems(dx,dy,resize){

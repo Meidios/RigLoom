@@ -5,10 +5,10 @@
 #nodePanels>i{display:none}
 .viewStatus .icon{flex:none;width:30px;height:30px;min-height:30px}
 #dualView i{width:20px;height:20px}
-#dualView[aria-pressed=true]{background-color:var(--accent);border-color:var(--link);color:#10161a}
+#dualView[aria-pressed=true]{background-color:var(--accent);border-color:transparent;color:#10161a}
 .switchTrack{display:inline-flex;align-items:center;width:24px;height:14px;padding:2px;border:1px solid var(--muted);border-radius:8px;color:var(--muted)}
 .switchTrack::after{content:"";width:8px;height:8px;border-radius:50%;background:currentColor}
-#nodePanels[aria-pressed=true] .switchTrack{justify-content:flex-end;background:var(--link);border-color:var(--link);color:var(--canvas)}
+#nodePanels[aria-pressed=true] .switchTrack{justify-content:flex-end;background:var(--link);border-color:transparent;color:var(--canvas)}
 #nodePanels{flex:none;gap:6px;white-space:nowrap}
 .canvasDeck{display:grid;grid-template-columns:minmax(0,1fr);min-height:0;flex:1}
 .canvasDeck.dual{--divider-width:10px;grid-template-columns:calc((100% - var(--divider-width)) * var(--routing-share,.5)) var(--divider-width) minmax(0,1fr)}
@@ -16,7 +16,6 @@
 #canvasSplit::before{content:"";width:2px;border-radius:2px;background:var(--border)}
 #canvasSplit:is(:hover,:focus-visible,.dragging)::before{width:3px;background:var(--link)}
 .canvasPane{display:flex;flex-direction:column;gap:8px;min-width:0;min-height:0}
-.dual .isActive .workCanvas{border-color:var(--link)}
 .patchTools{position:absolute;z-index:1;left:8px;bottom:14px;max-width:calc(100% - 24px);display:flex;gap:8px;align-items:center;padding:4px 8px;color:var(--muted);background:var(--panel);border:1px solid var(--edge);border-radius:6px;font-size:12px;pointer-events:none}
 .patchTools button{pointer-events:auto}
 .patchTools button{min-height:26px;font-size:12px}
@@ -31,24 +30,32 @@
 [data-signal=mod]{--signal:var(--wireMod)}[data-signal=gate]{--signal:var(--wireGate)}[data-signal=control]{--signal:var(--wireControl)}
 .cable,.cableHit{fill:none;stroke:var(--signal);stroke-width:2.25px}
 .cable.selected,.cable.preview{stroke-width:3.5px}.cable.preview{stroke-dasharray:5 3}
-.cable.selected,.cable.insertTarget{filter:drop-shadow(0 0 2px var(--signal))}
-.cable.insertTarget{stroke-width:5px}
+.cable.insertTarget{stroke-width:5px;filter:drop-shadow(0 0 2px var(--signal))}
 .cableHit{stroke:transparent;stroke-width:14px;pointer-events:stroke;cursor:pointer;outline:none;-webkit-tap-highlight-color:transparent}
-.cableHit:focus-visible{stroke:var(--selection)}
+.cableHit:focus-visible{stroke:color-mix(in srgb,var(--muted) 22%,transparent)}
 .patchNode{position:absolute;width:141px;height:63px;background:var(--panel);border:1px solid var(--border);border-radius:9px}
-.patchNode.selected{border-color:var(--link);box-shadow:inset 0 0 0 1px var(--selection)}.patchNode.endpoint{width:79px;background:var(--chrome)}
+.patchNode.endpoint{width:79px;background:var(--chrome)}
 .withEditors .patchNode.selected{z-index:1}
 .patchNode.expandedFx{padding:0 7px 7px;width:max(141px,calc(var(--editorWidth) + 16px));height:auto}
 .expandedFx .nodeTitle{height:48px;padding:5px 6px}
 .nodeEditorSlot{overflow:hidden;width:var(--editorWidth);height:var(--editorHeight);border-radius:3px;background:var(--canvas);color:var(--muted);font-size:12px}
 .nodeTitle{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;width:100%;height:100%;padding:6px 13px;gap:4px;cursor:grab;background:transparent;border:0;touch-action:none;user-select:none}
 .nodeTitle:active{cursor:grabbing}.nodeTitle small,.limits,.mapRow small{font-size:11px;color:var(--muted)}.nodeTitle strong{font-size:13px;font-weight:600;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.port{position:absolute;top:21px;width:22px;height:22px;min-height:0;border:0;padding:4px;border-radius:50%;background:transparent;touch-action:none}
-.port::before{content:"";display:block;width:10px;height:10px;border:2px solid var(--signal);border-radius:50%;background:var(--canvas)}.port.output::before{background:var(--signal)}
-.port.input{left:-12px}.port.output{right:-12px}.port:hover,.port.armed{background:var(--selection)}
+.patchNode{--port-radius:11px;--port-pitch:24px;--port-start:15px;--port-edge:calc(-1px - var(--port-radius))}
+.patchNode.endpoint{--port-start:20px}
+.port{position:absolute;top:calc(50% - var(--port-radius));width:calc(2 * var(--port-radius));height:calc(2 * var(--port-radius));min-height:0;border:0;padding:0;border-radius:50%;background:transparent;touch-action:none}
+.patchNode>.port{top:calc(var(--port-edge) + var(--port-start) + var(--port-row,0) * var(--port-pitch))}
+.port.input{left:var(--port-edge)}.port.output{right:var(--port-edge)}
+.port:hover,.port.armed{background:var(--selection)}
+.port::before{content:"";display:block;box-sizing:border-box;width:14px;height:14px;border:2px solid var(--signal);border-radius:50%;background:var(--canvas)}
+.port.output::before{background:var(--signal)}
+.port[data-signal=control]::before{border-radius:3px}
+.port[data-signal=gate]::before{border-radius:1px}
+/* Match the visible span of a rotated, rounded diamond to the other 14px marks. */
+.port[data-signal=mod]::before{width:12px;height:12px;border-radius:2px;transform:rotate(45deg) scale(.91)}
 .widget,.configCard{padding:10px;border:1px solid var(--edge);border-radius:9px;background:var(--panel);min-width:0}
-.widget.selected{border-color:var(--link)}
 .widgetTitle{display:block;border:0;min-width:0;min-height:0;background:transparent;font-size:13px;font-weight:600;text-align:left;padding:0 3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:grab;touch-action:none}
+.patchNode.selected>.nodeTitle,.widget.selected>.widgetTitle{background-color:var(--selection)}
 .widget output{font-size:13px;font-variant-numeric:tabular-nums;color:var(--link)}
 .configCard{background:var(--card);margin-bottom:10px}.configCard h3{margin-bottom:8px}.field{display:flex;flex-direction:column;gap:4px;margin:7px 0;color:var(--muted);font-size:12px;min-width:0}
 .configCard input,.configCard select{background:var(--canvas);color:var(--ink);border:1px solid var(--border);border-radius:7px;font:inherit;min-height:30px;padding:4px 6px;max-width:100%;width:100%}
@@ -58,6 +65,8 @@
 .pluginConnections li{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:6px 0}
 .pluginConnections li:last-child{padding-bottom:0}
 .connectionPeer{min-width:0;overflow-wrap:anywhere;font-weight:600}
+.pluginConnections button.connectionPeer{border:0;background:transparent;color:var(--ink);padding:2px 0;text-align:left}
+.pluginConnections button.connectionPeer:hover{text-decoration:underline}
 .connectionType{flex:none;color:var(--muted);font-size:11px}
 .connectionType::before{content:'';display:inline-block;width:6px;height:6px;margin-right:4px;border-radius:50%;background:var(--signal,var(--wireAudio));vertical-align:1px}
 .surfaceGrid{grid-template-columns:repeat(auto-fit,minmax(136px,1fr))}
@@ -85,29 +94,26 @@
 .graphWorld,.surfaceWorld{position:absolute;min-width:0;min-height:0;width:0;height:0}
 .graphWorld .wires{width:1px;height:1px}
 .canvasFrame.panning,.canvasFrame.panning *{cursor:grabbing}
-.marquee{position:absolute;border:1px solid var(--link);background:var(--selection);z-index:2;pointer-events:none}
+.marquee{position:absolute;border:1px solid var(--muted);background:var(--selection);z-index:2;pointer-events:none}
 .workCanvas.dropActive{outline:2px solid var(--link);outline-offset:-2px}
 .graphMenu{position:fixed;z-index:20;display:grid;width:max-content;min-width:168px;max-width:calc(100vw - 8px);padding:4px;border:1px solid var(--border);border-radius:8px;background:var(--card);box-shadow:0 4px 16px #0003}
 .graphMenu button{justify-content:space-between;gap:20px;min-height:30px;border:0;background:transparent}
 .graphMenu button:enabled:hover,.graphMenu button:focus-visible{background:var(--hover)}
 .graphMenu kbd{color:var(--muted);font:inherit;font-size:11px}
+.graphTargetMenu{max-height:calc(100vh - 8px);overflow-y:auto;align-content:start}
+.graphMenuTitle{padding:6px 8px;color:var(--muted);font-size:12px}
 #saveTools{position:relative;display:flex}
 #saveMenu{position:absolute;top:100%;right:0;margin-top:4px;border-radius:9px}
 #saveMenu::before{content:"";position:absolute;bottom:100%;left:0;right:0;height:5px}
 #saveMenu button{border-radius:5px}
-.patchNode.systemNode{width:168px;height:auto;padding:0 0 7px}
+.patchNode.systemNode{--port-start:57px;width:168px;height:auto;padding:0 0 7px}
 .systemNode .nodeTitle{height:44px;gap:1px}
-.systemChannel,.systemEmpty{display:block;height:24px;line-height:24px;padding:0 14px;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.systemChannel,.systemEmpty{display:block;height:var(--port-pitch);line-height:var(--port-pitch);padding:0 14px;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .controllerNode .systemChannel{text-align:right}.systemEmpty{color:var(--muted);font-size:11px}
-.controllerNode .port::before,.port[data-port=mapping]::before{border-radius:3px}
 .patchNode.mappable:not(.modNode){min-height:83px}
-.patchNode.mappable:not(.modNode) .port[data-port=target]{top:41px}
-.patchNode.mappable:not(.modNode) .port[data-port=mapping]{top:61px}
-.modNode .port[data-port=mapping]{top:0}
+.patchNode.mappable:not(.modNode):has(>.input[data-port=audio]):has(>.input[data-port=midi]){min-height:98px}
 .analysisCable{stroke-dasharray:6 3 1 3}
 [data-signal=midi]{--signal:var(--wireMidi)}
-.port[data-port=midi]{top:0}
-.endpoint .port[data-port=midi]{top:42px}
 .patchNode.bypassed{background:var(--edge);border-style:dashed}
 .patchNode.bypassed :is(.modPanel,.nodeEditorSlot){filter:grayscale(1)}
 .bypassed .nodeTitle,.bypassed .nodeEditorSlot{color:var(--muted)}

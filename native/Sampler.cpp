@@ -197,7 +197,11 @@ void SamplePlayer::setCrossfade(double amount){
     crossfade=loop && !pingPong && loopEnd-loopFirst>1?(loopEnd-loopFirst)*amount:0.;
 }
 void SamplePlayer::reset(){
-    for(auto& v:voices)v.active=false;
+    for(auto& voice:voices){
+        voice.active=false;
+        voice.keyDown=false;
+        voice.envelope.reset();
+    }
     pedal.fill(false);gateHigh=false;
 }
 void SamplePlayer::inherit(const SamplePlayer& old){

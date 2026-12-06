@@ -3,6 +3,7 @@
 const panelMaxPosition=65536,panelMinSize=80,panelMaxSize=4096;
 let panelRenderer=null;
 function panelMinHeight(item){
+  if(panelWidgetTypes[item.kind])return panelWidgetTypes[item.kind].minHeight;
   if(analyzerTypes[item.kind] && item.orientation==='vertical')return 112;
   return item.members?32+32*item.members.length:item.kind==='label'?24:item.kind==='comment'?40:panelMinSize;
 }
@@ -15,7 +16,7 @@ function panelPixel(value){return roundToStep(value,snapGrid.panel?gridStep:1);}
 function savedBounds(c,index){
   return c.bounds??{x:16+index%3*160,y:16+Math.floor(index/3)*160,width:144,height:144};
 }
-function panelItem(p,id){return p.controls.find(c=>c.id===id)??p.controlGroups?.find(g=>g.id===id)??p.regions?.find(r=>r.id===id)??p.analyzers?.find(m=>m.id===id)??p.texts?.find(t=>t.id===id)??p.mirrors?.find(m=>m.id===id);}
+function panelItem(p,id){return p.controls.find(c=>c.id===id)??p.controlGroups?.find(g=>g.id===id)??p.regions?.find(r=>r.id===id)??p.analyzers?.find(m=>m.id===id)??p.texts?.find(t=>t.id===id)??p.mirrors?.find(m=>m.id===id)??p.panelWidgets?.find(w=>w.id===id);}
 function visiblePanelControls(p){
   const groups=p.controlGroups??[];
   if(!groups.length)return p.controls;
@@ -26,13 +27,14 @@ function channelCaption(group,channel){
   const prefix=group.name+' · ';
   return channel.name.startsWith(prefix)?channel.name.slice(prefix.length):channel.name;
 }
-function newPanelBounds(c,patch,point,box){
+function newPanelBounds(c,patch,point,box,source){
   let width=144,height=144;
   if(c.type==='slider'){const vertical=c.orientation==='vertical';width=vertical?112:208;height=vertical?192:112;}
   if(c.type==='vector'){width=192;height=216;}
-  if(c.type==='sharingan'){width=320;height=288;}
+  if(c.type==='sharingan'){width=320;height=['filter','delay','reverb','eq','saturator'].includes(modById(source,patch)?.kind)?376:288;}
   if(c.type==='text'){width=c.kind==='label'?176:240;height=c.kind==='label'?32:104;}
   if(c.type==='button'){width=128;height=112;}
+  if(c.type==='panelWidget'){({width,height}=panelWidgetTypes[c.kind]);}
   if(c.channels){width=c.type==='button'?184:240;height=(c.channels===4?2:1)*(c.type==='slider'?150:c.type==='knob'?106:72)+40;}
   if(c.type==='analyzer'){
     const plot=analyzerTypes[c.kind].plot;
@@ -44,7 +46,7 @@ function newPanelBounds(c,patch,point,box){
   if(region){width=352;height=256;}
   const at=(x,y)=>({x:bounded(panelPixel(x),0,panelMaxPosition),y:bounded(panelPixel(y),0,panelMaxPosition),width,height});
   if(point)return at(point.x,point.y);
-  const controlRects=visiblePanelControls(patch).map(savedBounds).concat((patch.analyzers??[]).map(m=>m.bounds),(patch.texts??[]).map(t=>t.bounds),(patch.mirrors??[]).map(m=>m.bounds)),regionRects=regions.map(r=>r.bounds);
+  const controlRects=visiblePanelControls(patch).map(savedBounds).concat((patch.analyzers??[]).map(m=>m.bounds),(patch.texts??[]).map(t=>t.bounds),(patch.mirrors??[]).map(m=>m.bounds),(patch.panelWidgets??[]).map(m=>m.bounds)),regionRects=regions.map(r=>r.bounds);
   function freeSpace(obstacles,left,top,right,bottom){
     const occupied=obstacles.slice().sort((a,b)=>a.x-b.x);
     const rows=new Set([top,...occupied.map(r=>Math.ceil((r.y+r.height+8)/gridStep)*gridStep).filter(y=>y>top)]);
@@ -79,14 +81,14 @@ function newPanelBounds(c,patch,point,box){
 function resetSurfaceCanvas(){
   panelRenderer?.destroy();panelRenderer=null;Object.assign(canvasViews.panel,{x:0,y:0,scale:1});
   selectedChannelId=null;
-  const first=(state.patch&&visiblePanelControls(state.patch)[0]?.id)??state.patch?.analyzers?.[0]?.id??state.patch?.texts?.[0]?.id??state.patch?.mirrors?.[0]?.id??state.patch?.regions?.[0]?.id;
+  const first=(state.patch&&visiblePanelControls(state.patch)[0]?.id)??state.patch?.analyzers?.[0]?.id??state.patch?.texts?.[0]?.id??state.patch?.mirrors?.[0]?.id??state.patch?.panelWidgets?.[0]?.id??state.patch?.regions?.[0]?.id;
   setPanelSelection(first?[first]:[]);
 }
 function panelLayoutFields(box,c){
   const card=el('div','','configCard panelLayoutForm');card.dataset.geometry=c.id;
-  card.append(el('h3','位置与尺寸'));box.append(card);
+  card.append(el('h3','Position & Size'));box.append(card);
   const rect=savedBounds(c,state.patch.controls.indexOf(c));
-  for(const pair of [[['x','X (px)'],['y','Y (px)']],[['width','宽度 (px)'],['height','高度 (px)']]]){
+  for(const pair of [[['x','X (px)'],['y','Y (px)']],[['width','Width (px)'],['height','Height (px)']]]){
     const row=el('div','','pair');card.append(row);
     for(const [key,label] of pair){
       const field=inputField(row,label,'number',rect[key]),size=key==='width'||key==='height';
@@ -103,7 +105,7 @@ function panelLayoutFields(box,c){
           if(card.isConnected && controlId===c.id)
             $('surfaceCanvas').querySelector('.widget.selected')?.scrollIntoView({block:'nearest',inline:'nearest'});
         });
-      },()=>panelItem(state.patch,c.id)?.bounds?.[key]??rect[key],'请输入范围内的整数像素值。');
+      },()=>panelItem(state.patch,c.id)?.bounds?.[key]??rect[key],'Enter a whole number of pixels within the allowed range.');
     }
   }
   return card;
@@ -111,8 +113,8 @@ function panelLayoutFields(box,c){
 
 function createSurfaceCanvas(box){
   const frame=el('div','','surfaceGrid'),world=el('div','','surfaceWorld'),cards=new Map(),drafts=new Map();
-  let meterEntries=[],analysisEntries=[],vectorEntries=[];
-  const hint=empty('sliders-horizontal','应用面板为空','从左侧拖入控件，或点击 Control Presets 中的项目。');
+  let meterEntries=[],analysisEntries=[],vectorEntries=[],componentEntries=[],scalarEntries=[];
+  const hint=empty('sliders-horizontal','Panel is empty','Drag items from the left sidebar or click a Control Preset.');
   frame.append(hint);
   let cancelGesture=null;
   function point(e){return worldPoint(world,e);}
@@ -135,7 +137,7 @@ function createSurfaceCanvas(box){
       card.classList.toggle('selected',chosen);title.setAttribute('aria-pressed',String(chosen));
     }
     $('panelTools').hidden=panelSelection.size<2;
-    $('panelHint').textContent=panelSelection.size>1?'已选 '+panelSelection.size+' 项 · 拖动标题一起移动':'';
+    $('panelHint').textContent=panelSelection.size>1?panelSelection.size+' items selected · Drag a title or handle to move them together':'';
   }
   function marquee(e,region){
     e.preventDefault();box.focus({preventScroll:true});
@@ -187,9 +189,9 @@ function createSurfaceCanvas(box){
     if(id&&!panelSelection.has(id))choosePanelItems([id],id);
     const selected=panelSelection.size>0,at=point(e);
     showCanvasMenu(e,box,[
-      ['复制','Ctrl+C',selected,copyPanelItems],['粘贴','Ctrl+V',!!panelClipboard,()=>insertPanelItems({point:at})],
-      ['创建副本','Ctrl+D',selected,()=>insertPanelItems({duplicate:true})],
-      ['删除','Del',selected,()=>deletePanelItems()],['全选','Ctrl+A',cards.size>0,selectAllPanelItems]
+      ['Copy','Ctrl+C',selected,copyPanelItems],['Paste','Ctrl+V',!!panelClipboard,()=>insertPanelItems({point:at})],
+      ['Duplicate','Ctrl+D',selected,()=>insertPanelItems({duplicate:true})],
+      ['Delete','Del',selected,()=>deletePanelItems()],['Select All','Ctrl+A',cards.size>0,selectAllPanelItems]
     ]);
   }
   frame.oncontextmenu=e=>{
@@ -320,6 +322,9 @@ function createSurfaceCanvas(box){
     }else if(analyzerTypes[c.kind]){
       entry.analysis=analysisFace(c);entry.unit=el('small','','analysisUnit');
       card.classList.add('analyzerWidget');card.append(entry.analysis.element,entry.unit);
+    }else if(panelWidgetTypes[c.kind]){
+      entry.component=makePanelWidgetFace(entry.model);card.classList.add('panelComponent');card.dataset.kind=c.kind;card.append(entry.component.element);
+      entry.component.show();
     }else if(c.members){
       card.classList.add('channelGroup');
       const grid=el('div','','channelGrid');card.append(grid);
@@ -351,15 +356,17 @@ function createSurfaceCanvas(box){
   }
   function removeCard(entry){
     entry.face?.disconnect();
+    entry.component?.disconnect?.();
+    entry.mirror?.disconnect();
     for(const channel of entry.channels??[])channel.face.disconnect();
     entry.card.remove();
   }
   function update(cameraCaptured=false){
     if(!cameraCaptured)viewport.capture();
-    const {regions=[],analyzers=[],texts=[],mirrors=[]}=state.patch,items=[...regions,...visiblePanelControls(state.patch),...analyzers,...texts,...mirrors],ids=new Set(items.map(c=>c.id));
+    const {regions=[],analyzers=[],texts=[],mirrors=[],panelWidgets=[]}=state.patch,items=[...regions,...visiblePanelControls(state.patch),...analyzers,...texts,...mirrors,...panelWidgets],ids=new Set(items.map(c=>c.id));
     const bypassed=new Set(state.chain.filter(node=>node.bypass).map(node=>node.id));
     const targets=new Set((state.patch.modRoutes??[]).filter(r=>r.depth!==0&&!bypassed.has(r.to)).map(r=>JSON.stringify([r.to,r.key])));
-    meterEntries=[];analysisEntries=[];vectorEntries=[];
+    meterEntries=[];analysisEntries=[];vectorEntries=[];componentEntries=[];scalarEntries=[];
     hint.hidden=items.length>0;
     if([...panelSelection].some(id=>!ids.has(id)))setPanelSelection([...panelSelection].filter(id=>ids.has(id)));
     for(const [id,entry] of cards)if(!ids.has(id)){removeCard(entry);cards.delete(id);drafts.delete(id);}
@@ -369,14 +376,19 @@ function createSurfaceCanvas(box){
       let entry=cards.get(c.id);
       if(!entry||entry.signature!==signature){if(entry)removeCard(entry);entry=makeCard(c,signature,region);cards.set(c.id,entry);}
       Object.assign(entry.model,c,{color:c.color});
-      if(entry.mirror)entry.title.textContent=entry.mirror.name();
-      else if(entry.textBody){
+      if(entry.textBody){
         entry.textBody.textContent=c.text||panelTextName(c);
-        entry.title.title=panelTextName(c)+' · 双击编辑文字，拖动移动';
+        entry.title.title=panelTextName(c)+' · Double-click to edit text. Drag to move.';
         entry.title.setAttribute('aria-label',c.text||panelTextName(c));
         entry.card.style.setProperty('--textInk',c.color||'var(--ink)');
-      }else{entry.title.textContent=c.name;entry.title.title=c.name+' · 拖动移动';}
-      entry.card.style.setProperty('--controlAccent',c.color||(entry.analysis?'var(--wireMod)':'var(--link)'));
+      }else{
+        const name=entry.mirror?.name()??c.name,shown=region||c.showName===true;
+        entry.card.classList.toggle('nameHidden',!shown);
+        entry.title.textContent=shown?name:'';
+        entry.title.title=name+' · Drag to move';
+        entry.title.setAttribute('aria-label',name);
+      }
+      entry.card.style.setProperty('--controlAccent',c.color||(entry.analysis||c.kind==='modulationScope'?'var(--wireMod)':'var(--link)'));
       if(c.color){
         const [r,g,b]=c.color.slice(1).match(/../g).map(hex=>parseInt(hex,16));
         entry.card.style.setProperty('--meterOutline',r*.299+g*.587+b*.114>135?'#141416':'#F4F6F9');
@@ -392,6 +404,7 @@ function createSurfaceCanvas(box){
       if(entry.vector){
         vectorEntries.push(entry);entry.vector.grid.setAttribute('aria-label',c.name+' XY pad');
       }
+      if(entry.component)componentEntries.push(entry);
       for(const part of entry.channels??(entry.face?[entry]:[])){
         const channel=part.model;
         if(entry.channels){
@@ -402,6 +415,7 @@ function createSurfaceCanvas(box){
         }
         part.face.element.querySelector('.faceInput').setAttribute('aria-label',channel.name);
         part.face.meter(null);part.face.element.removeAttribute('title');part.meterMapping=null;
+        scalarEntries.push(part);
         if(channel.type!=='button' && channel.maps.some(m=>m.low!==m.high&&targets.has(JSON.stringify([m.node,m.key]))))meterEntries.push(part);
       }
       entry.card.style.zIndex=i+1;
@@ -410,6 +424,23 @@ function createSurfaceCanvas(box){
     paintSelection();viewport.fit(canvasViews.panel,true);
   }
   function showMeters(readings,revision){
+    for(const entry of componentEntries){
+      const widget=entry.model,reading=readings[widget.id];
+      entry.component.show(reading,readings['@snapshots']);
+      if(widget.kind==='modeSelector'&&reading?.modeValue!=null){
+        const mod=modById(widget.node);
+        if(mod&&mod[widget.key]!==reading.modeValue){
+          mod[widget.key]=reading.modeValue;
+          mapRenderer?.updateTrace(mod);panelRenderer?.updateMirrorSource(mod.id);
+        }
+      }
+    }
+    if(revision===liveControlRevision)for(const entry of scalarEntries){
+      const c=entry.model,value=readings['@positions']?.[c.id];
+      if(!Number.isFinite(value)||value===c.value)continue;
+      updateLocalControl(state.patch,panelItem(state.patch,c.id),value,mapRenderer);
+      c.value=value;entry.display(value);if(controlId===c.id)refreshInspectorValues?.();
+    }
     for(const entry of vectorEntries){
       const c=entry.model,v=readings?.[c.id];
       if(!v||revision!==liveControlRevision||pendingVectorWrites.has(c.id)||(c.value===v.x&&c.y===v.y))continue;
@@ -433,6 +464,6 @@ function createSurfaceCanvas(box){
     showMirrors(status){for(const e of cards.values())e.mirror?.activity(status);},
     updateMirrorSource(id){for(const e of cards.values())if(e.mirror&&e.model.source===id)e.mirror.update();},
     get hasMirrors(){return !!state.patch.mirrors?.some(m=>modById(m.source));},openKeyboardMenu,cancelDrag:()=>cancelGesture?.(),
-    get isDragging(){return !!cancelGesture;},get hasMeters(){return meterEntries.length>0||analysisEntries.length>0||vectorEntries.length>0;},
+    get isDragging(){return !!cancelGesture;},get hasMeters(){return meterEntries.length>0||analysisEntries.length>0||vectorEntries.length>0||componentEntries.length>0;},
     destroy(){viewport.destroy();cancelGesture?.();for(const e of cards.values())removeCard(e);}};
 }

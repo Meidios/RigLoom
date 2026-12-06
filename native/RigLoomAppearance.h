@@ -8,7 +8,7 @@ public:
     bool gpuEnabled() const {return gpuFile.loadFileAsString().trim()!="off";}
     juce::Result saveGpu(bool enabled) const {
         if(gpuFile.getParentDirectory().createDirectory().failed() || !gpuFile.replaceWithText(enabled?"on":"off"))
-            return juce::Result::fail(juce::String::fromUTF8("无法保存 GPU 加速设置。"));
+            return juce::Result::fail("Could not save the GPU acceleration setting.");
         return juce::Result::ok();
     }
     juce::String current() {
@@ -23,9 +23,9 @@ public:
 
     juce::Result save(const juce::String& choice) {
         if (choice!="dark" && choice!="light" && choice!="system")
-            return juce::Result::fail(juce::String::fromUTF8("无效的主题选项。"));
+            return juce::Result::fail("Invalid theme option.");
         if (file.getParentDirectory().createDirectory().failed() || !file.replaceWithText(choice))
-            return juce::Result::fail(juce::String::fromUTF8("无法保存主题设置。"));
+            return juce::Result::fail("Could not save the theme setting.");
         mode=choice;
         nextRead=juce::Time::getMillisecondCounterHiRes()+1000.;
         return juce::Result::ok();

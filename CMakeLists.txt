@@ -12,13 +12,26 @@ FetchContent_Declare(ebumeter
     URL_HASH SHA256=baa7fc293a3d4651e244d8022ad03ab797ca3c2ad8442c43199afe8059faa613
     SOURCE_SUBDIR headers_only)
 FetchContent_MakeAvailable(ebumeter)
-# v1.2.6 rewrites shared gating tables on every init. All our histogram states
-# are constructed under one lock, but existing audio threads must only read them.
+# libebur128 v1.2.6 rewrites shared gating tables on every init. Initialize all
+# of them under the existing meter-init lock so later audio reads are read-only.
 file(READ "${ebumeter_SOURCE_DIR}/ebur128/ebur128.c" ebu_source)
-string(REPLACE "  /* initialize static constants */"
-    "  static int tables_ready = 0;\n  if (tables_ready) return st;\n  tables_ready = 1;"
-    ebu_source "${ebu_source}")
-file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/rigloom_ebur128.c" CONTENT "@ebu_source@" @ONLY)
+string(REPLACE
+[=[  /* initialize static constants */
+  relative_gate_factor = pow(10.0, relative_gate / 10.0);
+  minus_twenty_decibels = pow(10.0, -20.0 / 10.0);
+  histogram_energy_boundaries[0] = pow(10.0, (-70.0 + 0.691) / 10.0);
+  if (st->d->use_histogram) {]=]
+[=[  static int tables_ready = 0;
+  if (!tables_ready) {
+    tables_ready = 1;
+    relative_gate_factor = pow(10.0, relative_gate / 10.0);
+    minus_twenty_decibels = pow(10.0, -20.0 / 10.0);
+    histogram_energy_boundaries[0] = pow(10.0, (-70.0 + 0.691) / 10.0);]=]
+    ebu_patched_source "${ebu_source}")
+if(ebu_patched_source STREQUAL ebu_source)
+    message(FATAL_ERROR "Could not apply the pinned libebur128 initialization patch.")
+endif()
+file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/rigloom_ebur128.c" CONTENT "@ebu_patched_source@" @ONLY)
 if(NOT VST2_SDK)
     FetchContent_Declare(fst GIT_REPOSITORY https://git.iem.at/zmoelnig/FST.git
         GIT_TAG 647af068765b75867e3a28b4dd8991ab9ed47f7c SOURCE_SUBDIR headers_only)
@@ -56,9 +69,9 @@ if(WIN32)
     get_target_property(bridge_info SnapshotRecall JUCE_INFO_FILE)
     add_custom_command(OUTPUT "${bridge_generated_dir}/SnapshotRecall_resources.rc" APPEND DEPENDS "${bridge_info}")
 endif()
-target_sources(SnapshotRecall PRIVATE native/Recall.cpp native/ResizeBackdrop.cpp native/EmbeddedEditor.cpp native/Bridge.cpp native/PresetLibrary.cpp native/Chain.cpp)
+target_sources(SnapshotRecall PRIVATE native/Recall.cpp native/ResizeBackdrop.cpp native/EmbeddedEditor.cpp native/Bridge.cpp native/PresetLibrary.cpp native/PresetBrowser.cpp native/Chain.cpp)
 target_compile_definitions(SnapshotRecall PRIVATE RIGLOOM_HOSTED=1)
-target_link_libraries(SnapshotRecall PRIVATE comctl32)
+target_link_libraries(SnapshotRecall PRIVATE comctl32 dwmapi uxtheme)
 # Earlier Bridge versions used JUCE's wrapper-owned Bypass. Keep its public 'byps'
 # ID and its private state field when binding that same switch to our editor.
 set(vst3_client "${juce_SOURCE_DIR}/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp")
@@ -121,8 +134,36 @@ file(CONFIGURE OUTPUT "${compatible_client}" CONTENT "@bridge_client@" @ONLY)
 set_source_files_properties("${vst3_client}" PROPERTIES HEADER_FILE_ONLY TRUE)
 target_sources(SnapshotRecall_VST3 PRIVATE "${compatible_client}")
 
+set(plaits_source "${CMAKE_CURRENT_SOURCE_DIR}/third_party/plaits-dsp")
+file(GLOB_RECURSE plaits_engines CONFIGURE_DEPENDS "${plaits_source}/plaits/dsp/*.cc")
+add_library(RigLoomPlaits STATIC ${plaits_engines}
+    "${plaits_source}/plaits/resources.cc" "${plaits_source}/stmlib/dsp/units.cc" "${plaits_source}/stmlib/utils/random.cc")
+target_include_directories(RigLoomPlaits SYSTEM PUBLIC "${plaits_source}")
+target_compile_definitions(RigLoomPlaits PRIVATE TEST RIGLOOM_PLAITS_DESKTOP _USE_MATH_DEFINES)
+target_compile_options(RigLoomPlaits PRIVATE /utf-8 /bigobj)
+set_source_files_properties(native/MacroOscillator.cpp PROPERTIES COMPILE_DEFINITIONS "TEST;RIGLOOM_PLAITS_DESKTOP")
+
+set(msfa_source "${CMAKE_CURRENT_SOURCE_DIR}/third_party/msfa-dx7")
+add_library(RigLoomDX7 STATIC
+    "${msfa_source}/dx7note.cc" "${msfa_source}/env.cc" "${msfa_source}/exp2.cc"
+    "${msfa_source}/fm_core.cc" "${msfa_source}/fm_op_kernel.cc" "${msfa_source}/freqlut.cc"
+    "${msfa_source}/lfo.cc" "${msfa_source}/patch.cc" "${msfa_source}/pitchenv.cc" "${msfa_source}/sin.cc")
+target_include_directories(RigLoomDX7 SYSTEM PUBLIC "${msfa_source}")
+target_compile_definitions(RigLoomDX7 PRIVATE _USE_MATH_DEFINES)
+target_compile_options(RigLoomDX7 PRIVATE /utf-8)
+
+set(cistern_scans pantheon hintze leake oldchurch undercroft bartless stourton mosque salt)
+list(TRANSFORM cistern_scans PREPEND "third_party/cistern-spaces/")
+list(TRANSFORM cistern_scans APPEND ".bin")
+juce_add_binary_data(RigLoomRooms NAMESPACE RigLoomRoomData HEADER_NAME RigLoomRoomData.h SOURCES ${cistern_scans})
+
 foreach(target SnapshotEngine SnapshotRecall)
-    target_sources(${target} PRIVATE native/Routing.cpp native/AudioUtility.cpp native/Sampler.cpp native/Modulation.cpp native/Analysis.cpp "${CMAKE_BINARY_DIR}/rigloom_ebur128.c")
+    target_sources(${target} PRIVATE native/OperatorSynth.cpp)
+    target_sources(${target} PRIVATE native/ImageScanner.cpp)
+    target_link_libraries(${target} PRIVATE windowscodecs)
+    target_sources(${target} PRIVATE native/PatchModules.cpp native/HarmonicBand.cpp native/RoomGeometry.cpp
+        native/SpatialEcho.cpp native/StringVoice.cpp native/ControlSequencers.cpp native/Strata.cpp native/Arpeggiator.cpp)
+    target_sources(${target} PRIVATE native/Routing.cpp native/AudioUtility.cpp native/MultimodeFilter.cpp native/PhaseDispersion.cpp native/StereoDelay.cpp native/StereoReverb.cpp native/ParametricEQ.cpp native/Saturator.cpp native/Sampler.cpp native/AnalogOscillator.cpp native/MacroOscillator.cpp native/Scanner.cpp native/AltWarper.cpp native/Modulation.cpp native/Analysis.cpp "${CMAKE_BINARY_DIR}/rigloom_ebur128.c")
     target_include_directories(${target} PRIVATE "${ebumeter_SOURCE_DIR}/ebur128" "${ebumeter_SOURCE_DIR}/ebur128/queue")
     target_compile_definitions(${target} PRIVATE _USE_MATH_DEFINES)
     target_compile_definitions(${target} PUBLIC JUCE_PLUGINHOST_VST3=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
@@ -132,11 +173,12 @@ foreach(target SnapshotEngine SnapshotRecall)
         target_include_directories(${target} PRIVATE "${VST2_SDK}")
     endif()
     target_compile_options(${target} PRIVATE /utf-8 /bigobj)
-    target_link_libraries(${target} PRIVATE juce::juce_audio_utils juce::juce_dsp juce::juce_cryptography icu)
+    target_link_libraries(${target} PRIVATE RigLoomPlaits RigLoomDX7 RigLoomRooms juce::juce_audio_utils juce::juce_dsp juce::juce_cryptography icu)
 endforeach()
 
 juce_add_binary_data(SnapshotTheme SOURCES desktop/ui/theme.json desktop/ui/icons/power.svg
     desktop/ui/icons/play.svg desktop/ui/icons/camera.svg desktop/ui/icons/ellipsis.svg desktop/ui/icons/undo-2.svg desktop/ui/icons/redo-2.svg
+    desktop/ui/icons/star.svg desktop/ui/icons/star-filled.svg desktop/ui/icons/save.svg desktop/ui/icons/library.svg
     desktop/ui/surface-art.js native/surface-svg.js)
 target_link_libraries(SnapshotRecall PRIVATE SnapshotTheme juce::juce_javascript)
 
@@ -144,12 +186,13 @@ set(panel_fonts_dir "${CMAKE_CURRENT_SOURCE_DIR}/desktop/ui/fonts")
 set(panel_fonts Inter-Regular.ttf Inter-SemiBold.ttf NotoSansSC.ttf Inter-OFL.txt Noto-OFL.txt)
 list(TRANSFORM panel_fonts PREPEND "${panel_fonts_dir}/")
 set(bridge_resources "$<TARGET_FILE_DIR:SnapshotRecall_VST3>/../Resources")
-set(panel_engine_notice "${CMAKE_CURRENT_SOURCE_DIR}/licenses/CHOC-QuickJS.txt")
+set(embedded_notices "${CMAKE_CURRENT_SOURCE_DIR}/licenses/CHOC-QuickJS.txt" "${CMAKE_CURRENT_SOURCE_DIR}/licenses/Plaits-DSP-MIT.txt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/licenses/MSFA-DX7-Apache-2.0.txt" "${CMAKE_CURRENT_SOURCE_DIR}/licenses/Cistern-Spaces-CC-BY-4.0.txt")
 add_custom_target(SnapshotPanelResources
     COMMAND ${CMAKE_COMMAND} -E make_directory "${bridge_resources}/fonts"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${panel_fonts} "${bridge_resources}/fonts"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${panel_engine_notice}" "${bridge_resources}"
-    SOURCES ${panel_fonts} "${panel_engine_notice}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${embedded_notices} "${bridge_resources}"
+    SOURCES ${panel_fonts} ${embedded_notices}
     VERBATIM)
 find_program(DOTNET_EXECUTABLE dotnet REQUIRED)
 add_custom_target(RigLoomEditorResources
@@ -162,13 +205,24 @@ add_dependencies(SnapshotRecall_VST3 SnapshotPanelResources RigLoomEditorResourc
 option(SNAPSHOT_BUILD_TESTS "Build isolated audio graph tests" OFF)
 if(SNAPSHOT_BUILD_TESTS)
     enable_testing()
-    add_executable(SnapshotModulationTests tests/AnalysisPlotTests.cpp tests/PanelSnapshotTests.cpp tests/ModulationTests.cpp tests/NestedBridgeTests.cpp tests/PresetLibraryTests.cpp tests/CanvasEditorTests.cpp)
+    add_executable(SnapshotModulationTests tests/OscillatorTests.cpp tests/MacroOscillatorTests.cpp tests/AltWarperTests.cpp tests/ScannerTests.cpp tests/SaturatorTests.cpp tests/EQTests.cpp tests/ReverbTests.cpp tests/PhaseDispersionTests.cpp tests/AnalysisPlotTests.cpp tests/PanelSnapshotTests.cpp tests/ModulationTests.cpp tests/NestedBridgeTests.cpp tests/PresetLibraryTests.cpp tests/CanvasEditorTests.cpp)
+    target_sources(SnapshotModulationTests PRIVATE tests/OperatorSynthTests.cpp tests/PatchModulesTests.cpp)
+    target_sources(SnapshotModulationTests PRIVATE tests/ImageScannerTests.cpp)
     target_include_directories(SnapshotModulationTests PRIVATE native $<TARGET_PROPERTY:SnapshotRecall,INCLUDE_DIRECTORIES>)
     target_compile_definitions(SnapshotModulationTests PRIVATE $<TARGET_PROPERTY:SnapshotRecall,COMPILE_DEFINITIONS>)
     target_compile_options(SnapshotModulationTests PRIVATE /utf-8 /bigobj)
     target_link_libraries(SnapshotModulationTests PRIVATE SnapshotRecall)
     add_dependencies(SnapshotModulationTests SnapshotRecall_VST3)
     add_test(NAME SnapshotModulation COMMAND SnapshotModulationTests)
+    add_test(NAME TimeEffectMix COMMAND SnapshotModulationTests --time-effect-mix)
+    add_test(NAME SnapshotScanner COMMAND SnapshotModulationTests --scanner)
+    add_test(NAME SnapshotOSC COMMAND SnapshotModulationTests --osc)
+    add_test(NAME SnapshotAltWarper COMMAND SnapshotModulationTests --alt-warper)
+    add_test(NAME PhaseDispersion COMMAND SnapshotModulationTests --phase-dispersion "$<TARGET_FILE:SnapshotRecall_VST3>")
+    add_test(NAME MacroOscillator COMMAND SnapshotModulationTests --macro-oscillator "$<TARGET_FILE:SnapshotRecall_VST3>")
+    add_test(NAME Operator COMMAND SnapshotModulationTests --operator "$<TARGET_FILE:SnapshotRecall_VST3>")
+    add_test(NAME ImageScanner COMMAND SnapshotModulationTests --image-scanner "$<TARGET_FILE:SnapshotRecall_VST3>")
+    add_test(NAME PatchModules COMMAND SnapshotModulationTests --patch-modules "$<TARGET_FILE:SnapshotRecall_VST3>")
     add_test(NAME RoutingMultiDelete COMMAND SnapshotModulationTests --routing-delete "$<TARGET_FILE:SnapshotRecall_VST3>")
     add_test(NAME SnapshotPresetLibrary COMMAND SnapshotModulationTests --preset-library)
     add_test(NAME SnapshotNestedBridge COMMAND SnapshotModulationTests --nested-bridge "$<TARGET_FILE:SnapshotRecall_VST3>")

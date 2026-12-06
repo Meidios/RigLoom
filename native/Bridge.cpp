@@ -176,6 +176,17 @@ public:
         }
         if (cmd == "patch") return chain.patch();
         if (cmd == "importSample") return chain.importSample(File(request["path"].toString()));
+        if (cmd == "importImage") return chain.importImage(request["filename"].toString(),request["data"].toString());
+        if (cmd == "imagePreview") return chain.imagePreview(request["asset"].toString());
+        if (cmd == "importOperatorBank") return OperatorSynth::importSysex(request["filename"].toString(), request["data"].toString());
+        if (cmd == "importStrataWave") return importStrataWave(request["filename"].toString(),request["data"].toString(),
+            (int)request["frameSize"],(bool)request["square"]);
+        if (cmd == "strikePatchModule") {
+            chain.strikePatchModule(request["id"].toString(),(int)request["port"],(float)request.getProperty("velocity",1.));
+            return {};
+        }
+        if (cmd == "drawPatchModule") return chain.drawPatchModule(request["id"].toString(),(int)request["lane"],
+            request["stroke"],(float)request["pressure"]);
         if (cmd == "snapSample") return chain.snapSample(request["asset"].toString(),request["value"],request["low"],request["high"]);
         if (cmd == "stopSample") {chain.stopSample(request["id"].toString());return {};}
         if (cmd == "historyChain") {
@@ -185,12 +196,18 @@ public:
             }
             return {};
         }
+        if (cmd == "bypassNodes") {
+            const auto* changes=request["changes"].getArray();
+            require(changes!=nullptr,"Expected node bypass changes.");
+            auto previous=chain.bypassNodes(*changes);
+            return object({{"chain",chain.summary()},{"patch",chain.patch()},{"previous",std::move(previous)}});
+        }
         if (cmd == "exportConnections") return chain.exportConnections();
 #ifndef RIGLOOM_HOSTED
         if (cmd == "declaredTypes") return declaredTypes(File(request["path"].toString()));
 #endif
         if (cmd == "editPatch") {
-            chain.editPatch(request["patch"],request["changed"].toString());
+            chain.editPatch(request["patch"],request["changed"].toString(),request["newInstrument"]);
             return chain.patch();
         }
         if (cmd == "controlValue") {
@@ -209,6 +226,9 @@ public:
         if (cmd == "graphStatus") return chain.graphStatus(true);
         if (cmd == "modStatus") return chain.modStatus();
         if (cmd == "panelMeters") return chain.panelMeters();
+        if (cmd == "panelParameters") return chain.panelTargetParameters(request["node"].toString(),(bool)request["modesOnly"]);
+        if (cmd == "panelMode") { chain.setPanelMode(request["id"].toString(),(int)request["value"]);return {}; }
+        if (cmd == "panelSnapshots") return object({{"rows",Array<var>{}},{"active",""},{"supported",false}});
         if (cmd == "floatingEditors") return canvasEditors.floatingIds();
         if (cmd == "editorTransportKey") {
             auto hwnd=reinterpret_cast<HWND>(static_cast<intptr_t>((juce::int64)request["hwnd"]));
@@ -225,7 +245,8 @@ public:
         }
         if (cmd == "canvasEditors") {
             auto parent=reinterpret_cast<HWND>(static_cast<intptr_t>((juce::int64)request["parent"]));
-            return canvasEditors.sync(chain,request,parent);
+            const auto transportWindow=reinterpret_cast<HWND>(static_cast<intptr_t>((juce::int64)request["transportWindow"]));
+            return canvasEditors.sync(chain,request,parent,transportWindow);
         }
         if (cmd == "bridgeModule") return Chain::bridgeModule().getFullPathName();
         if (cmd == "inspect") {
@@ -242,7 +263,7 @@ public:
                                               : chain.pasteNodes(clipboard,position,out);
             return result;
         }
-        if (cmd == "add") chain.add(File(request["path"].toString()), (int) request["uid"], request["position"], request["outputPosition"], request["insertEdge"]);
+        if (cmd == "add") chain.add(File(request["path"].toString()), (int) request["uid"], request["position"], request["outputPosition"], request["insertEdge"],request["midiPosition"]);
         else if (cmd == "remove") {
             if(request.hasProperty("ids")){
                 const auto* ids=request["ids"].getArray();
@@ -259,16 +280,30 @@ public:
         else if (cmd == "editor") {
             const auto id=request.hasProperty("node")?request["node"].toString():chain.at(index).id;
             auto owner=reinterpret_cast<HWND>(static_cast<intptr_t>((juce::int64)request["owner"]));
-            canvasEditors.open(chain.findSlot(id),owner);
+            const auto transportWindow=reinterpret_cast<HWND>(static_cast<intptr_t>((juce::int64)request["transportWindow"]));
+            canvasEditors.open(chain.findSlot(id),owner,transportWindow);
         } else if (cmd == "parameters") {
             if((bool)request["builtinCatalog"]){
                 auto result=object({});
                 for(const auto& s:builtinControls){
                     auto entry=object({{"key",s.key},{"name",s.name},{"min",s.low},{"max",s.high},
                         {"scale",StringArray{"linear","log","toggle","integer","cut","point","choice","choice"}[(int)s.scale]}});
+                    auto* properties=entry.getDynamicObject();
+                    properties->setProperty("initial",s.initial);
+                    properties->setProperty("unit",String::fromUTF8(s.unit));
+                    properties->setProperty("front",s.front);
+                    if(s.names[0]!='\0'){
+                        Array<var> names;
+                        for(const auto& name:StringArray::fromTokens(String::fromUTF8(s.names),"|",""))names.add(name);
+                        properties->setProperty("names",names);
+                    }
                     if(s.scale==BuiltinControl::division || s.scale==BuiltinControl::triggerDivision){
                         Array<var> values;for(double value:s.divisions())values.add(value);
                         entry.getDynamicObject()->setProperty("choices",values);
+                    }
+                    if(std::string_view(s.key)=="macroModel"){
+                        Array<var> names;for(const auto& name:MacroOscillator::modelNames())names.add(name);
+                        entry.getDynamicObject()->setProperty("choices",names);
                     }
                     for(const auto& kind:StringArray::fromTokens(s.kinds,"|","")){
                         if(kind.isEmpty())continue;
@@ -277,6 +312,9 @@ public:
                         catalog->getProperty(kind).getArray()->add(entry);
                     }
                 }
+                result.getDynamicObject()->setProperty("operatorCatalog",OperatorSynth::catalog());
+                result.getDynamicObject()->setProperty("instrumentHost",chain.instrumentHost);
+                result.getDynamicObject()->setProperty("patchModules",patchModuleCatalog());
                 return result;
             }
             Array<var> values;

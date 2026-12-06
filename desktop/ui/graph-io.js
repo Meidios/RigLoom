@@ -2,7 +2,7 @@
 
 const systemNames={controller:'Controller',analyzer:'Analyzer'};
 const signalNames={audio:'Audio',midi:'MIDI',mod:'Modulation',gate:'Gate / Reset',control:'Control Mapping'};
-const portSignal={audio:'audio',midi:'midi',tap:'audio',analysis:'audio',value:'mod',target:'mod',parameter:'mod',gate:'gate',reset:'gate',control:'control',mapping:'control'};
+const portSignal={audio:'audio',midi:'midi',tap:'audio',analysis:'audio',scope:'mod',value:'mod',target:'mod',parameter:'mod',gate:'gate',reset:'gate',control:'control',mapping:'control'};
 let armedChannel=null,cancelWireGesture=null,choosingControlTarget=false;
 
 function systemId(kind){
@@ -14,7 +14,7 @@ function systemKind(id){
   if(!id?.startsWith('@'))return null;
   return Object.keys(systemNames).find(kind=>systemId(kind)===id)??null;
 }
-function ioItems(kind){return kind==='controller'?controlOutputs():state.patch.analyzers??[];}
+function ioItems(kind){return kind==='controller'?controlOutputs():[...(state.patch.analyzers??[]),...(state.patch.panelWidgets??[]).filter(w=>w.kind==='modulationScope')];}
 function defaultSystemPosition(kind){
   if(kind==='controller')return {x:24,y:168};
   const first=state.patch.controllerPosition??defaultSystemPosition('controller');
@@ -45,9 +45,9 @@ function updateSystemNode(node,kind,port){
   let last=title;
   items.forEach((item,i)=>{
     let p=ports.get(item.id),row=p?.previousElementSibling;
-    if(!p){row=el('span','','systemChannel');p=port(node.dataset.node,side,controller?'control':'analysis',item.id);}
+    if(!p){row=el('span','','systemChannel');p=port(node.dataset.node,side,controller?'control':item.kind==='modulationScope'?'scope':'analysis',item.id);}
     ports.delete(item.id);row.textContent=row.title=item.name;
-    p.style.top=(45+i*24)+'px';
+    p.style.setProperty('--port-row',i);
     p.title=item.name+' · '+signalNames[p.dataset.signal]+' '+(controller?'Output':'Input');
     p.setAttribute('aria-label',p.title);
     if(last.nextElementSibling!==row)last.after(row,p);
@@ -61,9 +61,9 @@ function updateSystemNode(node,kind,port){
 }
 function showSystemInspector(box,kind){
   const items=ioItems(kind),isOutput=kind==='controller',card=el('div','','configCard');
-  card.append(el('h3',systemNames[kind]),el('p',isOutput?'Drag a control output onto an effect or built-in module to select a parameter.':'Connect an audio output to an analyzer input.','meta'));
+  card.append(el('h3',systemNames[kind]),el('p',isOutput?'Drag a control output onto an effect or built-in module to select a parameter.':'Connect audio and modulation outputs to their matching inputs.','meta'));
   for(const item of items)card.append(action(item.name,()=>editIoItem(item.controlId??item.id)));
-  card.append(action('打开应用面板',()=>activateView('panel')));box.append(card);
+  card.append(action('Open Panel',()=>activateView('panel')));box.append(card);
 }
 async function editIoItem(id){
   const group=state.patch.controlGroups?.find(g=>g.members.includes(id)),cardId=group?.id??id;
@@ -75,15 +75,52 @@ async function editIoItem(id){
 function ioWireName(edge){
   if(edge.type==='control')return edge.sourceName+' → '+nodeName(edge.to)+' · '+edge.label;
   if(edge.type==='analysis')return audioOutputName(edge.from,edge.fromPort)+' → '+(state.patch.analyzers?.find(m=>m.id===edge.channel)?.name??'Analyzer');
-  return audioOutputName(edge.from,edge.fromPort)+' → '+nodeName(edge.to)+(edge.label?' · '+edge.label:'');
+  if(edge.type==='scope')return sourcePortLabel(edge.from,edge.fromPort)+' → '+(panelItem(state.patch,edge.channel)?.name??'Modulation Scope');
+  if(edge.type==='mod')return sourcePortLabel(edge.from,edge.fromPort)+' → '+nodeName(edge.to)+(edge.label?' · '+edge.label:'');
+  if(edge.type==='midi')return sourcePortLabel(edge.from,edge.fromPort,'midiOutputs')+' → '+nodeName(edge.to);
+  if(edge.type==='gate'){
+    const target=gateInputLabel(edge);
+    return sourcePortLabel(edge.from,edge.fromPort,'gates')+' → '+nodeName(edge.to)+(target?' · '+target:'');
+  }
+  return audioOutputName(edge.from,edge.fromPort)+' → '+audioInputName(edge.to,edge.toPort)+(edge.label?' · '+edge.label:'');
 }
-function pluginConnections(parent,id){
+function gateInputLabel(edge){
+  const kind=modById(edge.to)?.kind;
+  return patchModuleSpec(kind)?.triggers?.[edge.toPort??0]??(kind==='operatorFm'?'Trigger':null);
+}
+function pluginConnections(parent,id,namedPorts=false){
   function section(title){
     const card=el('section','','configCard pluginConnections'),list=el('ul');
     card.append(el('h3',title),list);parent.append(card);
     return list;
   }
   const inputs=section('Inputs'),outputs=section('Outputs');
+  if(namedPorts){
+    const update=()=>{
+      const incoming=[],outgoing=[];
+      if(modById(id)?.kind==='midi'){
+        const row=el('li');row.dataset.signal='midi';
+        row.append(el('span','Host','connectionPeer'),el('span','MIDI','connectionType'));
+        incoming.push(row);
+      }
+      for(const edge of graphEdges()){
+        if((edge.from!==id && edge.to!==id) || ['control','mod','scope'].includes(edge.type))continue;
+        const input=edge.to===id,signal=portSignal[edge.out??'audio'];
+        const row=el('li'),label=ioWireName(edge);
+        row.dataset.signal=signal;
+        const open=action(label,()=>{
+          selectNodes([]);selectedWire=edge;renderPatch();return renderParams();
+        });
+        open.className='connectionPeer';
+        open.title=label;
+        row.append(open,el('span',signalNames[signal],'connectionType'));
+        (input?incoming:outgoing).push(row);
+      }
+      inputs.replaceChildren(...(incoming.length?incoming:[el('li','No connections','meta')]));
+      outputs.replaceChildren(...(outgoing.length?outgoing:[el('li','No connections','meta')]));
+    };
+    update();return update;
+  }
   function display(list,peers){
     const rows=[];
     for(const {name,signal,type,count} of peers.values()){
@@ -99,7 +136,7 @@ function pluginConnections(parent,id){
       if(edge.to!==id && edge.from!==id)continue;
       const input=edge.to===id,peer=input?edge.from:edge.to,peers=input?incoming:outgoing;
       const signal=portSignal[edge.out??'audio'];
-      const key=JSON.stringify([peer,signal,edge.channel??'',edge.fromPort??0]);
+      const key=JSON.stringify([peer,signal,edge.channel??'',edge.fromPort??0,edge.toPort??0]);
       const seen=peers.get(key);
       if(seen){++seen.count;continue;}
       let name=nodeName(peer,' - '),type=signalNames[signal];
@@ -111,6 +148,9 @@ function pluginConnections(parent,id){
       else if(input && signal==='audio'){
         const port=outputLabels(modById(peer))[edge.fromPort??0];
         if(port)name+=' · '+port;
+      }else if(!input && signal==='audio'){
+        if(modById(peer)?.kind==='scanner')name+=' · Input '+((edge.toPort??0)+1);
+        if(['macroOscillator','operatorFm'].includes(modById(id)?.kind))type+=' · '+outputLabels(modById(id))[edge.fromPort??0];
       }
       peers.set(key,{name,signal,type,count:1});
     }
@@ -120,14 +160,14 @@ function pluginConnections(parent,id){
 }
 function showIoWire(box,edge){
   const card=el('div','','configCard');box.append(card);
-  card.append(el('h3',edge.type==='control'?'Control Mapping':'Analyzer Tap'),el('p',ioWireName(edge)));
+  card.append(el('h3',edge.type==='control'?'Control Mapping':edge.type==='scope'?'Modulation Scope':'Analyzer Tap'),el('p',ioWireName(edge)));
   if(edge.type==='control'){
     const m=state.patch.controls.find(c=>c.id===(edge.controlId??edge.channel))?.maps.find(m=>m.node===edge.to&&m.key===edge.key);
     if(m)card.append(el('p',currentText(m.low*100)+'% → '+currentText(m.high*100)+'%','meta'));
   }
-  card.append(action('在应用面板编辑',()=>editIoItem(edge.controlId??edge.channel)),action('Disconnect',disconnect));
+  card.append(action('Edit in Panel',()=>editIoItem(edge.controlId??edge.channel)),action('Disconnect',disconnect));
 }
-async function chooseMappedParameter(channel,node,x,y,modSource=null,existing=null,parameterButton=null){
+async function chooseMappedParameter(channel,node,x,y,modSource=null,existing=null,parameterButton=null,fromPort=0){
   clearWireSource();updateWireHint();closeGraphMenu();
   const port=modSource?null:controlOutput(channel);
   const c=modSource?modById(modSource):panelItem(state.patch,port?.controlId);
@@ -136,7 +176,7 @@ async function chooseMappedParameter(channel,node,x,y,modSource=null,existing=nu
   if(modSource)menu.dataset.modSource=modSource;else menu.dataset.channel=channel;
   menu.dataset.node=node;
   menu.setAttribute('role','dialog');menu.setAttribute('aria-label','Select a Mapping Target');
-  const title=el('strong',existing?nodeName(node,' - '):(port?.name??c.name)+' → '+nodeName(node)),search=el('input','','parameterSearch'),list=el('div','','parameterChoices');
+  const title=el('strong',existing?nodeName(node,' - '):(modSource?sourcePortLabel(modSource,fromPort):port?.name??c.name)+' → '+nodeName(node)),search=el('input','','parameterSearch'),list=el('div','','parameterChoices');
   title.title=title.textContent;search.type='search';search.placeholder='Search parameters';search.setAttribute('aria-label','Search parameters');
   list.append(el('p','Loading parameters…','meta'));menu.append(title,search,list);document.body.append(menu);
   function place(){
@@ -145,12 +185,14 @@ async function chooseMappedParameter(channel,node,x,y,modSource=null,existing=nu
   }
   const valid=()=>menu===graphMenu&&session===state;
   let all=[],limit=80;
-  const used=new Set(modSource?(state.patch.modRoutes??[]).filter(r=>r.from===modSource&&r.to===node).map(r=>r.key)
+  const samePort=r=>r.from===modSource&&r.to===node&&(r.fromPort??0)===fromPort;
+  const used=new Set(modSource?(state.patch.modRoutes??[]).filter(samePort).map(r=>r.key)
     :c.maps.filter(m=>m.node===node).map(m=>m.key));
   function dismiss(){
     closeGraphMenu();
     if(parameterButton){parameterButton(existing.key)?.focus({preventScroll:true});return;}
-    const src=modSource?$('chain').querySelector('[data-node="'+CSS.escape(modSource)+'"] .port.output[data-port=value]'):
+    const selector=modSource?'[data-node="'+CSS.escape(modSource)+'"] .port.output[data-port=value]':'';
+    const src=modSource?($('chain').querySelector(selector+'[data-channel="'+fromPort+'"]')??$('chain').querySelector(selector)):
       $('chain').querySelector('.port.output[data-channel="'+CSS.escape(channel)+'"]');
     (src??$('chain')).focus({preventScroll:true});
   }
@@ -160,11 +202,11 @@ async function chooseMappedParameter(channel,node,x,y,modSource=null,existing=nu
     if(modSource){
       await editInspector(p=>{
         const routes=p.modRoutes??=[];
-        if(routes.some(r=>r.from===modSource&&r.to===node&&r.key===param.key))return false;
+        if(routes.some(r=>samePort(r)&&r.key===param.key))return false;
         if(existing){
-          const r=routes.find(r=>r.from===modSource&&r.to===node&&r.key===existing.key);
+          const r=routes.find(r=>samePort(r)&&r.key===existing.key);
           if(!r)return false;r.key=param.key;r.label=param.name;
-        }else routes.push({from:modSource,to:node,key:param.key,label:param.name,depth:defaultModDepth(node,param.key)});
+        }else routes.push({from:modSource,to:node,key:param.key,label:param.name,depth:defaultModDepth(node,param.key),...(fromPort?{fromPort}:{})});
       });
       if(parameterButton && document.activeElement===document.body)parameterButton(param.key)?.focus({preventScroll:true});
       return;

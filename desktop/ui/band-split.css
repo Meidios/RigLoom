@@ -74,7 +74,7 @@
   font-variant-numeric: tabular-nums;
   color: var(--muted);
 }
-.bandPort > .port.output { right: -22px; top: calc(50% - 11px); }
+.bandPort > .port.output { right: calc(var(--port-edge) - 10px); }
 .bandPlot .bandHandle {
   position: absolute;
   z-index: 1;
@@ -101,7 +101,7 @@
 .bandHandle::before { top: 0; bottom: 0; width: 1px; }
 .bandHandle::after { top: 43%; width: 4px; height: 13px; border-radius: 2px; }
 .bandHandle.chosen, .bandHandle:hover { color: var(--band-accent); z-index: 2; }
-.bandHandle:focus-visible { outline: 1px solid var(--link); outline-offset: -2px; }
+.bandHandle:focus-visible { outline: 1px solid var(--muted); outline-offset: -2px; }
 .bandHz {
   position: absolute;
   left: calc(50% + 3px);

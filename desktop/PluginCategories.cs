@@ -8,22 +8,39 @@ internal sealed record LibraryModule(string Path, string Category, string? Decla
     string? Stamp = null, bool ReadFailed = false);
 
 internal static class PluginCategories {
+    internal const string Uncategorized = "Uncategorized";
+    private const string MultipleCategories = "Multiple Categories";
+
+    // Version 1 indexes stored built-in category labels in Chinese. Normalize them on read.
+    private static readonly Dictionary<string, string> legacyLabels = new(StringComparer.Ordinal) {
+        ["混响"] = "Reverb", ["延迟"] = "Delay", ["均衡"] = "EQ", ["动态"] = "Dynamics",
+        ["滤波"] = "Filter", ["调制"] = "Modulation", ["失真与饱和"] = "Distortion & Saturation",
+        ["音高"] = "Pitch", ["立体声与空间"] = "Stereo & Spatial", ["分析与测量"] = "Analysis & Metering",
+        ["修复与降噪"] = "Restoration & Noise Reduction", ["多效果"] = "Multi-Effects", ["母带"] = "Mastering",
+        ["乐器"] = "Instrument", ["工具"] = "Utility", ["信号发生器"] = "Signal Generator",
+        ["离线处理"] = "Offline Processing", ["人声"] = "Vocals", ["多类别模块"] = MultipleCategories,
+        ["通用效果器"] = "General Effects", ["未分类"] = Uncategorized, ["鼓"] = "Drum", ["贝斯"] = "Bass",
+        ["外部设备"] = "External", ["网络"] = "Network", ["声道转换"] = "Up-Downmix"
+    };
+
+    internal static string EnglishLabel(string label) => legacyLabels.GetValueOrDefault(label, label);
+
     private static readonly (string Label, Regex Keywords)[] categories = {
-        Rule("混响", @"reverb(?:eration)?|convolution|pro r"),
-        Rule("延迟", @"delays?|echo(?:es)?|tape echo|timeless"),
-        Rule("均衡", @"eq|equaliz(?:er|ation)|equaliser|pro q"),
-        Rule("动态", @"dynamics?|compress(?:or|ion)?|comp|limit(?:er)?|gate|expander|de esser|deesser|transient|pro [clg]"),
-        Rule("滤波", @"filters?|lowpass|highpass|bandpass|wah|volcano"),
-        Rule("调制", @"modulation|chorus|flange[r]?|phase[r]?|tremolo|vibrato|ensemble|ring mod"),
-        Rule("失真与饱和", @"distort(?:ion)?|saturat(?:ion|or)|overdrive|fuzz|bitcrush(?:er)?|clipper|waveshaper|saturn"),
-        Rule("音高", @"pitch(?:shift(?:er)?)?|harmoni[sz]er|octaver|auto tune|formant"),
-        Rule("立体声与空间", @"spatial|surround|panner|imager|widener|stereo width"),
-        Rule("分析与测量", @"analy[sz](?:er|is)|meters?|metering|loudness|spectrogram|oscilloscope|tuner"),
-        Rule("修复与降噪", @"restoration|denois(?:e|er)|de noise|de click|de hum|de crackle"),
-        Rule("多效果", @"multi effects?|multi ?fx|channel strip"),
-        Rule("母带", @"mastering"),
-        Rule("乐器", @"instrument|synth(?:esizer)?|sampler|drum machine|piano"),
-        Rule("工具", @"tools?|utility|signal generator|gain|trim")
+        Rule("Reverb", @"reverb(?:eration)?|convolution|pro r"),
+        Rule("Delay", @"delays?|echo(?:es)?|tape echo|timeless"),
+        Rule("EQ", @"eq|equaliz(?:er|ation)|equaliser|pro q"),
+        Rule("Dynamics", @"dynamics?|compress(?:or|ion)?|comp|limit(?:er)?|gate|expander|de esser|deesser|transient|pro [clg]"),
+        Rule("Filter", @"filters?|lowpass|highpass|bandpass|wah|volcano"),
+        Rule("Modulation", @"modulation|chorus|flange[r]?|phase[r]?|tremolo|vibrato|ensemble|ring mod"),
+        Rule("Distortion & Saturation", @"distort(?:ion)?|saturat(?:ion|or)|overdrive|fuzz|bitcrush(?:er)?|clipper|waveshaper|saturn"),
+        Rule("Pitch", @"pitch(?:shift(?:er)?)?|harmoni[sz]er|octaver|auto tune|formant"),
+        Rule("Stereo & Spatial", @"spatial|surround|panner|imager|widener|stereo width"),
+        Rule("Analysis & Metering", @"analy[sz](?:er|is)|meters?|metering|loudness|spectrogram|oscilloscope|tuner"),
+        Rule("Restoration & Noise Reduction", @"restoration|denois(?:e|er)|de noise|de click|de hum|de crackle"),
+        Rule("Multi-Effects", @"multi effects?|multi ?fx|channel strip"),
+        Rule("Mastering", @"mastering"),
+        Rule("Instrument", @"instrument|synth(?:esizer)?|sampler|drum machine|piano"),
+        Rule("Utility", @"tools?|utility|signal generator|gain|trim")
     };
     private static (string, Regex) Rule(string label, string words) =>
         (label, new Regex(@"\b(?:" + words + @")\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
@@ -38,19 +55,19 @@ internal static class PluginCategories {
         foreach (string kind in declarations.Distinct()) {
             var tags = kind.Split('|', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
             genericEffect |= tags.Any(t => t.ToLowerInvariant() is "effect" or "effects" or "fx");
-            if (tags.Contains("Instrument", StringComparer.OrdinalIgnoreCase)) { labels.Add("乐器"); continue; }
+            if (tags.Contains("Instrument", StringComparer.OrdinalIgnoreCase)) { labels.Add("Instrument"); continue; }
             foreach (var tag in tags) {
                 string? label = tag.ToLowerInvariant() switch {
                     "fx" or "effect" or "effects" or "unknown" or "audio module class" or "mono" or "stereo" or "onlyrt" or "onlyoffline" => null,
-                    "spacial" => "立体声与空间", "tone generation" or "generator" => "信号发生器",
-                    "pitch shift" => "音高", "offline process" => "离线处理", "vocals" => "人声",
-                    _ => Classify(tag) ?? tag
+                    "spacial" => "Stereo & Spatial", "tone generation" or "generator" => "Signal Generator",
+                    "pitch shift" => "Pitch", "offline process" => "Offline Processing", "vocals" => "Vocals",
+                    _ => Classify(tag) ?? EnglishLabel(tag)
                 };
                 if (label != null) { labels.Add(label); break; }
             }
         }
-        string category = labels.Count switch { > 1 => "多类别模块", 1 => labels.First(),
-            _ => genericEffect && module.Category == "未分类" ? "通用效果器" : module.Category };
+        string category = labels.Count switch { > 1 => MultipleCategories, 1 => labels.First(),
+            _ => genericEffect && module.Category == Uncategorized ? "General Effects" : module.Category };
         return module with { Category = category, Declaration = string.Join(" / ", declarations.Where(d => d.Length > 0).Distinct()) };
     }
     // An existing REAPER install may already have catalogued older single-file VSTs.
@@ -98,7 +115,7 @@ internal static class PluginCategories {
                             break;
                         }
                     }
-                    if (types.Count > 0) return new(path, types.Count == 1 ? types.First() : "多类别模块", Vendor: vendor);
+                    if (types.Count > 0) return new(path, types.Count == 1 ? types.First() : MultipleCategories, Vendor: vendor);
                 } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException) {
                     // Optional manufacturer metadata must not prevent discovery of the module.
                 }
@@ -107,6 +124,6 @@ internal static class PluginCategories {
         if (known.Categories.TryGetValue(key, out var knownCategory)) return new(path, knownCategory, Vendor: vendor);
         var name = Path.GetFileNameWithoutExtension(path);
         name = Regex.Replace(name, @"(?<=[a-z])(?=[A-Z])|(?<=[A-Za-z])(?=[0-9])|[_\-]+", " ");
-        return new(path, Classify(name) ?? "未分类", Vendor: vendor);
+        return new(path, Classify(name) ?? Uncategorized, Vendor: vendor);
     }
 }

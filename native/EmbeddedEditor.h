@@ -14,6 +14,7 @@ public:
     bool requestExit();
     void requestHistory(bool redo);
     void presetBrowserClosed();
+    void suspendInput();
     void disconnect();
 private:
     struct Peer;

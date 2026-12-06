@@ -16,6 +16,10 @@ struct EmbeddedEditor::Peer {
     std::vector<juce::Rectangle<int>> clip;
     static constexpr ULONG_PTR requestTag=0x524c01, replyTag=0x524c02;
 
+    void syncChildBounds() const {
+        if(IsWindow(child))PostMessageW(child,WM_APP+74,0,0);
+    }
+
     static LRESULT CALLBACK proc(HWND window,UINT msg,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR data) {
         auto& self=*reinterpret_cast<Peer*>(data);
         if (msg==WM_ERASEBKGND) return 1;
@@ -27,17 +31,18 @@ struct EmbeddedEditor::Peer {
             EndPaint(window,&paint);
             return 0;
         }
-        if (msg==WM_SIZE && IsWindow(self.child)) {
-            // The editor reads the current size instead of replaying stale resize events.
-            PostMessageW(self.child,WM_APP+74,0,0);
-        }
+        if(msg==WM_SIZE || (msg==WM_SHOWWINDOW && w!=FALSE))self.syncChildBounds();
         if (msg!=WM_COPYDATA) return DefSubclassProc(window,msg,w,l);
         auto sender=reinterpret_cast<HWND>(w);
         DWORD pid{}; GetWindowThreadProcessId(sender,&pid);
         const auto* packet=reinterpret_cast<const COPYDATASTRUCT*>(l);
         if (!packet || packet->dwData!=requestTag || !packet->lpData || packet->cbData>4u*Chain::maxState ||
             !self.command || pid!=self.pid || !pid || GetParent(sender)!=window) return 0;
-        self.child=sender;
+        if(self.child!=sender){
+            self.child=sender;
+            // The shell can attach after the host's last WM_SIZE.
+            self.syncChildBounds();
+        }
         var response;
         try {
             auto request=JSON::parse(String::fromUTF8(static_cast<const char*>(packet->lpData),(int)packet->cbData));
@@ -69,6 +74,7 @@ void EmbeddedEditor::start(const File& application, Colour colour) {
     setHWND(impl->window);
     require(SetWindowSubclass(impl->window,Peer::proc,1,reinterpret_cast<DWORD_PTR>(impl.get()))!=FALSE,
         "Could not connect the editor.");
+    updateHWNDBounds();
     auto path=application.getFullPathName();
     std::wstring line=path.quoted().toWideCharPointer();
     line+=L" --embedded "+std::to_wstring(reinterpret_cast<intptr_t>(impl->window));
@@ -117,6 +123,10 @@ void EmbeddedEditor::presetBrowserClosed() {
 }
 void EmbeddedEditor::requestHistory(bool redo) {
     if(IsWindow(impl->child))PostMessageW(impl->child,WM_APP+76,redo,0);
+}
+
+void EmbeddedEditor::suspendInput() {
+    if(IsWindow(impl->window))EnableWindow(impl->window,FALSE);
 }
 
 void EmbeddedEditor::disconnect() { impl->command=nullptr; }

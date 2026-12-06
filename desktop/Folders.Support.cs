@@ -46,10 +46,10 @@ public partial class Folders {
         bool available = newest != null && newest.Version > ReleaseUpdates.Running;
         DownloadButton.Visibility = available && newest!.Package != null ? Visibility.Visible : Visibility.Collapsed;
         ReleaseButton.Visibility = Visibility.Visible;
-        string message = newest == null ? "仓库尚未发布正式版本。" :
-            available ? $"发现新版本  {ReleaseUpdates.Running} → {newest.Version}" :
-            newest.Version == ReleaseUpdates.Running ? "当前已是最新正式版。" : $"当前版本高于 GitHub 正式版 {newest.Version}。";
-        if (available && newest!.Package == null) message += "  请前往发布页查看可用文件。";
+        string message = newest == null ? "No stable releases are available yet." :
+            available ? $"Update available  {ReleaseUpdates.Running} → {newest.Version}" :
+            newest.Version == ReleaseUpdates.Running ? "You have the latest stable release." : $"Your version is newer than the latest stable release on GitHub ({newest.Version}).";
+        if (available && newest!.Package == null) message += "  Open the release page to see available files.";
         Status(message);
     }
     internal void ReceiveStartupCheck(IReadOnlyList<PublishedRelease> records) {
@@ -60,8 +60,8 @@ public partial class Folders {
         checking = true;
         CheckButton.IsEnabled = false;
         OpenPackage.Visibility = DownloadButton.Visibility = ReleaseButton.Visibility = Visibility.Collapsed;
-        CheckButton.Content = "检查中…";
-        Status("正在查询 GitHub Releases…");
+        CheckButton.Content = "Checking…";
+        Status("Checking GitHub Releases…");
         try {
             var records = await updates.Refresh(editorLifetime);
             if (!closed) ShowRecords(records);
@@ -69,12 +69,12 @@ public partial class Folders {
             if (!closed) {
                 newest = null;
                 store.LogError("update", ex.Message);
-                Status(ex is OperationCanceledException ? "检查超时，请稍后重试。" : "检查失败，可重试或查看发布页。\n" + ex.Message);
+                Status(ex is OperationCanceledException ? "The update check timed out. Try again later." : "Could not check for updates. Try again or open the release page.\n" + ex.Message);
                 ReleaseButton.Visibility = Visibility.Visible;
             }
         } finally {
             checking = false;
-            CheckButton.Content = "检查更新"; CheckButton.IsEnabled = true;
+            CheckButton.Content = "Check for Updates"; CheckButton.IsEnabled = true;
         }
     }
     private async void DownloadUpdate(object sender, RoutedEventArgs e) {
@@ -86,11 +86,11 @@ public partial class Folders {
         DownloadProgress.Value = 0;
         DownloadProgress.Visibility = CancelDownload.Visibility = Visibility.Visible;
         CheckButton.IsEnabled = false;
-        Status($"正在下载 {release.Label} · 0%");
+        Status($"Downloading {release.Label} · 0%");
         var progress = new Progress<int>(p => {
             if (closed || download != cancel) return;
             DownloadProgress.Value = p;
-            UpdateStatus.Text = $"正在下载 {release.Label} · {p}%";
+            UpdateStatus.Text = $"Downloading {release.Label} · {p}%";
         });
         try {
             Directory.CreateDirectory(store.UpdatesDirectory);
@@ -98,14 +98,14 @@ public partial class Folders {
             await updates.DownloadAsync(release, target, progress, cancel.Token);
             if (closed) return;
             downloadedFile = target;
-            Status($"安装包已通过 SHA-256 校验。保存工程并关闭使用 RigLoom 的宿主后，运行 {release.FileName}，在向导中选择原 VST3 目录并确认安装。");
+            Status($"The installer passed SHA-256 verification. Save your project and close your DAW, then run {release.FileName} and select your existing VST3 folder.");
             OpenPackage.Visibility = Visibility.Visible;
         } catch (Exception ex) {
             if (!closed) {
-                if (cancel.IsCancellationRequested) Status("已取消下载。");
+                if (cancel.IsCancellationRequested) Status("Download canceled.");
                 else {
                     store.LogError("download", ex.Message);
-                    Status(ex is OperationCanceledException ? "下载超时，请重新下载。" : "下载失败，可重试或前往发布页。\n" + ex.Message);
+                    Status(ex is OperationCanceledException ? "The download timed out. Try again." : "Download failed. Try again or open the release page.\n" + ex.Message);
                 }
                 DownloadButton.Visibility = Visibility.Visible;
             }
@@ -129,7 +129,7 @@ public partial class Folders {
             Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
             SettingsError.Text = "";
         } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException) {
-            SettingsError.Text = "无法打开目标：" + ex.Message;
+            SettingsError.Text = "Could not open the target: " + ex.Message;
         }
     }
 }

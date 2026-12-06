@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Chain.h"
+#include "EditorTransportKeys.h"
 #include <windows.h>
 #include <commctrl.h>
 #include <functional>
@@ -38,6 +39,7 @@ public:
         addToDesktop();
     }
     ~EffectWindow() override {
+        EditorTransportKeys::unbind(static_cast<HWND>(getWindowHandle()));
         if(auto* ed=dynamic_cast<AudioProcessorEditor*>(getContentComponent()))processor.editorBeingDeleted(ed);
         clearContentComponent();
     }
@@ -84,6 +86,7 @@ public:
     explicit CanvasEditor(std::shared_ptr<Slot> slot):EditorState(std::move(slot)){}
     ~CanvasEditor() override {
         visible=false;
+        pendingPlacement.reset();
         finishWarmup();
         if (editor) {
             processor.editorBeingDeleted(editor.get());
@@ -92,6 +95,7 @@ public:
         }
         surface.removeFromDesktop();
         if (IsWindow(host)) {
+            EditorTransportKeys::unbind(host);
             RemoveWindowSubclass(host, windowProc, 1);
             DestroyWindow(host);
         }
@@ -129,6 +133,7 @@ public:
         }else if(stage){DestroyWindow(stage);stage=nullptr;}
     }
     void hide() {
+        pendingPlacement.reset();
         if (visible) {
             ShowWindow(host,SW_HIDE); visible=false;
             RECT old{lastBounds.getX(),lastBounds.getY(),lastBounds.getRight(),lastBounds.getBottom()};
@@ -142,6 +147,7 @@ public:
         return Rect::leftTopRightBottom((int)v[0],(int)v[1],(int)v[2],(int)v[3]);
     }
     const String& cachedFrame() const {return lastFrame;}
+    HWND windowHandle() const {return host;}
     // Capture only this editor's HWND, retaining a complete frame for clipped views.
     String dropPreview() {
         if(stage)return lastFrame;
@@ -166,10 +172,8 @@ private:
             SetWindowPos(window,nullptr,0,0,0,0,SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER);
         }
         DestroyWindow(stage);stage=nullptr;
-        if(visible){
-            ShowWindow(host,SW_SHOWNOACTIVATE);
-            RedrawWindow(host,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
-        }
+        if(auto placement=std::exchange(pendingPlacement,std::nullopt))
+            place(placement->item,placement->scale,placement->bypassed,placement->zoom);
     }
     void timerCallback() override {
         RECT area{},parked{};
@@ -225,6 +229,12 @@ private:
     }
 public:
     void place(const var& item,float scale,bool bypassed,float zoom) {
+        // Reparenting the warmed view can renegotiate its size. Apply the
+        // canvas scale once the view is attached to its permanent host.
+        if(stage){
+            pendingPlacement=Placement{item,scale,bypassed,zoom};
+            return;
+        }
         if(canvasScale==1.0f)referenceSize=surface.getLocalBounds();
         if (scale!=canvasScale) {
             canvasScale=scale;
@@ -273,7 +283,7 @@ public:
         }
         if(!visible || bounds!=lastBounds){
             SetWindowPos(host,HWND_TOP,bounds.getX(),bounds.getY(),bounds.getWidth(),bounds.getHeight(),
-                         SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_NOCOPYBITS|(stage?0:SWP_SHOWWINDOW));
+                         SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_NOCOPYBITS|SWP_SHOWWINDOW);
         }
         if(regionChanged || bounds!=lastBounds)
             RedrawWindow(host,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
@@ -337,6 +347,13 @@ private:
             setSize(jmax(1,bounds.getWidth()),jmax(1,bounds.getHeight()));
         }
     } surface;
+    struct Placement {
+        var item;
+        float scale;
+        bool bypassed;
+        float zoom;
+    };
+    std::optional<Placement> pendingPlacement;
     std::unique_ptr<AudioProcessorEditor> editor;
     float canvasScale=1.0f;
     Rect referenceSize;
@@ -364,17 +381,9 @@ public:
             const auto window=static_cast<HWND>(entry.second->getWindowHandle());
             return window && (hwnd==window || IsChild(window,hwnd));
         });
-        if (!floating && nodeForWindow(hwnd).isEmpty()) return false;
-        GUITHREADINFO info{sizeof(GUITHREADINFO)};
-        if (!GetGUIThreadInfo(GetWindowThreadProcessId(hwnd,nullptr),&info) || info.hwndCaret
-            || (info.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE))) return false;
-        // Native edit controls and JUCE text editors retain Space while entering a name or value.
-        wchar_t className[128]{};
-        if (!GetClassNameW(hwnd,className,128)) return false;
-        const String type(className);
-        return !type.equalsIgnoreCase("Edit") && !type.startsWithIgnoreCase("RichEdit") && !type.startsWithIgnoreCase("ComboBox");
+        return (floating || nodeForWindow(hwnd).isNotEmpty()) && EditorTransportKeys::canForward(hwnd);
     }
-    void open(const std::shared_ptr<Slot>& slot,HWND owner){
+    void open(const std::shared_ptr<Slot>& slot,HWND owner,HWND transportWindow=nullptr){
         require(slot!=nullptr,"The effect is no longer in the graph.");
         require(IsWindow(owner) && GetAncestor(owner,GA_ROOT)==owner,"The RigLoom owner window is unavailable.");
         auto it=windows.find(slot->id);
@@ -383,12 +392,13 @@ public:
             panels.erase(slot->id);errors.erase(slot->id);
             auto window=std::make_unique<EffectWindow>(slot,[this]{triggerAsyncUpdate();});
             window->attachToOwner(owner);
+            transportKeys.bind(static_cast<HWND>(window->getWindowHandle()), transportWindow);
             it=windows.emplace(slot->id,std::move(window)).first;
         }
         it->second->present();
     }
     void erase(const String& id){windows.erase(id);panels.erase(id);errors.erase(id);}
-    void clear(){windows.clear();panels.clear();errors.clear();}
+    void clear(){windows.clear();panels.clear();errors.clear();transportKeys.clear();}
     var floatingIds() const {
         Array<var> ids;
         for(const auto& entry:windows)ids.add(entry.first);
@@ -405,7 +415,7 @@ public:
         for(auto& [id,window]:windows)if(window->takeChange())changed.add(id);
         return object({{"sizes",sizes},{"changed",changed},{"activated",activated},{"floating",floatingIds()}});
     }
-    var sync(Chain& chain,const var& request,HWND parent){
+    var sync(Chain& chain,const var& request,HWND parent,HWND transportWindow=nullptr){
         if(!(bool)request["enabled"]){auto result=status();panels.clear();errors.clear();return result;}
         require(IsWindow(parent),"The canvas window is unavailable.");
         const auto* items=request["items"].getArray();
@@ -434,6 +444,7 @@ public:
                 try{
                     auto panel=std::make_unique<CanvasEditor>(std::move(slot));
                     panel->attach(parent);
+                    transportKeys.bind(panel->windowHandle(), transportWindow);
                     it=panels.emplace(id,std::move(panel)).first;
                 }catch(const std::exception& e){errors[id]=String::fromUTF8(e.what());continue;}
             }
@@ -468,6 +479,7 @@ private:
             else ++it;
         }
     }
+    EditorTransportKeys transportKeys;
     std::map<String,std::unique_ptr<EffectWindow>> windows;
     std::map<String,std::unique_ptr<CanvasEditor>> panels;
     std::map<String,String> errors;

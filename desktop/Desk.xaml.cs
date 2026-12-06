@@ -19,11 +19,12 @@ public partial class Desk : Window {
     readonly Engine engine;
     readonly EditorChild host;
     readonly LibraryStore libraryStore = LibraryStore.ForCurrentUser();
-    string suggestedName = "未命名快照";
+    string suggestedName = "Untitled Snapshot";
     readonly SemaphoreSlim gate = new(1, 1);
     readonly JsonNode themes;
     string? project;
-    string? exportedState;
+    string projectRevision = "";
+    string? exportedState, exportedName;
     bool openedEditor;
     LibraryModule[] modules = [];
     bool preferVst3 = true;
@@ -31,12 +32,12 @@ public partial class Desk : Window {
     string? bridgePath;
     CancellationTokenSource? categoryScan;
     Folders? settingsWindow;
-    string categoryLanguage = "en", scanMessage = "";
+    string scanMessage = "";
     bool dirty, dark, ready, closing;
     bool gpuEnabled;
     TaskCompletionSource? presetBrowserClosed;
     internal void PresetBrowserClosed() => presetBrowserClosed?.TrySetResult();
-    string Label => project == null ? suggestedName : Path.GetFileNameWithoutExtension(project);
+    string Label => suggestedName;
 
     internal Desk(EditorChild host) {
         this.host = host;
@@ -130,10 +131,11 @@ public partial class Desk : Window {
         DwmSetWindowAttribute(hwnd, 35, ref caption, 4);
     }
     Task? loadingLibrary;
-    bool navigated, mirrorRuntime;
+    bool bootComplete, activationRequested, navigated, mirrorRuntime;
     string WorkspaceUrl => Origin + (mirrorRuntime?"/index.html?sharingan":"/index.html");
     internal void ActivateWorkspace() {
-        if (closing || navigated || Web.CoreWebView2 == null) return;
+        activationRequested = true;
+        if (closing || !bootComplete || navigated || Web.CoreWebView2 == null) return;
         navigated = true;
         if(!mirrorRuntime)loadingLibrary = LoadLibrary();
         Web.CoreWebView2.Navigate(WorkspaceUrl);
@@ -156,15 +158,20 @@ public partial class Desk : Window {
                 args.Cancel = args.Uri != WorkspaceUrl;
                 if (!args.Cancel && ready) engine.Call(new { cmd = "canvasEditors", enabled = false });
             };
+            core.NavigationCompleted += (_, args) => {
+                if (!closing && !args.IsSuccess && args.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
+                    EndFailedView("The editor could not load. Reopen it to try again.");
+            };
             core.ProcessFailed += (_, args) => {
                 if (!closing && args.ProcessFailedKind is CoreWebView2ProcessFailedKind.BrowserProcessExited
-                    or CoreWebView2ProcessFailedKind.RenderProcessExited) EndFailedView("编辑视图已关闭。可再次进入 Edit Mode。");
+                    or CoreWebView2ProcessFailedKind.RenderProcessExited) EndFailedView("The editor has closed. Click Edit to reopen it.");
             };
             core.WebMessageReceived += Receive;
             var boot = engine.Call(new { cmd = "editorBoot" })!;
             mirrorRuntime=(bool?)boot["sharingan"]==true;
             ApplyTheme((bool)boot["dark"]!);
-            if ((bool)boot["active"]!) ActivateWorkspace();
+            bootComplete = true;
+            if (activationRequested || (bool)boot["active"]!) ActivateWorkspace();
         } catch (Exception ex) { if (!closing) EndFailedView(ex.Message); }
     }
     void EndFailedView(string message) {
@@ -180,6 +187,11 @@ public partial class Desk : Window {
         int id = (int)req["request"]!; string cmd = (string)req["cmd"]!;
         // Let WebView2 finish its callback before a native file picker enters a modal loop.
         await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Normal);
+        if (cmd == "hostTransportSpace") {
+            if (ready && !closing && Web.IsEnabled && !ComponentDispatcher.IsThreadModal) host.ForwardTransportSpace();
+            Send(new { id, data = (object?)null });
+            return;
+        }
         if ((cmd is "clock" or "modStatus" or "graphStatus" or "panelMeters" or "canvasEditorStatus") && gate.CurrentCount == 0) { Send(new { id, data = (object?)null }); return; }
         await gate.WaitAsync();
         try {
@@ -195,18 +207,16 @@ public partial class Desk : Window {
         }
         finally { gate.Release(); }
     }
-    object State() => new { name = Label, dirty, chain = engine.Call(new { cmd = "chain" }), patch = engine.Call(new { cmd = "patch" }),
-        floatingEditors = engine.Call(new { cmd = "floatingEditors" }), modules = DisplayedModules, categoryLanguage, libraryScan = new { text = scanMessage, busy = categoryScan != null } };
+    object State(bool openRouting = false, JsonNode? routingReview = null) => new { name = Label, dirty, openRouting, routingReview, chain = engine.Call(new { cmd = "chain" }), patch = engine.Call(new { cmd = "patch" }),
+        floatingEditors = engine.Call(new { cmd = "floatingEditors" }), modules = DisplayedModules, libraryScan = new { text = scanMessage, busy = categoryScan != null } };
 
     async Task LoadLibrary() {
         bridgePath = (string?)engine.Call(new { cmd = "bridgeModule" });
-        try { categoryLanguage = libraryStore.ReadLanguage(); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { scanMessage = "读取分类语言失败：" + ex.Message; }
         try { preferVst3 = libraryStore.ReadPreferVst3(); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { scanMessage = "读取插件显示设置失败：" + ex.Message; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { scanMessage = "Could not read the plugin display settings: " + ex.Message; }
         try { modules = await Task.Run(libraryStore.ReadCatalog); }
         catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or UnauthorizedAccessException) {
-            scanMessage = "插件库索引无法读取。点击刷新可重新建库。";
+            scanMessage = "Could not read the plugin index. Click Refresh to rebuild it.";
         }
         modules = Library.WithBridge(modules, bridgePath);
     }
@@ -222,14 +232,14 @@ public partial class Desk : Window {
         _ = ScanLibrary(mode, categoryScan);
     }
     async Task ScanLibrary(ScanMode mode, CancellationTokenSource run) {
-        string label = mode == ScanMode.Full ? "全局扫描" : "增量扫描";
+        string label = mode == ScanMode.Full ? "Full scan" : "Incremental scan";
         var token = run.Token;
         var progress = new Progress<ProbeProgress>(value => {
             if (categoryScan == run && !token.IsCancellationRequested)
-                SetScanStatus($"{label} · {value.Done} / {value.Total} · 已复用 {value.Cached}", true);
+                SetScanStatus($"{label} · {value.Done} / {value.Total} · {value.Cached} reused", true);
         });
         try {
-            SetScanStatus(label + " · 正在检查插件目录…", true);
+            SetScanStatus(label + " · Checking plugin folders…", true);
             bool legacy = engine.Call(new { cmd = "formats" })!.ToString().Contains("VST2");
             var roots = Library.Standard.Concat(libraryStore.ReadFolders()).ToArray();
             var updated = await Task.Run(async () => {
@@ -252,10 +262,10 @@ public partial class Desk : Window {
             if (token.IsCancellationRequested) return;
             modules = Library.WithBridge(updated.Modules, bridgePath);
             var p = updated.Progress;
-            string failed = p.Failed == 0 ? "" : $" · {p.Failed} 个缺少声明";
-            SetScanStatus($"{label}完成 · {modules.Length} 个插件 · 已复用 {p.Cached}{failed}", false, true);
+            string failed = p.Failed == 0 ? "" : $" · {p.Failed} without metadata";
+            SetScanStatus($"{label} complete · {modules.Length} plugins · {p.Cached} reused{failed}", false, true);
         } catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception ex) { libraryStore.LogError("scan", ex.Message); SetScanStatus(label + "未完成：" + ex.Message, false); }
+        catch (Exception ex) { libraryStore.LogError("scan", ex.Message); SetScanStatus(label + " could not finish: " + ex.Message, false); }
         finally { if (categoryScan == run) categoryScan = null; run.Dispose(); }
     }
     async Task CheckStartupUpdate() {
@@ -265,67 +275,69 @@ public partial class Desk : Window {
             if (closing) return;
             settingsWindow?.ReceiveStartupCheck(records);
             if (records.FirstOrDefault() is { } newest && newest.Version > ReleaseUpdates.Running)
-                Send(new { editorNotice = $"RigLoom {newest.Version} 已发布，可在「设置 → 更新」中下载。" });
+                Send(new { editorNotice = $"RigLoom {newest.Version} is available under Settings → Updates." });
         } catch (OperationCanceledException) when (closing) { }
         catch (Exception ex) { if (!closing) libraryStore.LogError("update", ex.Message); }
     }
 
     async Task<object?> Execute(string cmd, JsonObject req) {
         switch (cmd) {
-            case "ready":
+            case "ready": {
+                JsonNode? routingReview = null;
                 if (!ready) {
                     if(!mirrorRuntime)await (loadingLibrary ??= LoadLibrary());
                     ready = true;
                     if(!mirrorRuntime)_ = CheckStartupUpdate();
                     var context = engine.Call(new { cmd = "editContext" })!;
+                    routingReview = context["routingReview"];
                     dirty = (bool?)context["dirty"] == true;
-                    suggestedName = (string?)context["name"] is { Length: > 0 } title ? title : "未命名快照";
+                    suggestedName = (string?)context["name"] is { Length: > 0 } title ? title : "Untitled Snapshot";
                     project = (string?)context["source"] is { Length: > 0 } source ? source : null;
+                    projectRevision = (string?)context["sourceRevision"] ?? "";
                 }
                 Send(new { theme = themes[dark ? "dark" : "light"], dark });
-                return State();
-            case "editorPresented": case "editorError": case "exitEdit": return engine.Call(req);
+                return State(routingReview: routingReview);
+            }
+            case "editorPresented": case "editorError": return engine.Call(req);
+            case "exitEdit":
+                if (!mirrorRuntime && EmbeddedEditorStateChanged()) req["editorStateChanged"] = true;
+                return engine.Call(req);
             case "settings": SettingsClick(this, new RoutedEventArgs()); return null;
             case "chooseSample": {
-                var dialog = new OpenFileDialog { Title = "加载采样", Filter = "Audio (*.wav, *.aif, *.aiff, *.flac, *.ogg)|*.wav;*.aif;*.aiff;*.flac;*.ogg" };
+                var dialog = new OpenFileDialog { Title = "Load Sample", Filter = "Audio (*.wav, *.aif, *.aiff, *.flac, *.ogg)|*.wav;*.aif;*.aiff;*.flac;*.ogg" };
                 return dialog.ShowDialog(this) == true ? engine.Call(new { cmd = "importSample", path = dialog.FileName }) : null;
             }
             case "scan": StartScan(ScanMode.Incremental); return null;
             case "inspect": {
                 string path = (string)req["path"]!;
-                if (!modules.Any(m => string.Equals(m.Path, path, StringComparison.OrdinalIgnoreCase))) throw new InvalidDataException("请先扫描此插件目录。");
+                if (!modules.Any(m => string.Equals(m.Path, path, StringComparison.OrdinalIgnoreCase))) throw new InvalidDataException("Scan the folder containing this plugin first.");
                 if (string.Equals(path, bridgePath, StringComparison.OrdinalIgnoreCase)) return engine.Call(req);
                 return await PluginWorker.Read("--inspect", path, tempDir, CancellationToken.None);
             }
             case "new": case "open": {
                 string? path = null;
                 if (cmd == "open") {
-                    presetBrowserClosed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                    try {
-                        engine.Call(new { cmd = "browsePresets" });
-                        await presetBrowserClosed.Task.WaitAsync(editorLifetime.Token);
-                        var result = engine.Call(new { cmd = "presetChoice" })!;
-                        if ((string?)result["created"] is { Length: > 0 } created) {
-                            project = created;
-                            exportedState = openedEditor ? await Task.Run(() => Storage.Read(created)) : null;
-                            dirty = false;
-                            Send(new { presetSaved = Label });
-                        }
+                    var result = await ShowPresetBrowser("browsePresets");
+                    if ((string?)result["renamed"] is { Length: > 0 } renamed) {
+                        suggestedName = renamed;
+                        Send(new { presetRenamed = Label });
+                    }
+                    if ((bool?)result["newDraft"] != true) {
                         path = (string?)result["selected"];
                         if (string.IsNullOrEmpty(path)) return null;
-                    } finally { presetBrowserClosed = null; }
+                    }
                 }
                 if (!Discard()) return null;
-                await Open(path); return State();
+                await Open(path); return State(openRouting: path == null);
             }
             case "save": case "saveAs":
-                return await ExportSnapshot(req["acceptedWarnings"], () =>
-                    cmd == "save" && project != null ? project : ChooseSavePath());
+                return await ExportSnapshot(req["acceptedWarnings"], saveAs: cmd == "saveAs");
             case "canvasEditors":
             case "canvasEditorStatus": {
                 if (cmd == "canvasEditors" && (bool?)req["enabled"] == true) {
                     // Only the host chooses the HWND that may receive native child windows.
                     req["parent"] = Web.Handle.ToInt64();
+                    req["transportWindow"] = host.TransportWindow.ToInt64();
                     if (!mirrorRuntime && req["items"] is JsonArray items && items.Any(item => item?["clip"] != null)) TrackEditorChanges();
                 }
                 var result = engine.Call(req);
@@ -339,6 +351,7 @@ public partial class Desk : Window {
             case "editor": {
                 TrackEditorChanges();
                 req["owner"] = host.Owner.ToInt64();
+                req["transportWindow"] = host.TransportWindow.ToInt64();
                 engine.Call(req);
                 return engine.Call(new { cmd = "floatingEditors" });
             }
@@ -348,54 +361,103 @@ public partial class Desk : Window {
                 if (!dirty && CheckEditorChanges()) result["dirty"] = true;
                 return result;
             }
-            case "editPatch": case "controlValue": case "add": case "pasteNodes": case "duplicateNodes": case "remove": case "move": case "bypass": case "parameter": {
+            case "panelMorph": {
+                var result = engine.Call(req);
+                if ((bool?)req["end"] != true) dirty = true;
+                return result;
+            }
+            case "bypassNodes": {
+                var result = engine.Call(req)!;
+                if (result["previous"] is JsonArray { Count: > 0 }) dirty = true;
+                return result;
+            }
+            case "editPatch": case "drawPatchModule": case "controlValue": case "panelMode": case "panelSnapshotAction": case "add": case "pasteNodes": case "duplicateNodes": case "remove": case "move": case "bypass": case "parameter": {
                 var result = engine.Call(req);
                 dirty = true; return result;
             }
-            case "snapSample": case "stopSample": case "modGate": case "modStatus": case "graphStatus": case "panelMeters": case "copyNodes": case "patch": case "parameters": return engine.Call(req);
-            default: throw new InvalidOperationException("未知操作。");
+            case "importImage": case "imagePreview":
+            case "importOperatorBank": case "importStrataWave": case "strikePatchModule": case "snapSample": case "stopSample": case "modGate": case "modStatus": case "graphStatus": case "panelMeters": case "panelSnapshots": case "panelParameters": case "copyNodes": case "patch": case "parameters": return engine.Call(req);
+            default: throw new InvalidOperationException("Unknown operation.");
+        }
+    }
+    async Task<JsonNode> ShowPresetBrowser(string command, JsonNode? acceptedWarnings = null) {
+        presetBrowserClosed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Web.IsEnabled = false;
+        try {
+            engine.Call(new { cmd = command, acceptedWarnings });
+            await presetBrowserClosed.Task.WaitAsync(editorLifetime.Token);
+            return engine.Call(new { cmd = "presetChoice" })!;
+        } finally {
+            presetBrowserClosed = null;
+            Web.IsEnabled = true;
         }
     }
     string? ChooseSavePath() {
-        var dlg = new SaveFileDialog { Title = "快照另存为", Filter = "Effect Chain (*.vspst)|*.vspst", DefaultExt = ".vspst", FileName = Label + ".vspst" };
+        var dlg = new SaveFileDialog { Title = "Save Snapshot As", Filter = "Effect Chain (*.vspst)|*.vspst", DefaultExt = ".vspst", FileName = Label + ".vspst" };
         if (project != null) dlg.InitialDirectory = Path.GetDirectoryName(project) ?? "";
         return dlg.ShowDialog(this) == true ? dlg.FileName : null;
     }
-    async Task<object?> ExportSnapshot(JsonNode? acceptedWarnings, Func<string?> choosePath) {
+    async Task<object?> ExportSnapshot(JsonNode? acceptedWarnings, bool saveAs) {
         var check = engine.Call(new { cmd = "exportConnections" })!;
         var issues = check["issues"]!.AsArray();
         if ((bool)check["blocked"]! || (issues.Count > 0 && !JsonNode.DeepEquals(issues, acceptedWarnings)))
             return new { exportCheck = check };
 
-        var path = choosePath();
+        if (project == null) {
+            if (openedEditor) engine.Call(new { cmd = "canvasEditorStatus" });
+            var result = await ShowPresetBrowser("saveNewPreset", acceptedWarnings);
+            if ((string?)result["created"] is not { Length: > 0 } created) return null;
+            project = created;
+            projectRevision = (string?)result["createdRevision"] ?? "";
+            suggestedName = Path.GetFileNameWithoutExtension(created);
+            dirty = (bool?)result["createdDirty"] == true;
+            exportedName = suggestedName;
+            exportedState = openedEditor ? (await Task.Run(() => Storage.ReadPreset(created))).Xml : null;
+            return State();
+        }
+
+        var path = saveAs ? ChooseSavePath() : project;
         if (path == null) return null;
+        path = Path.GetFullPath(path);
         if (openedEditor) engine.Call(new { cmd = "canvasEditorStatus" });
-        var xml = (string)engine.Call(new { cmd = "snapshot", name = Path.GetFileNameWithoutExtension(path) })!;
-        await Task.Run(() => Storage.Save(path, xml, project));
-        project = path; engine.Call(new { cmd = "savedFile", source = path }); exportedState = xml; dirty = false;
+        var name = string.Equals(path, project, StringComparison.OrdinalIgnoreCase) ? Label : Path.GetFileNameWithoutExtension(path);
+        var xml = (string)engine.Call(new { cmd = "snapshot", name })!;
+        var revision = await Task.Run(() => Storage.Save(path, xml, project, projectRevision));
+        engine.Call(new { cmd = "savedFile", source = path, sourceRevision = revision, name });
+        project = path; projectRevision = revision; suggestedName = name;
+        exportedState = xml; exportedName = name; dirty = false;
         return State();
     }
     async Task Open(string? path) {
-        if (path != null) path = Path.GetFullPath(path);
-        var xml = path == null ? "<VSPST version=\"1\"/>" : await Task.Run(() => Storage.Read(path));
-        engine.Call(new { cmd = "restore", source = path ?? "", xml, path = "" });
-        project = path; dirty = false; openedEditor = false; exportedState = null;
-        suggestedName = "未命名快照";
+        string name = "", revision = "";
+        if (path == null) engine.Call(new { cmd = "newPresetDraft" });
+        else {
+            path = Path.GetFullPath(path);
+            string xml;
+            (xml, name, revision) = await Task.Run(() => Storage.ReadPreset(path));
+            engine.Call(new { cmd = "restore", source = path, sourceRevision = revision, xml, displayName = name, path = "" });
+        }
+        project = path; projectRevision = revision; dirty = false; openedEditor = false; exportedState = exportedName = null;
+        suggestedName = name.Length > 0 ? name : "Untitled Snapshot";
     }
     bool CheckEditorChanges() {
-        if (!openedEditor || dirty || exportedState == null) return false;
-        try { dirty = exportedState != (string?)engine.Call(new { cmd = "snapshot", name = Label }); }
-        catch (InvalidDataException) { dirty = true; }
+        if (dirty) return false;
+        dirty = EmbeddedEditorStateChanged();
         return dirty;
     }
-    bool Discard() => !(dirty || CheckEditorChanges()) || MessageBox.Show(this, "放弃当前快照的未保存修改？", "RigLoom",
+    bool EmbeddedEditorStateChanged() {
+        if (!openedEditor || exportedState == null) return false;
+        try { return exportedState != (string?)engine.Call(new { cmd = "snapshot", name = exportedName }); }
+        catch (InvalidDataException) { return true; }
+    }
+    bool Discard() => !(dirty || CheckEditorChanges()) || MessageBox.Show(this, "Discard unsaved changes to the current snapshot?", "RigLoom",
         MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
     void SettingsClick(object sender, RoutedEventArgs args) {
         if (!ready || settingsWindow != null) return;
         try {
             var preferences=engine.Call(new {cmd="appearance"})!;
             string themeMode = (string)preferences["mode"]!;
-            var dialog = new Folders(libraryStore, categoryLanguage, StartScan, updates, editorLifetime.Token,
+            var dialog = new Folders(libraryStore, StartScan, updates, editorLifetime.Token,
                 themeMode, mode => ApplyTheme((bool)engine.Call(new { cmd = "setAppearance", mode })!));
             bool previousGpu=(bool?)preferences["gpu"]??true;
             dialog.GpuAcceleration.IsChecked=previousGpu;
@@ -407,12 +469,11 @@ public partial class Desk : Window {
             if (dialog.ShowDialog() != true)return;
             if ((dialog.GpuAcceleration.IsChecked==true)!=previousGpu)
                 engine.Call(new {cmd="setGpu",enabled=dialog.GpuAcceleration.IsChecked==true});
-            if (categoryLanguage != dialog.SelectedLanguage || preferVst3 != dialog.PreferVst3Selected) {
-                categoryLanguage = dialog.SelectedLanguage;
+            if (preferVst3 != dialog.PreferVst3Selected) {
                 preferVst3 = dialog.PreferVst3Selected;
-                Send(new { categoryLanguage, modules = DisplayedModules });
+                Send(new { modules = DisplayedModules });
             }
-        } catch (Exception ex) { MessageBox.Show(this, ex.Message, "设置"); }
+        } catch (Exception ex) { MessageBox.Show(this, ex.Message, "Settings"); }
         finally { settingsWindow = null; }
     }
 }

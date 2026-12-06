@@ -1,4 +1,5 @@
 #include "Chain.h"
+#include "PanelTargets.h"
 #include "VectorPad.h"
 #include <map>
 #include <set>
@@ -17,6 +18,41 @@ AudioProcessorParameter* parameter(const Slot& slot, const String& key) {
     for (int i = 0; i < params.size(); ++i)
         if (Chain::parameterKey(slot, i) == key) return params[i];
     return nullptr;
+}
+struct PanelTarget {
+    int mod=-1;
+    var definition;
+    AudioProcessorParameter* hosted=nullptr;
+    BuiltinBinding binding;
+    const std::vector<PanelChoice>& modes=panelModeChoices({});
+    StringArray choices() const {
+        if(hosted)return pluginPanelChoices(*hosted);
+        StringArray labels;
+        for(const auto& mode:modes)labels.add(mode.label);
+        if(binding.spec && binding.spec->scale==BuiltinControl::toggle){labels.add("Off");labels.add("On");}
+        return labels;
+    }
+    int selected(const Modulation& modulation,int count) const {
+        if(hosted)return jlimit(0,count-1,roundToInt(modulation.baseOf(hosted)*(count-1)));
+        if(!modes.empty())return panelModeIndex(definition,modes);
+        return builtinPanelBase(definition,binding)>=.5?1:0;
+    }
+};
+PanelTarget panelTarget(const Slots& slots,const var& layout,const var& widget){
+    const auto id=widget["node"].toString(),key=widget["key"].toString();
+    const int slot=slotIndex(slots,id);
+    if(slot>=0){PanelTarget target;target.hosted=parameter(*slots[slot],key);return target;}
+    for(int i=0;i<layout["mods"].size();++i){
+        const auto& node=layout["mods"][i];
+        if(node["id"].toString()!=id)continue;
+        const auto kind=node["kind"].toString();
+        return {i,node,nullptr,builtinBinding(node,key),panelModeChoices(key==panelModeKey(kind)?kind:String())};
+    }
+    return {};
+}
+Array<var> panelOptions(const StringArray& options){
+    Array<var> values;for(const auto& text:options)values.add(text);
+    return values;
 }
 var& controlById(var& layout, const String& id) {
     for (auto& control : *layout["controls"].getArray()) if (control["id"].toString() == id) return control;
@@ -49,14 +85,17 @@ void validatePanelBounds(const var& rect,int minimumHeight=80) {
         const bool size=std::strcmp(key,"width")==0 || std::strcmp(key,"height")==0;
         const double value=(double)v;
         require(number(v) && std::floor(value)==value && value>=(std::strcmp(key,"height")==0?minimumHeight:size?80:0) && value<=(size?4096:65536),
-                String::fromUTF8("控件位置或尺寸超出画布范围。"));
+                "Control position or size is outside the canvas bounds.");
     }
 }
 void validatePanelColour(const var& item) {
     if(!item.hasProperty("color"))return;
     const auto hex=item["color"].toString();
     require(item["color"].isString() && hex.length()==7 && hex.startsWithChar('#')
-            && hex.substring(1).containsOnly("0123456789abcdefABCDEF"),String::fromUTF8("控件颜色须为六位 RGB 色值。"));
+            && hex.substring(1).containsOnly("0123456789abcdefABCDEF"),"The control color must be a six-digit RGB hex value.");
+}
+void validatePanelNameVisibility(const var& item) {
+    require(!item.hasProperty("showName") || item["showName"].isBool(),"Invalid Panel name visibility.");
 }
 void prepareControlBounds(var& c,int index,int columns) {
     if(!c.hasProperty("bounds"))
@@ -92,17 +131,16 @@ var Chain::serialLayout(const Slots& slots) {
     return object({{"links", links}, {"positions", object({})}, {"controls", Array<var>{}}});
 }
 
-RoutePlan::RoutePlan(const Slots& slots, const var& model, int block,double rate,SampleBank* samples)
-    : modulation(slots,model,rate,samples),analysis(slots,model,rate),sampleRate(rate) {
+RoutePlan::RoutePlan(const Slots& slots, const var& model, int block,double rate,SampleBank* samples,const Modulation* previous,ImageBank* images)
+    : modulation(slots,model,rate,samples,previous,images),analysis(slots,model,rate),sampleRate(rate) {
     scopeWidth=jmax(1,roundToInt(rate*.008));
     const auto& links=model["links"];
     int out = (int) slots.size();
     const int nodeCount=out+1+modulation.size();
     for (const auto& slot : slots) nodeLatency.push_back(slot->fx->getLatencySamples());
-    std::vector<std::vector<int>> incoming(nodeCount),fromPorts(nodeCount),linkIndices(nodeCount);
+    std::vector<std::vector<int>> incoming(nodeCount),fromPorts(nodeCount),toPorts(nodeCount),linkIndices(nodeCount);
     std::vector<std::vector<float>> inputGains(nodeCount);
-    std::vector<bool> tapped(nodeCount);
-    std::set<std::tuple<int,int,int>> unique;
+    std::vector<bool> tapped(nodeCount), vcoConnected(nodeCount);
     require(links.isArray() && links.size() <= 16*nodeCount*nodeCount, "Invalid audio connections.");
     for (const auto& link : *links.getArray()) {
         auto from = link["from"].toString(), to = link["to"].toString();
@@ -110,12 +148,23 @@ RoutePlan::RoutePlan(const Slots& slots, const var& model, int block,double rate
         int dst = to == "OUT" ? out : audioNodeIndex(slots,model,to);
         require((src >= 0 || from == "IN") && dst >= 0 && src != dst, "Invalid audio ports.");
         require(dst>=out || !slots[dst]->type.isInstrument,"Instrument nodes take MIDI input.");
-        require(dst<=out || !modulation.player(dst-out-1),"Samplers take MIDI or Gate input.");
+        require(dst<=out || !modulation.isBuiltinInstrument(dst-out-1),"Built-in instruments do not take audio input.");
+        require(dst<=out || !modulation.imageScanner(dst-out-1),"Image Scanner has no audio input.");
         const int port=readOutputPort(link["fromPort"],src>out?utilityOutputs(model["mods"][src-out-1]):1);
+        const auto& inputPort=link["toPort"];
+        const double destPort=inputPort.isVoid()?0.:(double)inputPort;
+        const auto* module=dst>out?modulation.patchModule(dst-out-1):nullptr;
+        const int inputCount=dst>out && modulation.scannerProcessor(dst-out-1)?Scanner::inputCount
+            :1+(module?(int)module->type.monoInputs.size():0);
+        require((inputPort.isVoid() || number(inputPort)) && destPort==std::floor(destPort) && destPort>=0 && destPort<inputCount,
+                "Unknown audio input port.");
         fromPorts[dst].push_back(port);
-        require(unique.emplace(src,port,dst).second, "This audio connection already exists.");
+        toPorts[dst].push_back((int)destPort);
+        require(inputsByLink.emplace(std::make_tuple(from,port,to,(int)destPort),audioInputs.size()).second,
+                "This audio connection already exists.");
         incoming[dst].push_back(src);
         if(src>=0)tapped[src]=true;
+        if(src>out && port==1 && modulation.operatorSynth(src-out-1))vcoConnected[src]=true;
         float gain=1;
         if(link.hasProperty("gainDb")){
             const auto& db=link["gainDb"];
@@ -126,7 +175,10 @@ RoutePlan::RoutePlan(const Slots& slots, const var& model, int block,double rate
         linkIndices[dst].push_back((int)audioInputs.size());audioInputs.emplace_back();
     }
     for(int i=0;i<modulation.size();++i)
-        if(const int tap=modulation.audioTap(i);tap>=0)tapped[tap]=true;
+        if(const int tap=modulation.audioTap(i);tap>=0){
+            tapped[tap]=true;
+            if(tap>out && modulation.tapPort(i)==1 && modulation.operatorSynth(tap-out-1))vcoConnected[tap]=true;
+        }
     std::vector<int> modulationStages(modulation.size()),shaperControls;
     for(int i=0;i<modulation.size();++i){
         // Schedule the audio and modulation sides independently only when a Shaper's audio ports are in use.
@@ -142,20 +194,42 @@ RoutePlan::RoutePlan(const Slots& slots, const var& model, int block,double rate
     const int totalStages=nodeCount+(int)shaperControls.size();
     incoming.resize(totalStages);
     auto dependencies=incoming;
-    std::vector<std::vector<int>> midiIncoming(nodeCount);
+    std::vector<std::vector<MidiInput>> midiIncoming(nodeCount);
+    std::vector<bool> midiOutgoing(nodeCount);
+    // A MIDI source reads the host bus directly, without a visible IN cable.
+    midiThruOnly=modulation.size()>0 && model["modRoutes"].size()==0;
+    for(int i=0;i<modulation.size();++i){
+        if(modulation.isMidiSource(i))midiIncoming[out+1+i].push_back({-1,0});
+        else midiThruOnly=false;
+        if(modulation.isMidiEffect(i))midiEffectInput.ensureSize(4096);
+    }
     if (model.hasProperty("midiLinks")) {
         const auto& edges=model["midiLinks"];
-        require(edges.isArray() && edges.size()<=(out+1)*nodeCount,"Invalid MIDI connections.");
-        unique.clear();
+        int availablePorts=out+1;
+        for(int i=0;i<modulation.size();++i)availablePorts+=modulation.midiOutputCount(i);
+        require(edges.isArray() && edges.size()<=availablePorts*nodeCount,"Invalid MIDI connections.");
+        std::map<std::pair<int,int>,unsigned> routed;
         for(const auto& edge:*edges.getArray()){
             const String from=edge["from"].toString(),to=edge["to"].toString();
-            const int src=slotIndex(slots,from),dst=to=="OUT"?out:audioNodeIndex(slots,model,to);
-            require(from=="IN" || (src>=0 && slots[src]->fx->producesMidi()),"Invalid MIDI output.");
-            require(dst==out || (dst>out && modulation.player(dst-out-1)) ||
+            const int target=modulation.find(to);
+            const int dst=to=="OUT"?out:target>=0?out+1+target:slotIndex(slots,to);
+            int src=slotIndex(slots,from),ports=1;
+            if(src<0 && from!="IN"){
+                const int mod=modulation.find(from);
+                ports=mod<0?0:modulation.midiOutputCount(mod);
+                require(ports>0,"Invalid MIDI output.");
+                src=out+1+mod;
+            }else require(src<0 || slots[src]->fx->producesMidi(),"Invalid MIDI output.");
+            require(dst==out || (dst>out && (modulation.isBuiltinInstrument(dst-out-1) || modulation.isMidiEffect(dst-out-1))) ||
                     (dst>=0 && dst<out && (slots[dst]->type.isInstrument || slots[dst]->fx->acceptsMidi())),"Invalid MIDI input.");
-            require(src!=dst && unique.emplace(src,0,dst).second,"Invalid or duplicate MIDI connection.");
-            midiIncoming[dst].push_back(src);
+            const int port=readOutputPort(edge["fromPort"],ports);
+            const unsigned channels=port?1u<<(port-1):(ports>1?(1u<<(ports-1))-1u:1u);
+            auto& used=routed[{src,dst}];
+            require(src!=dst && (used&channels)==0,"Invalid or overlapping MIDI connection.");
+            used|=channels;
+            midiIncoming[dst].push_back({src,port});
             dependencies[dst].push_back(src);
+            if(src>=0)midiOutgoing[src]=true;
         }
     }
     modulation.dependencies(dependencies,modulationStages);
@@ -185,10 +259,19 @@ RoutePlan::RoutePlan(const Slots& slots, const var& model, int block,double rate
                 const auto& def=model["mods"][i-out-1];
                 const auto kind=def["kind"].toString();
                 if(isAudioUtility(kind) || kind=="audioMixer")stage.utility=std::make_unique<AudioUtility>(def,block,rate);
+                if(!stage.utility){
+                    stage.extra.resize((size_t)jmax(0,utilityOutputs(def)-1));
+                    for(auto& output:stage.extra)output.setSize(2,jmin(block,Modulation::quantum));
+                }
+                if(modulation.operatorSynth(i-out-1))stage.vcoConnected=vcoConnected[i] || analysis.listensToPort(i,1);
             }
             if(i<nodeCount){
-                for(int src:midiIncoming[i])stage.midiSources.push_back(src<0?-1:stageFor[src]);
-                if(!stage.midiSources.empty() || (i<out && slots[i]->fx->producesMidi()))stage.events.ensureSize(4096);
+                for(const auto& edge:midiIncoming[i])
+                    stage.midiSources.push_back({edge.source<0?-1:stageFor[edge.source],edge.port});
+                stage.midiOutputConnected=midiOutgoing[i];
+                if(i==out || !stage.midiSources.empty() || stage.midiOutputConnected
+                    || (i<out && (slots[i]->type.isInstrument || slots[i]->fx->acceptsMidi() || slots[i]->fx->producesMidi())))
+                    stage.events.ensureSize(4096);
             }
             for (int s : sources) {
                 Input edge;
@@ -196,6 +279,8 @@ RoutePlan::RoutePlan(const Slots& slots, const var& model, int block,double rate
                 audioInputs[linkIndices[i][ordinal]]={(int)stages.size(),(int)ordinal};
                 edge.gain.reset(rate,.005);edge.gain.setCurrentAndTargetValue(inputGains[i][ordinal]);
                 edge.fromPort=fromPorts[i][ordinal];
+                edge.toPort=toPorts[i][ordinal];
+                if(i>out && i<nodeCount && modulation.patchModule(i-out-1))edge.monoChannel=edge.toPort-1;
                 edge.source = s < 0 ? -1 : stageFor[s];
                 int samples = longest - (s < 0 ? 0 : arrival[s]);
                 delaySamples += (size_t) samples;
@@ -205,6 +290,13 @@ RoutePlan::RoutePlan(const Slots& slots, const var& model, int block,double rate
             }
             auto* fx = i < out && !slots[i]->bypass ? slots[i]->fx.get() : nullptr;
             int64 total = (int64) longest + (fx ? jmax(0,fx->getLatencySamples()) : 0);
+            if(i>out && i<nodeCount){
+                const int mod=i-out-1;
+                if(auto* warper=modulation.altWarperProcessor(mod))total+=warper->latency();
+                if(auto* macro=modulation.macroOsc(mod))total+=macro->latency();
+                if(auto* sat=modulation.saturatorProcessor(mod);sat && !modulation.bypassed(mod))total+=sat->latency();
+                if(modulation.imageScanner(mod))total+=ImageScanner::latencySamples;
+            }
             require(total <= std::numeric_limits<int>::max(), "Plug-in latency is too large.");
             arrival[i] = (int)total;
             stageFor[i] = (int) stages.size(); stages.push_back(std::move(stage));
@@ -212,17 +304,71 @@ RoutePlan::RoutePlan(const Slots& slots, const var& model, int block,double rate
         require(stages.size() > before, "Feedback loops are not supported.");
     }
     latency = arrival[out];
-    if(!midiIncoming[out].empty())midiOutput.ensureSize(4096);
+    midiOutput.ensureSize(4096);
+    if((bool)model["dryCompensation"])prepareDryCompensation(out,block,delaySamples);
+}
+
+void RoutePlan::prepareDryCompensation(int outputNode,int block,size_t delaySamples){
+    const auto isTimeEffect=[&](const Stage& stage){
+        const int index=stage.index-outputNode-1;
+        return index>=0 && index<modulation.size()
+            && (modulation.delayProcessor(index) || modulation.reverbProcessor(index));
+    };
+    std::vector<bool> reachesOutput(stages.size());
+    reachesOutput.back()=true;
+    // Trace the final time-effect routes through summing and gain stages. Other processors
+    // act as dry sources so compensation cannot bypass their processing.
+    for(size_t i=stages.size();i-- >0;){
+        if(!reachesOutput[i])continue;
+        for(const auto& edge:stages[i].inputs){
+            if(edge.source<0)continue;
+            const auto& source=stages[edge.source];
+            if(isTimeEffect(source) || (source.utility && (source.utility->kind=="audioMixer" || source.utility->kind=="gain")))
+                reachesOutput[edge.source]=true;
+        }
+    }
+    for(size_t i=0;i<stages.size();++i){
+        if(!reachesOutput[i])continue;
+        auto& stage=stages[i];
+        bool tracksDry=isTimeEffect(stage);
+        for(auto& edge:stage.inputs){
+            if(edge.source<0 || stages[edge.source].dry.getNumChannels()==0)continue;
+            tracksDry=true;
+            const int samples=edge.delay.getNumSamples();
+            if(samples==0)continue;
+            delaySamples+=2u*(size_t)samples;
+            require(delaySamples<=32u*1024u*1024u,"Parallel latency compensation exceeds available delay storage.");
+            edge.dryDelay.setSize(4,samples);edge.dryDelay.clear();
+        }
+        if(tracksDry)stage.dry.setSize(4,jmin(block,Modulation::quantum));
+    }
 }
 var RoutePlan::exportConnections(const Slots& slots) const {
     // Inputs refer to earlier stages in processing order. Only audio edges carry the main signal.
     std::vector<bool> fromInput(stages.size()), outputConnected(stages.size());
-    bool mainInputConnected = false;
+    bool mainInputConnected = false, internalAudioSource=false;
     std::vector<bool> midiReachable(stages.size());
     for (size_t i = 0; i < stages.size(); ++i) {
         const int node=stages[i].index;
         if(node>(int)slots.size() && node<=(int)slots.size()+modulation.size() && modulation.player(node-(int)slots.size()-1))fromInput[i]=true;
-        midiReachable[i]=std::any_of(stages[i].midiSources.begin(),stages[i].midiSources.end(),[&](int src){return src<0 || midiReachable[src];});
+        midiReachable[i]=std::any_of(stages[i].midiSources.begin(),stages[i].midiSources.end(),
+            [&](const MidiInput& edge){return edge.source<0 || midiReachable[edge.source];});
+        if(node>(int)slots.size() && node<=(int)slots.size()+modulation.size() && modulation.audioOsc(node-(int)slots.size()-1))fromInput[i]=midiReachable[i];
+        if(node>(int)slots.size() && node<=(int)slots.size()+modulation.size()){
+            const int mod=node-(int)slots.size()-1;
+            if(modulation.midiOutputCount(mod) && !modulation.isMidiEffect(mod) && !modulation.bypassed(mod))midiReachable[i]=true;
+            if(auto* macro=modulation.macroOsc(mod))
+                fromInput[i]=midiReachable[i] || modulation.hasVoiceTrigger(mod) || macro->parameters().mode==MacroOscillator::PlayMode::drone;
+            if(modulation.operatorSynth(mod))fromInput[i]=midiReachable[i] || modulation.hasVoiceTrigger(mod);
+            if(const auto* image=modulation.imageScanner(mod);image && !modulation.bypassed(mod)){
+                fromInput[i]=image->hasImage();
+                internalAudioSource|=fromInput[i];
+            }
+            if(const auto* module=modulation.patchModule(mod);module && !modulation.bypassed(mod)){
+                fromInput[i]=module->autonomous() || (module->type.instrument && midiReachable[i]);
+                internalAudioSource|=fromInput[i];
+            }
+        }
         if (node<(int)slots.size()){
             if(slots[node]->type.isInstrument && midiReachable[i])fromInput[i]=true;
             if(slots[node]->fx->producesMidi() && !slots[node]->fx->acceptsMidi())midiReachable[i]=true;
@@ -238,16 +384,18 @@ var RoutePlan::exportConnections(const Slots& slots) const {
         }
     }
     const int out = stageFor[slots.size()];
-    const bool blocked = !fromInput[out];
+    const bool midiOnly=stages[out].inputs.empty() && midiReachable[out];
+    const bool blocked = !fromInput[out] && !midiOnly;
     Array<var> issues;
     auto report = [&](const String& node, const String& label, const char* port) {
         issues.add(object({{"node",node},{"label",label},{"port",port}}));
     };
     const bool hasInstrument=std::any_of(slots.begin(),slots.end(),[](const auto& s){return s->type.isInstrument;});
-    bool hasSampler=false;
-    for(int i=0;i<modulation.size();++i)hasSampler|=modulation.player(i)!=nullptr;
-    if (!mainInputConnected && !hasInstrument && !hasSampler) report("IN", "IN", "output");
-    if (stages[out].inputs.empty()) report("OUT", "OUT", "input");
+    bool hasBuiltinInstrument=false;
+    for(int i=0;i<modulation.size();++i)hasBuiltinInstrument|=modulation.isBuiltinInstrument(i);
+    if (!midiOnly && !mainInputConnected && !hasInstrument && !hasBuiltinInstrument && !internalAudioSource)
+        report("IN", "IN", "output");
+    if (!midiOnly && stages[out].inputs.empty()) report("OUT", "OUT", "input");
     if (issues.isEmpty()) {
         std::vector<bool> toOutput(stages.size());
         if (blocked) {
@@ -273,13 +421,22 @@ var RoutePlan::exportConnections(const Slots& slots) const {
             if(i==(int)slots.size() || (mod>=0 && !modulation.hasAudioPorts(mod)))continue;
             const int stage=stageFor[i];
             if(mod>=0 && modulation.isShaper(mod) && stages[stage].inputs.empty() && !outputConnected[stage])continue;
-            const bool instrument=mod<0 && slots[i]->type.isInstrument;
+            const auto* module=mod>=0?modulation.patchModule(mod):nullptr;
+            const bool instrument=mod<0?slots[i]->type.isInstrument:modulation.audioOsc(mod) || modulation.macroOsc(mod)
+                || modulation.operatorSynth(mod) || (module && module->type.instrument);
             const auto& id=mod<0?slots[i]->id:modulation.id(mod);
             const auto label=mod<0?String(i+1).paddedLeft('0',2)+" · "+slots[i]->type.name:modulation.name(mod);
-            if(instrument && !midiReachable[stage])report(id,label,"midi");
-            if(!instrument && !(mod>=0 && modulation.player(mod)) && stages[stage].inputs.empty() && (!blocked || toOutput[stage]))
+            const bool standalone=module && module->autonomous();
+            const bool controlUsed=mod>=0 && (module || modulation.operatorSynth(mod) || modulation.imageScanner(mod))
+                && modulation.modulationOutputUsed(mod);
+            if(instrument && !midiReachable[stage] && !(module && controlUsed && !outputConnected[stage])
+                && !(mod>=0 && (modulation.macroOsc(mod) || modulation.operatorSynth(mod) || standalone) && fromInput[stage]))
+                report(id,label,"midi");
+            if(!instrument && !standalone && !(mod>=0 && (modulation.player(mod) || modulation.imageScanner(mod)))
+                && stages[stage].inputs.empty() && (!blocked || toOutput[stage]))
                 report(id,label,"input");
-            if (!outputConnected[stage] && (!blocked || fromInput[stage]))
+            if (!outputConnected[stage] && !controlUsed
+                && (!blocked || fromInput[stage]))
                 report(id,label,"output");
         }
     }
@@ -287,9 +444,10 @@ var RoutePlan::exportConnections(const Slots& slots) const {
 }
 var Chain::exportConnections() const {
     const ScopedLock guard(editLock);
+    const ScopedLock audio(lock);
     return plan->exportConnections(slots);
 }
-double RoutePlan::tailLength(const Slots& slots) const {
+double RoutePlan::tailLength(const Slots& slots,bool host) const {
     std::array<double,Chain::maxSlots+2*Modulation::maxNodes+1> tails{};
     for (size_t i=0;i<stages.size();++i) {
         const auto& stage=stages[i];
@@ -299,27 +457,52 @@ double RoutePlan::tailLength(const Slots& slots) const {
             tails[i]+=slots[stage.index]->fx->getTailLengthSeconds();
         const int mod=stage.index-(int)slots.size()-1;
         if(mod>=0 && mod<modulation.size() && modulation.player(mod) && !modulation.bypassed(mod))tails[i]=modulation.player(mod)->tail();
+        if(mod>=0 && mod<modulation.size() && modulation.audioOsc(mod) && !modulation.bypassed(mod))tails[i]=AnalogOscillator::releaseSeconds;
+        if(mod>=0 && mod<modulation.size() && modulation.macroOsc(mod) && !modulation.bypassed(mod))tails[i]=modulation.macroTail(mod);
+        if(mod>=0 && mod<modulation.size() && modulation.operatorSynth(mod) && !modulation.bypassed(mod))tails[i]=modulation.operatorTail(mod);
+        if(mod>=0 && mod<modulation.size() && modulation.delayProcessor(mod) && !modulation.bypassed(mod))tails[i]+=modulation.delayTail(mod,host);
+        if(mod>=0 && mod<modulation.size() && modulation.reverbProcessor(mod) && !modulation.bypassed(mod))tails[i]+=modulation.reverbTail(mod);
+        if(mod>=0 && mod<modulation.size() && modulation.phaseDispersionProcessor(mod) && !modulation.bypassed(mod))
+            tails[i]+=modulation.phaseDispersionTail(mod);
+        if(mod>=0 && mod<modulation.size() && !modulation.bypassed(mod))
+            if(auto* warper=modulation.altWarperProcessor(mod))tails[i]+=warper->tail();
+        if(mod>=0 && mod<modulation.size() && !modulation.bypassed(mod))
+            if(auto* module=modulation.patchModule(mod))tails[i]+=module->tail();
     }
     return tails[stages.size()-1];
 }
 
 void RoutePlan::inheritInputs(RoutePlan& previous){
-    for(size_t i=0;i<audioInputs.size();++i){
-        const auto [stage,port]=audioInputs[i];const auto [oldStage,oldPort]=previous.audioInputs[i];
+    if(sampleRate!=previous.sampleRate)return;
+    // Stage and link ordinals can change when an unrelated connection is edited.
+    auto oldLink=previous.inputsByLink.begin();
+    for(const auto& [link,index]:inputsByLink){
+        while(oldLink!=previous.inputsByLink.end() && oldLink->first<link)++oldLink;
+        if(oldLink==previous.inputsByLink.end())break;
+        if(oldLink->first!=link)continue;
+        const auto [stage,port]=audioInputs[index];
+        const auto [oldStage,oldPort]=previous.audioInputs[oldLink->second];
         auto& next=stages[stage].inputs[port];auto& old=previous.stages[oldStage].inputs[oldPort];
         const auto target=next.gain.getTargetValue();next.gain=old.gain;next.gain.setTargetValue(target);
         if(next.delay.getNumSamples()==old.delay.getNumSamples()){
             std::swap(next.delay,old.delay);next.cursor=old.cursor;
+            if(next.dryDelay.getNumSamples()==old.dryDelay.getNumSamples())
+                std::swap(next.dryDelay,old.dryDelay);
         }
     }
 }
-void RoutePlan::Input::mix(AudioBuffer<float>& dest, const AudioBuffer<float>& src, int offset, int count,bool observe) {
+void RoutePlan::Input::mix(AudioBuffer<float>& dest, const AudioBuffer<float>& src, int offset, int count, bool observe,
+                          AudioBuffer<float>* dry, const AudioBuffer<float>* sourceDry) {
     const int size = delay.getNumSamples();
     for (int done = 0; done < count;) {
         const int n=size?jmin(size-cursor,count-done):count;
         const float start=gain.getCurrentValue(),end=gain.skip(n);
-        for (int ch = 0; ch < 2; ++ch) {
-            const auto* samples=size?delay.getReadPointer(ch,cursor):src.getReadPointer(ch,offset+done);
+        const auto add=[&](AudioBuffer<float>& target,int channel,const float* samples){
+            if(start==end)target.addFrom(channel,done,samples,n,end);
+            else target.addFromWithRamp(channel,done,samples,n,start,end);
+        };
+        const auto read=[&](int ch){return size?delay.getReadPointer(ch,cursor):src.getReadPointer(ch,offset+done);};
+        const auto addAudio=[&](int ch,const float* samples){
             if(observe && !transmitting){
                 if(start==end && start!=0){
                     const auto range=FloatVectorOperations::findMinAndMax(samples,n);
@@ -329,15 +512,46 @@ void RoutePlan::Input::mix(AudioBuffer<float>& dest, const AudioBuffer<float>& s
                         transmitting=std::abs(samples[k]*(start+(end-start)*k/n))>PortActivity::floor;
                 }
             }
-            if(start==end)dest.addFrom(ch,done,samples,n,end);
-            else dest.addFromWithRamp(ch,done,samples,n,start,end);
-            if(size)delay.copyFrom(ch,cursor,src,ch,offset+done,n);
+            add(dest,ch,samples);
+            if(dry && !sourceDry)add(*dry,ch,samples);
+        };
+        if(monoChannel>=0){
+            std::array<float,Modulation::quantum> mono;
+            const auto* left=read(0);
+            const auto* right=read(1);
+            jassert(n<=(int)mono.size());
+            for(int i=0;i<n;++i)mono[(size_t)i]=.5f*(left[i]+right[i]);
+            addAudio(monoChannel,mono.data());
+        }else{
+            addAudio(0,read(0));
+            addAudio(1,read(1));
+        }
+        if(size)for(int ch=0;ch<2;++ch)delay.copyFrom(ch,cursor,src,ch,offset+done,n);
+        if(sourceDry){
+            for(int ch=0;ch<sourceDry->getNumChannels();++ch){
+                const auto* samples=size?dryDelay.getReadPointer(ch,cursor):sourceDry->getReadPointer(ch,done);
+                add(*dry,ch,samples);
+                if(size)dryDelay.copyFrom(ch,cursor,*sourceDry,ch,done,n);
+            }
         }
         done+=n;if(size)cursor=(cursor+n)%size;
     }
 }
 void RoutePlan::render(AudioBuffer<float>& audio, Slots& slots, MidiBuffer& midi, AudioPlayHead* head, int block,const std::function<void(int)>& advance,int remaining) {
     midiOutput.clear();
+    const MidiBuffer noMidi;
+    const auto collectMidi=[&](Stage& stage,int offset,int count){
+        for(const auto& edge:stage.midiSources){
+            if(edge.source<0)stage.events.addEvents(midi,offset,count,-offset);
+            else {
+                const auto& source=stages[edge.source].events;
+                if(edge.port==0)stage.events.addEvents(source,0,count,0);
+                else for(const auto event:source)
+                    if(event.getMessage().getChannel()==edge.port)
+                        stage.events.addEvent(event.data,event.numBytes,event.samplePosition);
+            }
+        }
+    };
     const bool observe=observeSamples>0, wires=observe && observeWires;
     if(observe){
         observeSamples=jmax(0,observeSamples-audio.getNumSamples());rendered=true;
@@ -374,7 +588,8 @@ void RoutePlan::render(AudioBuffer<float>& audio, Slots& slots, MidiBuffer& midi
         ModClock clock=start;
         AudioPlayHead* childHead=head;
         if(modded || advance){
-            count=jmin(count,Modulation::quantum-(modded?modulation.subOffset:0));
+            // A host MIDI cable alone must not split the block seen by every plug-in.
+            if(!midiThruOnly || advance)count=jmin(count,Modulation::quantum-(modded?modulation.subOffset:0));
             double elapsed=start.playing?offset/sampleRate:0;
             clock.beat+=elapsed*clock.bpm/60;clock.seconds+=elapsed;
             if(timing && timing->getIsLooping() && clock.playing){
@@ -409,55 +624,138 @@ void RoutePlan::render(AudioBuffer<float>& audio, Slots& slots, MidiBuffer& midi
         for (auto& stage : stages) {
             if(stage.modulationNode>=0){
                 const int index=stage.modulationNode,tap=modulation.audioTap(index);
-                const auto& input=tap<0?audio:stages[stageFor[tap]].output(modulation.tapPort(index));
-                const int begin=tap<0?offset:0;
-                modulation.renderNode(index,count,tap==-2?nullptr:input.getReadPointer(0,begin),tap==-2?nullptr:input.getReadPointer(1,begin),clock,0);
+                if(modulation.isMidiSource(index)){
+                    // Keep forwarding the original messages on bypass, including Note Off.
+                    stage.events.clear();
+                    collectMidi(stage,offset,count);
+                    modulation.renderMidiSource(index,count,stage.events,clock,observe?scopeWidth:0);
+                    if(wires)stage.activity.midi|=!stage.events.isEmpty();
+                    continue;
+                }else if(modulation.isMidiEffect(index)){
+                    stage.events.clear();
+                    collectMidi(stage,offset,count);
+                    midiEffectInput.swapWith(stage.events);
+                    stage.events.clear();
+                    modulation.renderPatchModule(index,stage.buffer,stage.extra,count,midiEffectInput,clock,
+                                                  &stage.events,offset==0 && releaseMidi);
+                    if(wires)stage.activity.midi|=!stage.events.isEmpty();
+                    continue;
+                }else if(modulation.patchModule(index)){
+                    auto* output=stage.midiOutputConnected?&stage.events:nullptr;
+                    if(output)output->clear();
+                    modulation.renderPatchModule(index,stage.buffer,stage.extra,count,noMidi,clock,output,offset==0 && releaseMidi);
+                    if(output && wires && !output->isEmpty()){
+                        stage.activity.midi=true;
+                        for(const auto event:*output)
+                            if(const int channel=event.getMessage().getChannel();channel>0)
+                                stage.activity.midiChannels|=uint16_t(1u<<(channel-1));
+                    }
+                }else{
+                    const auto& input=tap<0?audio:stages[stageFor[tap]].output(modulation.tapPort(index));
+                    const int begin=tap<0?offset:0;
+                    modulation.renderNode(index,count,tap==-2?nullptr:input.getReadPointer(0,begin),tap==-2?nullptr:input.getReadPointer(1,begin),clock,0);
+                }
                 if(observe)modulation.collectScope(index,count,scopeWidth);
                 continue;
             }
+            const int modIndex=stage.index-(int)slots.size()-1;
+            auto* scanner=modIndex>=0?modulation.scannerProcessor(modIndex):nullptr;
+            auto* dry=stage.dry.getNumChannels()?&stage.dry:nullptr;
+            if(dry)dry->clear(0,count);
             if(stage.buffer.getNumChannels()){
                 // Keep the preallocated storage. Mix only L/R; every other enabled input receives silence.
                 if(stage.index<(int)slots.size())
                     stage.buffer.setSize(stage.buffer.getNumChannels(),count,false,false,true);
                 stage.buffer.clear(0,count);
+                if(scanner)scanner->clearInputs(count);
                 for(auto& input:stage.inputs){
                     const bool external=input.source<0;
-                    input.mix(stage.buffer,external?audio:stages[input.source].output(input.fromPort),external?offset:0,count,wires);
+                    auto& destination=scanner?scanner->input(input.toPort):stage.buffer;
+                    const auto* sourceDry=dry && !external && stages[input.source].dry.getNumChannels()?&stages[input.source].dry:nullptr;
+                    input.mix(destination,external?audio:stages[input.source].output(input.fromPort),external?offset:0,count,wires,dry,sourceDry);
                 }
             }
             if(stage.index>(int)slots.size()){
-                const int index=stage.index-(int)slots.size()-1;
+                const int index=modIndex;
                 const bool shaper=modulation.isShaper(index);
-                if(modulation.bypassed(index)){
+                const bool fm=modulation.operatorSynth(index)!=nullptr;
+                const bool image=modulation.imageScanner(index)!=nullptr;
+                for(auto& output:stage.extra)output.clear(0,count);
+                if(auto* module=modulation.patchModule(index)){
+                    if(module->type.instrument){
+                        stage.events.clear();
+                        // install() already discards voices when their MIDI path changes.
+                        // A later reset here would eat a manual strike before the first block.
+                        collectMidi(stage,offset,count);
+                        if(wires)stage.activity.midi|=!stage.events.isEmpty();
+                    }
+                    modulation.renderPatchModule(index,stage.buffer,stage.extra,count,stage.events,clock);
+                }else if(scanner){
+                    modulation.renderScanner(index,stage.buffer,count,observe);
+                }else if(modulation.altWarperProcessor(index)){
+                    modulation.renderAltWarper(index,stage.buffer,count);
+                }else if(modulation.phaseDispersionProcessor(index)){
+                    modulation.renderPhaseDispersion(index,stage.buffer,count);
+                }else if(image){
+                    modulation.renderImageScanner(index,stage.buffer,count,clock,observe);
+                }else if(modulation.bypassed(index)){
                     // A bypassed splitter carries the dry stereo signal on its first port only.
                     if(stage.utility)for(auto& output:stage.utility->extra)output.clear(0,count);
-                }else if(auto* player=modulation.player(index)){
+                    if(fm)modulation.renderOperator(index,stage.buffer,stage.extra.front(),count,stage.events,clock,false);
+                }else if(modulation.isBuiltinInstrument(index)){
                     stage.events.clear();
-                    if(offset==0 && releaseMidi)player->reset();
-                    for(int src:stage.midiSources){
-                        if(src<0)stage.events.addEvents(midi,offset,count,-offset);
-                        else stage.events.addEvents(stages[src].events,0,count,0);
+                    collectMidi(stage,offset,count);
+                    if(modulation.audioOsc(index)){
+                        modulation.renderOsc(index,stage.buffer,count,stage.events);
+                    }else if(modulation.macroOsc(index)){
+                        modulation.renderMacroOsc(index,stage.buffer,stage.extra.front(),count,stage.events,clock);
+                    }else if(fm){
+                        modulation.renderOperator(index,stage.buffer,stage.extra.front(),count,stage.events,clock,stage.vcoConnected);
+                    }else{
+                        auto* player=modulation.player(index);
+                        if(offset==0 && releaseMidi)player->reset();
+                        modulation.renderSampler(index,stage.buffer,count,stage.events,clock);
+                        if(observe)modulation.scope(index).position=player->playhead();
                     }
-                    modulation.renderSampler(index,stage.buffer,count,stage.events,clock);
-                    if(observe)modulation.scope(index).position=player->playhead();
                     if(wires)stage.activity.midi|=!stage.events.isEmpty();
+                }else if(modulation.saturatorProcessor(index)){
+                    modulation.renderSaturator(index,stage.buffer,count);
+                }else if(modulation.eqProcessor(index)){
+                    modulation.renderEQ(index,stage.buffer,count);
+                }else if(modulation.reverbProcessor(index) || modulation.delayProcessor(index)){
+                    std::array<float,Modulation::quantum> dryGains;
+                    auto* gains=dry?dryGains.data():nullptr;
+                    if(modulation.reverbProcessor(index))modulation.renderReverb(index,stage.buffer,count,gains);
+                    else modulation.renderDelay(index,stage.buffer,count,clock,gains);
+                    if(dry)for(int ch=0;ch<2;++ch){
+                        auto* remaining=dry->getWritePointer(ch);
+                        auto* removed=dry->getWritePointer(ch+2);
+                        for(int i=0;i<count;++i){
+                            const float next=remaining[i]*dryGains[i];
+                            removed[i]+=remaining[i]-next;
+                            remaining[i]=next;
+                        }
+                    }
+                }else if(modulation.isFilter(index)){
+                    modulation.renderFilter(index,stage.buffer,count);
                 }else if(stage.utility){
-                    stage.utility->process(stage.buffer,count);
-                    modulation.applyVca(index,stage.buffer,count);
+                    stage.utility->process(stage.buffer,count,dry);
+                    modulation.applyVca(index,stage.buffer,count,dry);
                 }
                 else if(shaper && !stage.inputs.empty())modulation.renderShaperAudio(index,stage.buffer,count);
                 float peak=0;
-                const int ports=stage.utility?1+(int)stage.utility->extra.size():1;
+                const int ports=stage.outputCount();
                 for(int p=0;p<ports;++p){
                     const auto& output=stage.output(p);
                     if(!shaper || wires){
-                        const float magnitude=output.getMagnitude(0,count);
+                        const float magnitude=scanner?jmax(output.getMagnitude(0,0,count),output.getMagnitude(1,0,count)):output.getMagnitude(0,count);
                         peak=jmax(peak,magnitude);
                         if(wires)stage.activity.peaks[p]=jmax(stage.activity.peaks[p],magnitude);
                     }
                     if(analysis.active())analysis.process(stage.index,output,0,count,p);
                 }
-                if(!shaper)modulation.reportAudioPeak(index,peak);
+                if((fm || image || modulation.patchModule(index)) && observe)modulation.collectScope(index,count,scopeWidth);
+                if(!shaper && !fm && !image && !modulation.patchModule(index))modulation.reportAudioPeak(index,peak);
                 continue;
             }
             stage.events.clear();
@@ -469,12 +767,10 @@ void RoutePlan::render(AudioBuffer<float>& audio, Slots& slots, MidiBuffer& midi
                     stage.events.addEvent(MidiMessage::allNotesOff(ch),0);
                 }
             if(!output)slots[stage.index]->resetMidi=false;
-            for(int src:stage.midiSources){
-                if(src<0) stage.events.addEvents(midi,offset,count,-offset);
-                else stage.events.addEvents(stages[src].events,0,count,0);
-            }
+            collectMidi(stage,offset,count);
             if (stage.index == (int) slots.size()) {
                 midiOutput.addEvents(stage.events,0,count,offset);
+                if(dry)for(int ch=0;ch<2;++ch)stage.buffer.addFrom(ch,0,*dry,ch+2,0,count);
                 for (int ch=0; ch<2; ++ch) audio.copyFrom(ch,offset,stage.buffer,ch,0,count);
             } else if (auto& slot = slots[stage.index]; !slot->bypass) {
                 const bool mono=slot->type.isInstrument && slot->fx->getTotalNumOutputChannels()==1;
@@ -509,6 +805,7 @@ void RoutePlan::render(AudioBuffer<float>& audio, Slots& slots, MidiBuffer& midi
 bool Chain::prepareLayout(const Slots& nodes, var& model, bool restoring) {
     bool migratedRange=false;
     Modulation::completeDefinitions(model);
+    require(!model.hasProperty("dryCompensation") || model["dryCompensation"].isBool(),"Invalid Dry Compensation setting.");
     auto* positions = model["positions"].getDynamicObject();
     require(positions && model["controls"].isArray(), "Invalid patch layout.");
     if(model.hasProperty("editorScales")){
@@ -532,6 +829,41 @@ bool Chain::prepareLayout(const Slots& nodes, var& model, bool restoring) {
         for (auto key : {"x","y"}) require(number(prop.value[key]) && std::abs((double)prop.value[key])<=65536, "Invalid node position.");
     }
     std::set<String> ids;
+    if(model.hasProperty("panelWidgets")){
+        const auto* widgets=model["panelWidgets"].getArray();
+        require(widgets && widgets->size()<=128,"Invalid Panel component collection.");
+        for(const auto& item:*widgets){
+            const auto id=item["id"].toString(),kind=item["kind"].toString();
+            require(item["id"].isString() && id.trim().isNotEmpty() && ids.insert(id).second &&
+                    item["name"].isString() && item["name"].toString().trim().isNotEmpty(),"Invalid Panel component.");
+            validatePanelBounds(item["bounds"],kind=="modulationScope"?74:50);validatePanelColour(item);
+            validatePanelNameVisibility(item);
+            if(kind=="snapshotBar"){
+                auto* entries=item["snapshots"].getArray();std::set<String> unique;
+                require(entries && entries->size()<=8,"Invalid Snapshot Bar entries.");
+                for(const auto& entry:*entries)require(entry.isString() && entry.toString().isNotEmpty() && unique.insert(entry.toString()).second,"Invalid Snapshot Bar entry.");
+            }else if(kind=="snapshotMorph"){
+                require(item["a"].isString() && item["b"].isString() && number(item["value"]) &&
+                        (double)item["value"]>=0. && (double)item["value"]<=1.,"Invalid Snapshot Morph settings.");
+            }else if(kind=="modulationScope"){
+                const auto source=item["source"].toString();
+                require(item["source"].isString(),"Invalid Modulation Scope source.");
+                bool available=source.isEmpty();
+                if(auto* mods=model["mods"].getArray())for(const auto& mod:*mods){
+                    const auto type=mod["kind"].toString();
+                    if(mod["id"].toString()!=source)continue;
+                    const auto* module=patchModuleType(type);
+                    available=module?module->values.size()!=0:type!="trigger" && (!hasBuiltinAudioPorts(type) || Modulation::isShaperKind(type) || type=="operatorFm" || type=="imageScanner");
+                    if(available)Modulation::valuePort(mod,item["sourcePort"]);
+                }
+                require(available,"Unknown Modulation Scope source.");
+            }else{
+                require((kind=="modeSelector" || kind=="parameterReadout") && item["node"].isString() && item["key"].isString(),"Invalid Panel parameter binding.");
+                require(!item.hasProperty("showBase") || item["showBase"].isBool(),"Invalid base value visibility.");
+                // A missing target (for example a removed EQ band) is an unbound display.
+            }
+        }
+    }
     if(model.hasProperty("mirrors")){
         const auto* mirrors=model["mirrors"].getArray();
         require(mirrors!=nullptr,"Invalid Sharingan collection.");
@@ -541,6 +873,7 @@ bool Chain::prepareLayout(const Slots& nodes, var& model, bool restoring) {
             bool exists=source.isEmpty() || slotIndex(nodes,source)>=0;
             if(auto* mods=model["mods"].getArray())for(const auto& mod:*mods)exists|=mod["id"].toString()==source;
             require(exists,"Unknown Sharingan source.");validatePanelBounds(m["bounds"]);
+            validatePanelNameVisibility(m);
         }
     }
     if(model.hasProperty("analyzers")){
@@ -550,13 +883,14 @@ bool Chain::prepareLayout(const Slots& nodes, var& model, bool restoring) {
             const auto id=m["id"].toString(),kind=m["kind"].toString(),source=m["source"].toString();
             require(m["id"].isString() && id.trim().isNotEmpty() && ids.insert(id).second
                     && m["name"].isString() && m["name"].toString().trim().isNotEmpty()
-                    && (kind=="peak" || kind=="monoPeak" || kind=="loudness" || kind=="oscilloscope" || kind=="spectrum"),"Invalid analyzer.");
+                    && (kind=="peak" || kind=="monoPeak" || kind=="loudness" || kind=="oscilloscope" || kind=="spectrum" || kind=="correlation"),"Invalid analyzer.");
             if(m.hasProperty("orientation") && (kind=="peak" || kind=="monoPeak" || kind=="loudness"))
                 require(m["orientation"]==var("vertical") || m["orientation"]==var("horizontal"),"Invalid meter orientation.");
             if(kind=="loudness")for(const char* key:{"showM","showS","showI"})
                 require(!m.hasProperty(key) || m[key].isBool(),"Invalid loudness reading visibility.");
             require(m["source"].isString() && (source.isEmpty() || source=="IN" || audioNodeIndex(nodes,model,source)>=0),"Unknown analyzer input.");
             validatePanelBounds(m["bounds"]);validatePanelColour(m);
+            validatePanelNameVisibility(m);
         }
     }
     if(model.hasProperty("texts")){
@@ -578,7 +912,7 @@ bool Chain::prepareLayout(const Slots& nodes, var& model, bool restoring) {
             const auto& id=region["id"];
             require(id.isString() && id.toString().trim().isNotEmpty() && ids.insert(id.toString()).second
                     && region["name"].isString() && region["name"].toString().trim().isNotEmpty(),
-                    String::fromUTF8("区域需要有效的名称和唯一标识。"));
+                    "A region needs a valid name and a unique ID.");
             validatePanelBounds(region["bounds"]);
             validatePanelColour(region);
         }
@@ -592,11 +926,12 @@ bool Chain::prepareLayout(const Slots& nodes, var& model, bool restoring) {
         require(type=="slider" || type=="button" || type=="knob" || type=="vector", "Unknown panel control type.");
         prepareControlBounds(c,index,legacyColumns);
         validatePanelColour(c);
+        validatePanelNameVisibility(c);
         auto* control=c.getDynamicObject();
         if(!c.hasProperty("autoName"))control->setProperty("autoName",stockControlName(c["name"].toString()).isNotEmpty());
-        require(c["autoName"].isBool(),String::fromUTF8("无效的控件命名方式。"));
+        require(c["autoName"].isBool(),"Invalid control naming mode.");
         if(!c.hasProperty("defaultName"))control->setProperty("defaultName",c["name"].toString());
-        require(c["defaultName"].isString() && c["defaultName"].toString().trim().isNotEmpty(),String::fromUTF8("缺少控件的默认名称。"));
+        require(c["defaultName"].isString() && c["defaultName"].toString().trim().isNotEmpty(),"The control is missing its default name.");
         if((bool)c["autoName"]){
             const auto stock=stockControlName(c["defaultName"].toString());
             if(stock.isNotEmpty())control->setProperty("defaultName",stock);
@@ -609,10 +944,10 @@ bool Chain::prepareLayout(const Slots& nodes, var& model, bool restoring) {
             auto mode = c["buttonMode"].toString();
             require(type=="button" && (mode=="toggle" || mode=="trigger"), "Invalid button mode.");
         }
-        require(number(c["min"]) && number(c["max"]) && number(c["value"]), "请输入有效的控件数值。");
+        require(number(c["min"]) && number(c["max"]) && number(c["value"]), "Enter a valid control value.");
         double lo=c["min"], hi=c["max"], value=c["value"];
-        require(lo<hi && std::isfinite(hi-lo) && value>=lo && value<=hi, "最小值必须小于最大值，当前值须位于范围内。");
-        require(type!="button" || value==lo || value==hi, "按钮值须为关闭值或开启值。");
+        require(lo<hi && std::isfinite(hi-lo) && value>=lo && value<=hi, "Minimum must be below Maximum, and the current value must be within that range.");
+        require(type!="button" || value==lo || value==hi, "The button value must match its Off or On value.");
         if(type!="vector"){
             // Older presets had arbitrary units and inferred polarity from the endpoints.
             if(!c.hasProperty("bipolar"))control->setProperty("bipolar",lo<0.);
@@ -643,7 +978,8 @@ bool Chain::prepareLayout(const Slots& nodes, var& model, bool restoring) {
             auto* target=i>=0?parameter(*nodes[i],key):nullptr;
             require(binding.spec || target,"The mapped parameter is unavailable.");
             const auto savedLabel=m["label"].toString();
-            if(savedLabel.trim().isEmpty() || (binding.spec && key=="index" && isLegacyWavetablePositionLabel(savedLabel))){
+            const bool oldOscTune=binding.spec && key=="tune" && savedLabel=="Tune" && binding.spec->supports("osc");
+            if(savedLabel.trim().isEmpty() || oldOscTune || (binding.spec && key=="index" && isLegacyWavetablePositionLabel(savedLabel))){
                 const auto label=binding.spec?binding.spec->label(binding.element):target->getName(96);
                 m.getDynamicObject()->setProperty("label",label.isEmpty()?key:label);
             }
@@ -667,6 +1003,7 @@ bool Chain::prepareLayout(const Slots& nodes, var& model, bool restoring) {
                     group["name"].isString() && group["name"].toString().trim().isNotEmpty() &&
                     (type=="slider" || type=="knob" || type=="button"),"Invalid panel control group.");
             validatePanelBounds(group["bounds"]);
+            validatePanelNameVisibility(group);
             const auto* members=group["members"].getArray();
             require(members && (members->size()==2 || members->size()==4),"Expected two or four control channels.");
             for(const auto& member:*members){
@@ -678,7 +1015,8 @@ bool Chain::prepareLayout(const Slots& nodes, var& model, bool restoring) {
     }
     return migratedRange;
 }
-void Chain::installPlan(std::unique_ptr<RoutePlan> next,var& model,bool restoring) {
+void Chain::installPlan(std::unique_ptr<RoutePlan> next,var& model,PlanInstall reason) {
+    const bool restoring=reason==PlanInstall::restore;
     const ScopedLock guard(lock);
     if(plan){
         next->releaseMidi=plan->releaseMidi || restoring || JSON::toString(layout["midiLinks"])!=JSON::toString(model["midiLinks"]);
@@ -696,28 +1034,117 @@ void Chain::installPlan(std::unique_ptr<RoutePlan> next,var& model,bool restorin
             }
     }
     if(plan && !restoring)plan->modulation.restoreRemoved(next->modulation);
+    if(plan && reason==PlanInstall::liveEdit)next->inheritInputs(*plan);
     plan.swap(next);
 }
-void Chain::rebuild() { installPlan(std::make_unique<RoutePlan>(slots,layout,blockSize,sampleRate,&samples),layout); }
-void Chain::editPatch(var next, const String& changedControl) {
+void Chain::rebuild(PlanInstall reason) {
+    installPlan(std::make_unique<RoutePlan>(slots,layout,blockSize,sampleRate,&samples,nullptr,&images),layout,reason);
+}
+namespace {
+struct BuiltinEdit {int index; BuiltinBinding binding; double value;};
+
+bool collectBuiltinEdits(const var& previous,const var& next,std::vector<BuiltinEdit>& edits){
+    if(!previous.isArray() || !next.isArray() || previous.size()!=next.size())return false;
+    for(int i=0;i<next.size();++i){
+        const auto& before=previous[i];const auto& after=next[i];
+        if(JSON::toString(before)==JSON::toString(after))continue;
+        const auto kind=before["kind"].toString();
+        if(before["kind"]!=after["kind"] || (kind!="phaseDispersion" && !patchModuleType(kind)))return false;
+        auto comparison=after.clone();
+        auto* object=comparison.getDynamicObject();
+        for(const auto& entry:after.getDynamicObject()->getProperties()){
+            const auto& key=entry.name;
+            const auto& candidate=entry.value;
+            if(candidate.equalsWithSameType(before[key]))continue;
+            if(key.toString().startsWith("traceUnipolar"))return false;
+            const auto binding=builtinBinding(after,key.toString());
+            if(!binding.spec)return false;
+            object->setProperty(key,before[key]);
+            const double value=candidate;
+            const auto& spec=*binding.spec;
+            const auto validType=spec.scale==BuiltinControl::toggle?candidate.isBool():number(candidate);
+            require(validType && value>=spec.low && value<=spec.high
+                && (spec.scale!=BuiltinControl::integer || value==std::floor(value)),
+                "Invalid module parameter: "+key.toString());
+            edits.push_back({i,binding,value});
+        }
+        if(JSON::toString(before)!=JSON::toString(comparison))return false;
+    }
+    return true;
+}
+}
+void Chain::editPatch(var next, const String& changedControl,const var& newInstrument) {
     const ScopedLock edit(editLock);
+    // Only explicit add operations request a cable. Undo, recall and manual edits keep their exact graph.
+    if(newInstrument.isObject())connectInstrument(next,newInstrument["id"].toString(),newInstrument["midiPosition"]);
+    // Persisted EQ targets address numbered slots, never positions in the visible list.
+    // Remove obsolete targets in the same edit as deleting or retyping a band.
+    if(auto* mods=next["mods"].getArray())for(const auto& m:*mods){
+        if(m["kind"].toString()!="eq" || !m["bands"].isArray())continue;
+        const auto nodeId=m["id"].toString();
+        const int old=plan->modulation.find(nodeId);
+        if(old<0 || !plan->modulation.eqProcessor(old))continue;
+        const auto& before=layout["mods"][old];
+        for(int slot=0;slot<4;++slot){
+            const auto* prior=eqBand(before,slot);const auto* now=eqBand(m,slot);
+            if(!prior || (now && prior->getProperty("type","bell")==now->getProperty("type","bell")))continue;
+            for(const auto& spec:builtinControls){
+                if(!spec.bandParameter() || !spec.activeForBand(*prior) || (now && spec.activeForBand(*now)))continue;
+                const auto key=eqBandKey(slot,spec.key);
+                auto remove=[&](var& array,const char* destination){
+                    if(auto* rows=array.getArray())rows->removeIf([&](const var& row){return row[destination]==m["id"] && row["key"]==var(key);});
+                };
+                var routes=next["modRoutes"],bases=next["modBases"];remove(routes,"to");remove(bases,"node");
+                if(auto* controls=next["controls"].getArray())for(const auto& c:*controls){var maps=c["maps"];remove(maps,"node");}
+            }
+        }
+    }
     prepareLayout(slots,next);
-    if (changedControl.isNotEmpty()) controlById(next,changedControl);
+    if(changedControl.isNotEmpty()){
+        auto& control=controlById(next,changedControl);
+        const auto type=control["type"].toString();
+        if(type=="slider" || type=="knob"){
+            const auto& previous=*layout["controls"].getArray();
+            const auto prior=std::find_if(previous.begin(),previous.end(),[&](const var& c){
+                return c["id"]==control["id"] && c["type"]==control["type"];
+            });
+            if(prior!=previous.end() && (*prior)["bipolar"]!=control["bipolar"]){
+                // Convert the current position, including automation newer than the editor's copy.
+                const double oldMin=(*prior)["min"],oldMax=(*prior)["max"],oldValue=(*prior)["value"];
+                const double lo=control["min"],hi=control["max"];
+                const double position=(oldValue-oldMin)/(oldMax-oldMin);
+                control.getDynamicObject()->setProperty("value",jlimit(lo,hi,lo+position*(hi-lo)));
+            }
+        }
+    }
     std::unique_ptr<RoutePlan> replacement;
-    static constexpr const char* graphKeys[]={"links","midiLinks","mods","modRoutes","bpm"};
-    const bool graphChanged=std::any_of(std::begin(graphKeys),std::end(graphKeys),[&](const char* key){
+    static constexpr const char* graphKeys[]={"links","midiLinks","modRoutes","bpm","dryCompensation"};
+    bool graphChanged=std::any_of(std::begin(graphKeys),std::end(graphKeys),[&](const char* key){
         return JSON::toString(next[key])!=JSON::toString(layout[key]);
     });
-    if(graphChanged || Analysis::routingChanged(layout,next) || (next["mods"].size()>0 && panelGates(next)!=panelGates(layout)))
-        replacement=std::make_unique<RoutePlan>(slots,next,blockSize,sampleRate,&samples);
+    std::vector<BuiltinEdit> builtinEdits;
+    if(!graphChanged && JSON::toString(next["mods"])!=JSON::toString(layout["mods"]))
+        graphChanged=!collectBuiltinEdits(layout["mods"],next["mods"],builtinEdits);
+    const auto panelSources=[](const var& patch){
+        std::set<std::tuple<String,String,int>> sources;
+        if(auto* widgets=patch["panelWidgets"].getArray())for(const auto& w:*widgets){
+            const auto kind=w["kind"].toString();
+            if(kind=="modulationScope" && w["source"].toString().isNotEmpty())sources.emplace(kind,w["source"].toString(),(int)w["sourcePort"]);
+            if(kind=="modeSelector" && w["key"].toString()=="mode")sources.emplace(kind,w["node"].toString(),0);
+        }
+        return sources;
+    };
+    if(graphChanged || Analysis::routingChanged(layout,next) || panelSources(layout)!=panelSources(next) ||
+       (next["mods"].size()>0 && panelGates(next)!=panelGates(layout)))
+        replacement=std::make_unique<RoutePlan>(slots,next,blockSize,sampleRate,&samples,&plan->modulation,&images);
     else plan->modulation.bindPanel(next);
-    const auto& before=layout["links"];const auto& after=next["links"];
-    bool sameInputs=replacement && before.size()==after.size();
-    for(int i=0;sameInputs && i<after.size();++i)
-        sameInputs=before[i]["from"]==after[i]["from"] && before[i]["to"]==after[i]["to"] && (int)before[i]["fromPort"]==(int)after[i]["fromPort"];
-    { const ScopedLock guard(lock);
-      if(sameInputs)replacement->inheritInputs(*plan);
-      if(replacement)installPlan(std::move(replacement),next);layout=std::move(next); }
+    {
+        const ScopedLock guard(lock);
+        if(replacement)installPlan(std::move(replacement),next);
+        else for(const auto& change:builtinEdits)
+            plan->applyBuiltin(change.index,change.binding,change.value,next["mods"][change.index]);
+        layout=std::move(next);
+    }
     if (changedControl.isNotEmpty()) setControl(changedControl,(double)controlById(layout,changedControl)["value"]);
 }
 void RoutePlan::applyBuiltin(int index,const BuiltinBinding& binding,double value,const var& definition){
@@ -728,7 +1155,7 @@ void RoutePlan::applyBuiltin(int index,const BuiltinBinding& binding,double valu
 static void applyControlValue(const Slots& nodes,var& model,var& c,double value,RoutePlan* plan=nullptr) {
     auto* modulation=plan?&plan->modulation:nullptr;
     double lo=c["min"], hi=c["max"];
-    require(std::isfinite(value) && value>=lo && value<=hi, "数值超出控件范围。");
+    require(std::isfinite(value) && value>=lo && value<=hi, "The value is outside the control range.");
     require(c["type"].toString()!="button" || value==lo || value==hi, "Invalid button state.");
     const int outputs=c["type"].toString()=="vector"?vectorOutputs(c["vectorMode"].toString()):0;
     for (const auto& m : *c["maps"].getArray()) {
@@ -804,6 +1231,10 @@ void Chain::applyRecallControl(const RecallBinding& b,double x,double y){
     }
     if(b.toggle)plan->modulation.panel(b.id,x>=.5);
 }
+void Chain::applyRecallPositions(const std::vector<RecallPosition>& positions){
+    const ScopedLock edit(editLock);const ScopedLock guard(lock);
+    for(const auto& position:positions)applyRecallControl(*position.binding,position.x,position.y);
+}
 Point<double> Chain::panelPosition(const String& id) const {
     const ScopedLock guard(editLock);
     for(const auto& c:*layout["controls"].getArray())if(c["id"].toString()==id)return {double(c["value"]),double(c["y"])};
@@ -835,7 +1266,107 @@ void Chain::refreshTiming() {
     }
 }
 void Chain::audition(const String& id,bool high){const ScopedLock guard(lock);plan->modulation.audition(id,high);}
+void Chain::strikePatchModule(const String& id,int port,float velocity){
+    require(std::isfinite(velocity) && velocity>=0.f && velocity<=1.f,"Invalid strike velocity.");
+    const ScopedLock guard(lock);
+    const auto index=plan->modulation.find(id);
+    auto* module=index>=0?plan->modulation.patchModule(index):nullptr;
+    require(module && port>=0 && port<(int)module->type.triggers.size(),"The trigger input is unavailable.");
+    if(!plan->modulation.bypassed(index))module->strike(port,velocity);
+}
+var Chain::drawPatchModule(const String& id,int lane,const var& stroke,float pressure){
+    const auto* values=stroke.getArray();
+    require(values && values->size()>=1 && values->size()<=256 && lane>=0 && lane<4
+        && std::isfinite(pressure) && pressure>=-2.f && pressure<=1.f,"Invalid Trace stroke.");
+    std::array<Point<float>,256> points;
+    for(int i=0;i<values->size();++i){
+        const auto& value=values->getReference(i);
+        const float x=(float)value["x"],y=(float)value["y"];
+        require(number(value["x"]) && number(value["y"]) && x>=0.f && x<=1.f && y>=-1.f && y<=1.f,
+                "Invalid Trace point.");
+        points[i]={x,y};
+    }
+    const ScopedLock edit(editLock);
+    {
+        const ScopedLock audio(lock);
+        const int index=plan->modulation.find(id);
+        auto* module=index>=0?plan->modulation.patchModule(index):nullptr;
+        require(module && module->type.kind==PatchModuleKind::trace,"The Trace lane is unavailable.");
+        for(int i=0;i<values->size();++i)module->draw(lane,points[jmax(0,i-1)],points[i],pressure);
+        auto& definition=layout["mods"].getArray()->getReference(index);
+        module->commitContent(definition);
+    }
+    return layout.clone();
+}
 var Chain::modStatus(){const ScopedLock guard(lock);return plan->modulation.status();}
+var Chain::saturatorPlot(const String& id){
+    const ScopedLock edit(editLock);const int index=plan->modulation.find(id);
+    auto* sat=index>=0?plan->modulation.saturatorProcessor(index):nullptr;
+    if(!sat)return {};
+    Saturator::Settings s;{const ScopedLock guard(lock);s=sat->settings();}
+    return sat->plot(s);
+}
+var Chain::oscPlot(const String& id){
+    const ScopedLock edit(editLock);const int index=plan->modulation.find(id);
+    const auto* osc=index>=0?plan->modulation.audioOsc(index):nullptr;
+    if(!osc)return {};
+    AnalogOscillator::Reading reading;
+    {const ScopedLock guard(lock);reading=osc->reading(false);}
+    return osc->plot(reading);
+}
+var Chain::macroOscStatus(const String& id){
+    const ScopedLock edit(editLock);const int index=plan->modulation.find(id);
+    const auto* macro=index>=0?plan->modulation.macroOsc(index):nullptr;
+    if(!macro)return {};
+    MacroOscillator::Reading reading;
+    {const ScopedLock guard(lock);reading=macro->reading(false);}
+    return MacroOscillator::status(reading);
+}
+var Chain::altWarperPlot(const String& id){
+    const ScopedLock edit(editLock);
+    const int index=plan->modulation.find(id);
+    const auto* warper=index>=0?plan->modulation.altWarperProcessor(index):nullptr;
+    if(!warper)return {};
+    AltWarper::Reading reading;
+    {const ScopedLock guard(lock);reading=warper->reading(false);}
+    return AltWarper::plot(reading);
+}
+var Chain::eqPlot(const String& id){
+    const ScopedLock edit(editLock);const int index=plan->modulation.find(id);
+    auto* eq=index>=0?plan->modulation.eqProcessor(index):nullptr;
+    if(!eq)return {};
+    ParametricEQ::Bands bands;{const ScopedLock guard(lock);bands=eq->settings();}
+    return eq->plot(bands);
+}
+var Chain::reverbPlot(const String& id){
+    const ScopedLock edit(editLock);const int i=plan->modulation.find(id);
+    auto* reverb=i>=0?plan->modulation.reverbProcessor(i):nullptr;
+    if(!reverb)return {};
+    StereoReverb::Settings settings;
+    {const ScopedLock guard(lock);settings=reverb->settings();}
+    return reverb->plot(settings);
+}
+var Chain::filterPlot(const String& id){
+    const ScopedLock edit(editLock);
+    const int index=plan->modulation.find(id);
+    auto* processor=index>=0?plan->modulation.filterProcessor(index):nullptr;
+    if(!processor)return {};
+    MultimodeFilter::Response settings;
+    {const ScopedLock guard(lock);settings=processor->response();}
+    return processor->plot(settings);
+}
+static PhaseDispersion::Response dispersionBaseResponse(double rate,const var& node){
+    return PhaseDispersion::response(rate,{(double)node["dispersionHz"],(double)node["dispersionAmount"],(double)node["pinch"]});
+}
+var Chain::phaseDispersionPlot(const String& id){
+    const ScopedLock edit(editLock);
+    const int index=plan->modulation.find(id);
+    auto* processor=index>=0?plan->modulation.phaseDispersionProcessor(index):nullptr;
+    if(!processor)return {};
+    PhaseDispersion::Response response;
+    {const ScopedLock guard(lock);response=dispersionBaseResponse(sampleRate,layout["mods"][index]);}
+    return processor->plot(response);
+}
 var Chain::graphStatus(bool wires){
     // Keep the plan stable, then release the audio lock before formatting the UI reply.
     const ScopedLock edit(editLock);
@@ -844,6 +1375,28 @@ var Chain::graphStatus(bool wires){
     std::vector<uint8_t> gates(scopes.size()),links(wires?graph.audioInputs.size():0);
     std::vector<PortActivity> sources(wires?1+graph.stages.size():0);
     std::vector<std::optional<SpectrumFollower::Display>> spectra(scopes.size());
+    std::vector<std::optional<MultimodeFilter::Response>> filters(scopes.size());
+    std::vector<std::optional<PhaseDispersion::Response>> dispersion(scopes.size());
+    std::vector<Modulation::ParameterMeter> parameterMeters;
+    if(wires)parameterMeters.reserve(graph.modulation.parameterTargetCount());
+    std::vector<double> delayMs(scopes.size());
+    std::vector<std::optional<Saturator::Settings>> saturators(scopes.size());
+    std::vector<std::optional<AnalogOscillator::Reading>> oscillators(scopes.size());
+    std::vector<std::optional<MacroOscillator::Reading>> macros(scopes.size());
+    std::vector<std::optional<OperatorSynth::Reading>> operators(scopes.size());
+    std::vector<std::optional<ParametricEQ::Bands>> eqs(scopes.size());
+    std::vector<std::optional<StereoReverb::Settings>> reverbs(scopes.size());
+    std::vector<std::pair<int,Scanner::Reading>> scanners;
+    std::vector<std::pair<int,ImageScanner::Reading>> imageScanners;
+    std::vector<std::pair<int,AltWarper::Reading>> warpers;
+    struct PatchReading {int index;ModuleReading display;std::pair<uint16_t,uint16_t> activity;};
+    std::vector<PatchReading> modules;
+    std::vector<std::pair<int,MidiSource::Reading>> midiSources;
+    for(int i=0;i<graph.modulation.size();++i)if(graph.modulation.isMidiSource(i))midiSources.emplace_back(i,MidiSource::Reading{});
+    for(int i=0;i<graph.modulation.size();++i)if(graph.modulation.scannerProcessor(i))scanners.emplace_back(i,Scanner::Reading{});
+    for(int i=0;i<graph.modulation.size();++i)if(graph.modulation.imageScanner(i))imageScanners.emplace_back(i,ImageScanner::Reading{});
+    for(int i=0;i<graph.modulation.size();++i)if(graph.modulation.altWarperProcessor(i))warpers.emplace_back(i,AltWarper::Reading{});
+    for(int i=0;i<graph.modulation.size();++i)if(graph.modulation.patchModule(i))modules.push_back({i,{},{}});
     bool rendered;
     {
         const ScopedLock guard(lock);
@@ -855,11 +1408,35 @@ var Chain::graphStatus(bool wires){
             auto& window=graph.modulation.scope((int)i);
             if(fresh)scopes[i]=window;else window.partial=0;
             spectra[i]=graph.modulation.spectrumPower((int)i);
+            if(auto* filter=graph.modulation.filterProcessor((int)i))filters[i]=filter->response();
+            if(auto* processor=graph.modulation.phaseDispersionProcessor((int)i))
+                dispersion[i]=rendered && !graph.modulation.bypassed((int)i)?processor->response():dispersionBaseResponse(sampleRate,layout["mods"][(int)i]);
+            if(auto* sat=graph.modulation.saturatorProcessor((int)i))saturators[i]=sat->settings();
+            if(auto* osc=graph.modulation.audioOsc((int)i))oscillators[i]=osc->reading(rendered);
+            if(auto* macro=graph.modulation.macroOsc((int)i))macros[i]=macro->reading(rendered && !graph.modulation.bypassed((int)i));
+            if(auto* op=graph.modulation.operatorSynth((int)i))operators[i]=op->reading(rendered && !graph.modulation.bypassed((int)i));
+            if(auto* eq=graph.modulation.eqProcessor((int)i))eqs[i]=eq->settings();
+            if(auto* reverb=graph.modulation.reverbProcessor((int)i))reverbs[i]=reverb->settings();
+            if(auto* delay=graph.modulation.delayProcessor((int)i))
+                delayMs[i]=1000*delay->seconds(graph.modulation.lastHostTempo?graph.modulation.lastTempo:graph.modulation.tempo);
             window.consumed();
             scopes[i].value=graph.modulation.level((int)i);
             gates[i]=graph.modulation.gateHigh((int)i);
         }
+        for(auto& [index,reading]:scanners)graph.modulation.readScanner(index,reading,fresh);
+        for(auto& [index,reading]:midiSources){
+            reading=graph.modulation.takeMidiReading(index);
+            if(!fresh || !rendered)reading.active.fill(false);
+        }
+        for(auto& [index,reading]:imageScanners)reading=graph.modulation.imageScanner(index)->reading();
+        for(auto& [index,reading]:warpers)reading=graph.modulation.altWarperProcessor(index)->reading(rendered);
+        for(auto& entry:modules){
+            entry.display=graph.modulation.patchModule(entry.index)->reading();
+            entry.activity=graph.modulation.takeModuleActivity(entry.index);
+            if(!fresh || !rendered)entry.activity={};
+        }
         if(wires){
+            graph.modulation.readBuiltinMeters(parameterMeters);
             sources[0]=std::exchange(graph.inputActivity,PortActivity{});
             for(size_t i=0;i<links.size();++i){
                 const auto [stage,port]=graph.audioInputs[i];
@@ -869,16 +1446,33 @@ var Chain::graphStatus(bool wires){
         }
     }
     auto levels=object({});
-    for(size_t i=0;i<scopes.size();++i){
-        const auto& s=scopes[i];Array<var> trace;trace.ensureStorageAllocated(s.available*2);
+    const auto traceData=[](const ScopeWindow& s){
+        Array<var> trace;trace.ensureStorageAllocated(s.available*2);
         for(int n=0;n<s.available;++n){
             const auto& bin=s.columns[(s.head-s.available+n+ScopeWindow::capacity)%ScopeWindow::capacity];
             trace.add(bin.low);trace.add(bin.high);
         }
+        return trace;
+    };
+    for(size_t i=0;i<scopes.size();++i){
+        const auto& s=scopes[i];
         auto reading=object({
             {"value",s.value},{"gate",gates[i]!=0},{"signal",s.signal},{"gatePulse",s.gate},
-            {"position",s.position},{"positionValue",s.positionValue},{"trace",trace}});
+            {"position",s.position},{"positionValue",s.positionValue},{"trace",traceData(s)}});
         if(s.textCycleStart)reading.getDynamicObject()->setProperty("textCycleStart",*s.textCycleStart);
+        if(delayMs[i]>0)reading.getDynamicObject()->setProperty("delayMs",delayMs[i]);
+        if(saturators[i])reading.getDynamicObject()->setProperty("saturatorPlot",graph.modulation.saturatorProcessor((int)i)->plot(*saturators[i]));
+        if(oscillators[i])reading.getDynamicObject()->setProperty("oscPlot",graph.modulation.audioOsc((int)i)->plot(*oscillators[i]));
+        if(macros[i])reading.getDynamicObject()->setProperty("macroOsc",MacroOscillator::status(*macros[i]));
+        if(operators[i])reading.getDynamicObject()->setProperty("operatorFm",graph.modulation.operatorSynth((int)i)->status(*operators[i]));
+        if(eqs[i])reading.getDynamicObject()->setProperty("eqPlot",graph.modulation.eqProcessor((int)i)->plot(*eqs[i]));
+        if(reverbs[i])reading.getDynamicObject()->setProperty("reverbPlot",graph.modulation.reverbProcessor((int)i)->plot(*reverbs[i]));
+        if(filters[i])reading.getDynamicObject()->setProperty("filterPlot",graph.modulation.filterProcessor((int)i)->plot(*filters[i]));
+        if(dispersion[i]){
+            const auto& node=layout["mods"][(int)i];
+            reading.getDynamicObject()->setProperty("phaseDispersionBase",Array<var>{node["dispersionHz"],node["dispersionAmount"],node["pinch"]});
+            reading.getDynamicObject()->setProperty("phaseDispersionPlot",graph.modulation.phaseDispersionProcessor((int)i)->plot(*dispersion[i]));
+        }
         if(spectra[i]){
             Array<var> bins;bins.ensureStorageAllocated(SpectrumFollower::columns);
             for(auto power:*spectra[i])bins.add(jlimit(0.,1.,1.+std::log10(std::max(1.e-12,double(power)))/8.));
@@ -886,6 +1480,47 @@ var Chain::graphStatus(bool wires){
             reading.getDynamicObject()->setProperty("maxHz",std::min(20000.,sampleRate*.5));
         }
         levels.getDynamicObject()->setProperty(graph.modulation.id((int)i),reading);
+    }
+    for(const auto& meter:parameterMeters){
+        auto* reading=levels[Identifier(graph.modulation.id(meter.node))].getDynamicObject();
+        auto meters=reading->getProperty("parameterMeters");
+        if(meters.isVoid()){
+            meters=object({});
+            reading->setProperty("parameterMeters",meters);
+        }
+        auto data=object({{"low",meter.low},{"high",meter.high},{"value",meter.value}});
+        if(meter.effectiveChoice)data.getDynamicObject()->setProperty("effectiveChoice",*meter.effectiveChoice);
+        meters.getDynamicObject()->setProperty(meter.key,data);
+    }
+    for(const auto& [index,scan]:scanners){
+        Array<var> inputs;
+        for(const auto& trace:scan.traces)inputs.add(traceData(trace));
+        int connectedInputs=0;
+        const auto& stage=graph.stages[graph.stageFor[slots.size()+1+index]];
+        for(const auto& input:stage.inputs)connectedInputs|=1<<input.toPort;
+        auto reading=object({{"position",scan.position},{"manualPosition",scan.manualPosition},
+            {"inputs",inputs},{"connectedInputs",connectedInputs}});
+        if(scan.modulationRange)reading.getDynamicObject()->setProperty("modulationRange",object({
+            {"low",scan.modulationRange->getStart()},{"high",scan.modulationRange->getEnd()}}));
+        levels[Identifier(graph.modulation.id(index))].getDynamicObject()->setProperty("scanner",reading);
+    }
+    for(const auto& [index,reading]:warpers)
+        levels[Identifier(graph.modulation.id(index))].getDynamicObject()->setProperty("altWarperPlot",AltWarper::plot(reading));
+    for(const auto& [index,scan]:imageScanners)
+        levels[Identifier(graph.modulation.id(index))].getDynamicObject()->setProperty("imageScanner",object({
+            {"x",scan.x},{"y",scan.y},{"lowX",scan.lowX},{"highX",scan.highX},{"lowY",scan.lowY},{"highY",scan.highY},
+            {"fastX",scan.fastX},{"fastY",scan.fastY}}));
+    for(const auto& [index,reading]:midiSources){
+        auto values=object({});
+        for(int port:graph.modulation.midiPorts(index))
+            values.getDynamicObject()->setProperty(String(port),object({{"value",reading.values[port]},{"active",reading.active[port]}}));
+        levels[Identifier(graph.modulation.id(index))].getDynamicObject()->setProperty("midiValues",values);
+    }
+    for(const auto& entry:modules){
+        auto* reading=levels[Identifier(graph.modulation.id(entry.index))].getDynamicObject();
+        reading->setProperty("patchModule",entry.display.asVar());
+        reading->setProperty("valueMask",(int)entry.activity.first);
+        reading->setProperty("gateMask",(int)entry.activity.second);
     }
     auto result=object({{"levels",levels},{"rendered",rendered}});
     if(wires){
@@ -896,6 +1531,7 @@ var Chain::graphStatus(bool wires){
             int mask=0;for(int p=0;p<16;++p)if(source.peaks[p]>PortActivity::floor)mask|=1<<p;
             if(!mask && !source.midi && !bands)return;
             auto port=object({{"audio",mask},{"midi",source.midi}});
+            if(source.midiChannels)port.getDynamicObject()->setProperty("midiChannels",(int)source.midiChannels);
             if(showPeak)port.getDynamicObject()->setProperty("peak",source.peaks[0]);
             if(bands){
                 Array<var> peaks;
@@ -906,7 +1542,7 @@ var Chain::graphStatus(bool wires){
         };
         add("IN",sources.front());
         for(size_t i=0;i<slots.size();++i)add(slots[i]->id,sources[1+i]);
-        for(int i=0;i<graph.modulation.size();++i)if(graph.modulation.hasAudioPorts(i)){
+        for(int i=0;i<graph.modulation.size();++i)if(graph.modulation.hasAudioPorts(i) || graph.modulation.midiOutputCount(i)){
             const auto stage=slots.size()+1+i;
             const auto& utility=graph.stages[graph.stageFor[stage]].utility;
             const int bands=utility && utility->kind=="bandSplit" ? 1+(int)utility->extra.size() : 0;
@@ -924,7 +1560,105 @@ var Chain::panelMeters(){
     for(const auto& c:*layout["controls"].getArray())if(c["type"].toString()=="vector"){
         readings.getDynamicObject()->setProperty(c["id"].toString(),object({{"x",c["value"]},{"y",c["y"]}}));
     }
+    if(auto* widgets=layout["panelWidgets"].getArray())for(const auto& item:*widgets){
+        const auto kind=item["kind"].toString();var reading;
+        if(kind=="modulationScope")reading=plan->modulation.panelTrace(item["source"].toString(),(int)item["sourcePort"],lock);
+        else if(kind=="snapshotMorph")reading=object({{"value",item["value"]},{"a",item["a"]},{"b",item["b"]}});
+        else if(kind=="modeSelector" || kind=="parameterReadout"){
+            const auto target=panelTarget(slots,layout,item);
+            if(kind=="modeSelector"){
+                const auto choices=target.choices();
+                if(!choices.isEmpty()){
+                    const ScopedLock guard(lock);
+                    reading=object({{"choices",panelOptions(choices)},{"selected",target.selected(plan->modulation,choices.size())},
+                        {"modeValue",target.hosted?var():target.definition.getProperty(Identifier(item["key"].toString()),{})}});
+                }
+            }else if(target.hosted){
+                double base,value;
+                {const ScopedLock guard(lock);base=plan->modulation.baseOf(target.hosted);value=target.hosted->getValue();}
+                reading=object({{"base",pluginPanelText(*target.hosted,base)},{"value",pluginPanelText(*target.hosted,value)}});
+            }else if(!target.modes.empty()){
+                const auto text=target.modes[(size_t)panelModeIndex(target.definition,target.modes)].label;
+                reading=object({{"base",text},{"value",text}});
+            }else if(target.binding.spec){
+                const auto base=builtinPanelBase(target.definition,target.binding);
+                double value;
+                {const ScopedLock guard(lock);value=plan->modulation.builtinPanelValue(target.mod,item["key"].toString(),base);}
+                reading=object({{"base",builtinPanelText(target.definition,*target.binding.spec,base)},
+                    {"value",builtinPanelText(target.definition,*target.binding.spec,value)}});
+            }
+        }
+        if(!reading.isVoid())readings.getDynamicObject()->setProperty(item["id"].toString(),reading);
+    }
     return readings;
+}
+var Chain::panelTargetParameters(const String& id,bool modesOnly) const {
+    const ScopedLock edit(editLock);
+    Array<var> parameters;
+    auto add=[&](const String& key,const String& name){ parameters.add(object({{"key",key},{"name",name}})); };
+    const int slot=slotIndex(slots,id);
+    if(slot>=0){
+        const auto& list=slots[slot]->fx->getParameters();
+        for(int i=0;i<list.size();++i)if(!modesOnly || !pluginPanelChoices(*list[i]).isEmpty())add(parameterKey(*slots[slot],i),list[i]->getName(96));
+    }else if(auto* mods=layout["mods"].getArray())for(const auto& node:*mods){
+        if(node["id"].toString()!=id)continue;
+        const auto kind=node["kind"].toString();
+        if(!panelModeChoices(kind).empty())add(panelModeKey(kind),kind=="osc"?"Waveform":"Mode");
+        for(const auto& spec:builtinControls)if(spec.supports(kind) && (!modesOnly || spec.scale==BuiltinControl::toggle)){
+            if(spec.bandParameter()){
+                for(int band=0;band<4;++band)if(const auto* b=eqBand(node,band);b && spec.activeForBand(*b))add(eqBandKey(band,spec.key),spec.label(band));
+            }else for(int i=0;i<spec.count(node);++i)add(spec.parameterKey(i),spec.label(i));
+        }
+        break;
+    }
+    return parameters;
+}
+var Chain::panelAutomationControls() const {
+    const ScopedLock edit(editLock);
+    auto models=layout["controls"].clone();
+    if(auto* widgets=layout["panelWidgets"].getArray())for(const auto& item:*widgets){
+        if(item["kind"].toString()!="modeSelector")continue;
+        const auto target=panelTarget(slots,layout,item);const auto choices=target.choices();
+        if(choices.isEmpty())continue;
+        const ScopedLock guard(lock);
+        models.getArray()->add(object({{"id",item["id"]},{"name",item["name"]},{"type","selector"},{"min",0},
+            {"max",choices.size()-1},{"value",target.selected(plan->modulation,choices.size())},{"choices",panelOptions(choices)}}));
+    }
+    return models;
+}
+void Chain::setPanelMode(const String& id,int choice){
+    const ScopedLock edit(editLock);
+    auto* widgets=layout["panelWidgets"].getArray();
+    if(!widgets)return;
+    for(const auto& item:*widgets){
+        if(item["id"].toString()!=id || item["kind"].toString()!="modeSelector")continue;
+        const auto target=panelTarget(slots,layout,item);
+        int steps=(int)target.modes.size();
+        if(target.hosted && target.hosted->isDiscrete())steps=target.hosted->getNumSteps();
+        if(target.binding.spec && target.binding.spec->scale==BuiltinControl::toggle)steps=2;
+        require(steps>=2 && steps<=16 && isPositiveAndBelow(choice,steps),"Mode Selector target is unavailable.");
+        const ScopedLock guard(lock);
+        if(target.selected(plan->modulation,steps)==choice)return;
+        if(target.hosted)changeParameter(target.hosted,double(choice)/(steps-1));
+        else if(!target.modes.empty()){
+            target.definition.getDynamicObject()->setProperty(item["key"].toString(),target.modes[(size_t)choice].value);
+            plan->modulation.setPanelMode(target.mod,choice);
+        }else{
+            auto node=target.definition;
+            const auto value=target.binding.spec->write(node,target.binding.element,choice);
+            plan->applyBuiltin(target.mod,target.binding,value,node);
+        }
+        refreshTiming();return;
+    }
+}
+bool Chain::setPanelMorphPosition(const String& id,double value){
+    const ScopedLock edit(editLock);
+    if(auto* widgets=layout["panelWidgets"].getArray())for(auto& item:*widgets){
+        if(item["id"].toString()!=id || item["kind"].toString()!="snapshotMorph")continue;
+        const bool changed=double(item["value"])!=value;
+        item.getDynamicObject()->setProperty("value",value);return changed;
+    }
+    return false;
 }
 double Chain::previewTempo() const {const ScopedLock guard(lock);return plan->modulation.tempo;}
 double Chain::parameterBase(AudioProcessorParameter* p){const ScopedLock guard(lock);return plan->modulation.baseOf(p);}

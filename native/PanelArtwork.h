@@ -81,8 +81,13 @@ public:
         relief(g,bounds,radius,colour("surfaceShadow"),colour("surfaceWell"),true);
     }
     void drawButtonBackground(Graphics& g, Button& button, const Colour& base, bool over, bool down) override {
+        paintButtonBackground(g,button,base,over,down,true);
+    }
+    void paintButtonBackground(Graphics& g, Button& button, const Colour& base, bool over, bool down, bool outlineFocus) {
+        const bool focused = button.hasKeyboardFocus(false);
+        const bool focusFill = focused && !outlineFocus;
         if (!theme.hasProperty("surfaceBase")) {
-            LookAndFeel_V4::drawButtonBackground(g,button,base,over,down);
+            LookAndFeel_V4::drawButtonBackground(g,button,focusFill ? base.darker(.12f) : base,over,down);
             return;
         }
         const bool pressed = down || button.getToggleState();
@@ -90,6 +95,10 @@ public:
         auto top = neutral ? colour("surfaceTop") : base.brighter(.14f);
         auto bottom = neutral ? colour("surfaceBottom") : base.darker(.12f);
         if (over && button.isEnabled()) top = top.brighter(.12f);
+        if (focusFill) {
+            top = top.brighter(.16f);
+            bottom = bottom.brighter(.16f);
+        }
         if (pressed) std::swap(top,bottom);
         const auto frame = button.getLocalBounds().toFloat().reduced(1.25f,1.5f);
         Graphics::ScopedSaveState scope(g);
@@ -99,8 +108,8 @@ public:
             g.fillRoundedRectangle(frame.translated(.75f,1.25f),6.f);
         }
         relief(g,frame,6.f,top,bottom,pressed);
-        if (button.hasKeyboardFocus(false)) {
-            g.setColour(colour("link"));
+        if (focused && outlineFocus) {
+            g.setColour(colour("muted"));
             g.drawRoundedRectangle(frame.reduced(.5f),6.f,1.4f);
         }
         if (!button.isEnabled()) g.endTransparencyLayer();

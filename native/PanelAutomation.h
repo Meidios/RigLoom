@@ -26,7 +26,7 @@ public:
     void setValue(float v) override {
         if (!std::isfinite(v)) return;
         v = juce::jlimit(0.f, 1.f, v);
-        if (button.load()) v = v >= 0.5f ? 1.f : 0.f;
+        if(const auto count=steps.load();count>1)v=std::round(v*(count-1))/(count-1);
         auto before=values.load();
         while(before.host!=v){
             if(values.compare_exchange_weak(before,{v,v})){pending.store(true);return;}
@@ -48,12 +48,12 @@ public:
            values.compare_exchange_strong(before,{before.live,before.live}))applied=before.live;
     }
     float getDefaultValue() const override {return initial.load();}
-    int getNumSteps() const override {return button.load()?2:AudioProcessorParameter::getNumSteps();}
-    bool isDiscrete() const override {return button.load();}
+    int getNumSteps() const override {const auto count=steps.load();return count>1?count:AudioProcessorParameter::getNumSteps();}
+    bool isDiscrete() const override {return steps.load()>1;}
     bool isBoolean() const override {return button.load();}
     juce::String getLabel() const override {
         const juce::ScopedLock lock(metadata);
-        return id.isNotEmpty()?"%":"";
+        return id.isNotEmpty() && choices.isEmpty()?"%":"";
     }
     juce::String getName(int length) const override {
         const juce::ScopedLock lock(metadata);
@@ -62,15 +62,16 @@ public:
     }
     juce::String getText(float v,int length) const override {
         const juce::ScopedLock lock(metadata);
-        auto s=panelValueText(actual(v));
+        auto s=choices.isEmpty()?panelValueText(actual(v)):choices[juce::jlimit(0,choices.size()-1,juce::roundToInt(actual(v)))];
         return length>0?s.substring(0,length):s;
     }
     float getValueForText(const juce::String& text) const override {
         const juce::ScopedLock lock(metadata);
+        if(const int choice=choices.indexOf(text.trim(),true);choice>=0)return normal(choice);
         return normal(panelTenth(text.getDoubleValue()));
     }
     double actual(float v) const {
-        if(button.load())return v>=.5f?high:low;
+        if(const auto count=steps.load();count>1)v=std::round(v*(count-1))/(count-1);
         return v<=0?low:v>=1?high:juce::jlimit(low,high,low+(high-low)*v);
     }
     float normal(double v) const {return static_cast<float>(juce::jlimit(0.,1.,(v-low)/(high-low)));}
@@ -82,6 +83,8 @@ public:
         low=id.isEmpty()?0.0:static_cast<double>(c["min"]);
         high=id.isEmpty()?1.0:static_cast<double>(c["max"]);
         button=c["type"].toString()=="button";
+        choices.clear();if(auto* list=c["choices"].getArray())for(const auto& option:*list)choices.add(option.toString());
+        steps=button.load()?2:choices.size();
         applied=id.isEmpty()?0.f:normal(c[axis==2?"y":"value"]);
         initial=id.isEmpty()?0.f:normal(panelDefaultValue(c));
         values.store({applied,applied});
@@ -98,5 +101,7 @@ private:
     static_assert(std::atomic<Values>::is_always_lock_free);
     std::atomic<Values> values{Values{0,0}};
     std::atomic<float> initial{0};
+    juce::StringArray choices;
+    std::atomic<int> steps{0};
     std::atomic<bool> button{false};
 };

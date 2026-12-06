@@ -12,18 +12,16 @@ public partial class Folders : Window {
     private readonly Action<ScanMode> startScan;
     private readonly string initialTheme;
     private readonly Action<string> saveTheme;
-    private readonly string initialLanguage;
     private readonly bool initialPreferVst3;
     private readonly bool initialAutoUpdates;
+    private readonly string initialPresetFolder;
     private string[] savedFolders;
-    internal string SelectedLanguage => ChineseLanguage.IsChecked == true ? "zh" : "en";
     internal bool PreferVst3Selected => PreferVst3.IsChecked == true;
 
-    internal Folders(LibraryStore store, string language, Action<ScanMode> startScan, ReleaseUpdates updates, CancellationToken editorLifetime,
+    internal Folders(LibraryStore store, Action<ScanMode> startScan, ReleaseUpdates updates, CancellationToken editorLifetime,
         string themeMode, Action<string> saveTheme) {
         this.store = store;
         this.startScan = startScan;
-        initialLanguage = language;
         initialTheme = themeMode;
         this.saveTheme = saveTheme;
         this.updates = updates;
@@ -40,18 +38,18 @@ public partial class Folders : Window {
         initialPreferVst3 = store.ReadPreferVst3();
         PreferVst3.IsChecked = initialPreferVst3;
         AutomaticUpdates.IsChecked = initialAutoUpdates;
-        AboutVersion.Text = $"版本 {ReleaseUpdates.Running}";
-        CurrentVersion.Text = $"当前版本  {ReleaseUpdates.Running}";
+        AboutVersion.Text = $"Version {ReleaseUpdates.Running}";
+        CurrentVersion.Text = $"Current version  {ReleaseUpdates.Running}";
         LogPath.Text = store.LogDirectory;
         if (updates.LastCheck is { } records) ShowRecords(records);
         else SetHistory([]);
         Closed += (_, _) => { closed = true; download?.Cancel(); };
         MaxWidth = SystemParameters.WorkArea.Width;
         MaxHeight = SystemParameters.WorkArea.Height;
-        EnglishLanguage.IsChecked = language != "zh";
-        ChineseLanguage.IsChecked = language == "zh";
         Defaults.Text = string.Join("\n", Library.Standard);
         savedFolders = store.ReadFolders();
+        initialPresetFolder = store.ReadPresetFolder();
+        SetPresetFolder(initialPresetFolder);
         foreach (string dir in savedFolders) Paths.Items.Add(dir);
         Paths.SelectionChanged += (_, _) => RemoveButton.IsEnabled = Paths.SelectedIndex >= 0;
         RemoveButton.IsEnabled = false;
@@ -89,7 +87,7 @@ public partial class Folders : Window {
     }
 
     private void Add(object sender, RoutedEventArgs e) {
-        var dialog = new OpenFolderDialog { Title = "选择插件目录" };
+        var dialog = new OpenFolderDialog { Title = "Choose Plugin Folder" };
         if (dialog.ShowDialog(this) != true) return;
         if (!Paths.Items.Cast<string>().Contains(dialog.FolderName, StringComparer.OrdinalIgnoreCase))
             Paths.SelectedIndex = Paths.Items.Add(dialog.FolderName);
@@ -99,6 +97,30 @@ public partial class Folders : Window {
         if (Paths.SelectedIndex >= 0) Paths.Items.RemoveAt(Paths.SelectedIndex);
         UpdateFolderHint();
     }
+
+    private bool PresetFolderChanged => !StringComparer.OrdinalIgnoreCase.Equals(initialPresetFolder, PresetFolderPath.Text);
+
+    private void SetPresetFolder(string folder) {
+        PresetFolderPath.Text = folder;
+        ResetPresetFolderButton.IsEnabled = !StringComparer.OrdinalIgnoreCase.Equals(folder, LibraryStore.DefaultPresetFolder);
+        PendingPresetFolder.Visibility = PresetFolderChanged ? Visibility.Visible : Visibility.Collapsed;
+        SettingsError.Text = "";
+    }
+
+    private void OpenPresetFolder(object sender, RoutedEventArgs e) {
+        var folder = PresetFolderPath.Text;
+        if (Directory.Exists(folder)) OpenTarget(folder);
+        else SettingsError.Text = "Could not open the preset folder. Check the path and permissions.";
+    }
+
+    private void ChangePresetFolder(object sender, RoutedEventArgs e) {
+        var dialog = new OpenFolderDialog { Title = "Choose Preset Folder" };
+        if (Directory.Exists(PresetFolderPath.Text)) dialog.InitialDirectory = PresetFolderPath.Text;
+        if (dialog.ShowDialog(this) == true) SetPresetFolder(dialog.FolderName);
+    }
+
+    private void ResetPresetFolder(object sender, RoutedEventArgs e) => SetPresetFolder(LibraryStore.DefaultPresetFolder);
+
     private void ScanIncremental(object sender, RoutedEventArgs e) => RequestScan(ScanMode.Incremental);
     private void ScanFull(object sender, RoutedEventArgs e) => RequestScan(ScanMode.Full);
     private void RequestScan(ScanMode mode) {
@@ -107,21 +129,21 @@ public partial class Folders : Window {
             SaveFolderChanges();
             startScan(mode);
         } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
-            SettingsError.Text = "无法保存插件目录：" + ex.Message;
+            SettingsError.Text = "Could not save the plugin folders: " + ex.Message;
         }
     }
     private void Save(object sender, RoutedEventArgs e) {
         try {
             SaveFolderChanges();
-            if (SelectedLanguage != initialLanguage) store.SaveLanguage(SelectedLanguage);
             if (PreferVst3Selected != initialPreferVst3) store.SavePreferVst3(PreferVst3Selected);
             bool automatic = AutomaticUpdates.IsChecked == true;
             if (automatic != initialAutoUpdates) store.SaveAutoUpdates(automatic);
             string theme = LightTheme.IsChecked == true ? "light" : SystemTheme.IsChecked == true ? "system" : "dark";
             if (theme != initialTheme) saveTheme(theme);
+            if (PresetFolderChanged) store.SavePresetFolder(PresetFolderPath.Text);
             DialogResult = true;
         } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) {
-            SettingsError.Text = "无法保存设置：" + ex.Message;
+            SettingsError.Text = "Could not save Settings: " + ex.Message;
         }
     }
 }

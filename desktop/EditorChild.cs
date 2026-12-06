@@ -15,6 +15,8 @@ internal sealed class EditorChild(nint parent) : IDisposable {
     [DllImport("user32")] static extern bool IsWindow(nint window);
     [DllImport("user32")] static extern bool SetWindowPos(nint hwnd,nint after,int x,int y,int width,int height,uint flags);
     [DllImport("user32")] static extern nint GetAncestor(nint window, uint mode);
+    [DllImport("user32", EntryPoint = "MapVirtualKeyW")] static extern uint MapVirtualKey(uint code, uint mode);
+    [DllImport("user32", EntryPoint = "PostMessageW")] static extern bool PostMessage(nint window, uint message, nint key, nint data);
     [DllImport("user32", EntryPoint = "SendMessageW")] static extern nint Send(nint window, int msg, nint sender, ref Packet packet);
     HwndSource? source;
     Desk? desk;
@@ -22,6 +24,22 @@ internal sealed class EditorChild(nint parent) : IDisposable {
     DispatcherTimer? lifetime;
     public nint Handle => source?.Handle ?? 0;
     public nint Owner => GetAncestor(parent, 2);
+    public nint TransportWindow {
+        get {
+            const uint parentWindow = 1;
+            var pluginView = GetAncestor(parent, parentWindow);
+            // The VST3 view is a child of the host's attachment window.
+            return pluginView == 0 || pluginView == Owner ? 0 : GetAncestor(pluginView, parentWindow);
+        }
+    }
+    public void ForwardTransportSpace() {
+        const uint space = 0x20;
+        var hostView = TransportWindow;
+        if (hostView == 0) return;
+        uint key = 1 | (MapVirtualKey(space, 0) << 16);
+        if (PostMessage(hostView, 0x0100, (nint)space, unchecked((nint)key)))
+            PostMessage(hostView, 0x0101, (nint)space, unchecked((nint)(key | 0xc0000000)));
+    }
     public void SetBackground(System.Windows.Media.Color color) {
         if (source?.CompositionTarget is { } target) target.BackgroundColor = color;
     }
@@ -35,16 +53,22 @@ internal sealed class EditorChild(nint parent) : IDisposable {
         source.SizeToContent = SizeToContent.Manual;
         desk = new Desk(this);
         source.RootVisual = desk.DetachLayout();
+        FitToParent(source.Handle);
         lifetime = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         lifetime.Tick += (_, _) => { if (!IsWindow(parent)) Application.Current.Shutdown(); };
         lifetime.Start();
     }
+    void FitToParent(nint hwnd) {
+        if (!GetClientRect(parent, out var parentRect) || !GetClientRect(hwnd, out var current)) return;
+        int width = Math.Max(1, parentRect.Right), height = Math.Max(1, parentRect.Bottom);
+        if (current.Right != width || current.Bottom != height)
+            SetWindowPos(hwnd, 0, 0, 0, width, height, 0x0016); // no move, z-order or activation
+    }
     nint Hook(nint hwnd, int msg, nint sender, nint data, ref bool handled) {
         if (msg == 0x8000 + 76) { desk?.RequestHistory(sender != 0); handled = true; }
         if (msg == 0x8000 + 75) { desk?.PresetBrowserClosed(); handled = true; }
-        if (msg == 0x8000 + 74 && GetClientRect(parent,out var parentRect) && GetClientRect(hwnd,out var current)) {
-            if (current.Right!=parentRect.Right || current.Bottom!=parentRect.Bottom)
-                SetWindowPos(hwnd,0,0,0,parentRect.Right,parentRect.Bottom,0x0016); // no move, z-order or activation
+        if (msg == 0x8000 + 74) {
+            FitToParent(hwnd);
             handled=true;
         }
         if (msg == CopyData && sender == parent && data != 0) {
@@ -54,7 +78,7 @@ internal sealed class EditorChild(nint parent) : IDisposable {
             handled = true; return 1;
         }
         if (msg == 0x8000 + 73) { desk?.ApplyTheme(sender != 0); handled = true; }
-        if (msg == 0x8000 + 72) { desk?.ActivateWorkspace(); handled = true; }
+        if (msg == 0x8000 + 72) { FitToParent(hwnd); desk?.ActivateWorkspace(); handled = true; }
         if (msg == 0x8000 + 71) { desk?.RequestExit(); handled = true; }
         if (msg == 2) Application.Current?.Dispatcher.BeginInvoke(() => Application.Current?.Shutdown());
         return 0;

@@ -1,7 +1,7 @@
 #include "Chain.h"
 #include <set>
 namespace vstools {
-Chain::Chain(bool compensate) : compensateBypass(compensate) { formats.addDefaultFormats(); layout = serialLayout(slots); rebuild(); }
+Chain::Chain(bool compensate,bool instrument) : instrumentHost(instrument), compensateBypass(compensate) { formats.addDefaultFormats(); layout = serialLayout(slots); rebuild(); }
 
 FileSearchPath Chain::roots() {
     FileSearchPath paths;
@@ -111,7 +111,29 @@ static void preserveOutputPosition(var& model, const var& point) {
     auto* positions = model["positions"].getDynamicObject();
     if (point.isObject() && !positions->hasProperty("OUT")) positions->setProperty("OUT", point);
 }
-void Chain::add(const File& file, int uid, const var& position, const var& outputPosition, const var& insertEdge) {
+void Chain::connectInstrument(var& model,const String& target,const var& midiPosition) const {
+    auto* graph=model.getDynamicObject();
+    require(graph && model["positions"].isObject(),"Invalid patch layout.");
+    String source="IN";
+    if(instrumentHost){
+        if(!model.hasProperty("mods"))graph->setProperty("mods",Array<var>{});
+        auto* mods=model["mods"].getArray();
+        require(mods,"Invalid component list.");
+        for(const auto& mod:*mods)if(mod["kind"]==var("midi")){
+            source=mod["id"].toString();
+            break;
+        }
+        if(source=="IN"){
+            source=Uuid().toString();
+            mods->add(object({{"id",source},{"kind","midi"},{"name","MIDI"},{"gates",Array<var>{}},{"ccs",Array<var>{}}}));
+            if(midiPosition.isObject())model["positions"].getDynamicObject()->setProperty(source,midiPosition);
+        }
+    }
+    if(!model.hasProperty("midiLinks"))graph->setProperty("midiLinks",Array<var>{});
+    require(model["midiLinks"].isArray(),"Invalid MIDI connections.");
+    model["midiLinks"].getArray()->add(object({{"from",source},{"to",target}}));
+}
+void Chain::add(const File& file, int uid, const var& position, const var& outputPosition, const var& insertEdge, const var& midiPosition) {
     const ScopedLock edit(editLock);
     require(slots.size() < maxSlots, "Chain limit: 64 effects.");
     for (const auto& type : inspect(file)) {
@@ -126,12 +148,12 @@ void Chain::add(const File& file, int uid, const var& position, const var& outpu
             if (slots.empty()) links.removeIf([](const var& e){return e["from"].toString()=="IN" && e["to"].toString()=="OUT";});
             const String downstream = insertEdge.isVoid() ? "OUT" : insertEdge["to"].toString();
             links.add(object({{"from",next.back()->id},{"to",downstream}}));
-            if (!model["midiLinks"].isArray()) model.getDynamicObject()->setProperty("midiLinks", Array<var>{});
-            model["midiLinks"].getArray()->add(object({{"from","IN"},{"to",next.back()->id}}));
+            connectInstrument(model,next.back()->id,midiPosition);
         } else if (!insertEdge.isVoid()) {
             auto& links=*model["links"].getArray();
             const auto from=insertEdge["from"].toString(),to=insertEdge["to"].toString();
-            auto it=std::find_if(links.begin(),links.end(),[&](const var& edge){return edge["from"]==var(from) && edge["to"]==var(to) && (int)edge["fromPort"]==(int)insertEdge["fromPort"];});
+            auto it=std::find_if(links.begin(),links.end(),[&](const var& edge){return edge["from"]==var(from) && edge["to"]==var(to)
+                && (int)edge["fromPort"]==(int)insertEdge["fromPort"] && (int)edge["toPort"]==(int)insertEdge["toPort"];});
             require(it!=links.end(),String::fromUTF8("The audio connection has changed. Drag again."));
             auto downstream=it->clone();downstream.getDynamicObject()->setProperty("from",next.back()->id);
             auto upstream=object({{"from",from},{"to",next.back()->id}});
@@ -159,6 +181,15 @@ std::shared_ptr<Slot> Chain::findSlot(const String& id) {
     for(const auto& slot:slots)if(slot->id==id)return slot;
     return nullptr;
 }
+var Chain::patch(bool captureModuleContent) const {
+    const ScopedLock edit(editLock);
+    auto model=layout.clone();
+    if(captureModuleContent){
+        const ScopedLock audio(lock);
+        if(auto* mods=model["mods"].getArray())for(auto& node:*mods)plan->modulation.saveModule(node);
+    }
+    return model;
+}
 NodeClipboard Chain::copyNodes(const var& positions) {
     const ScopedLock edit(editLock);
     NodeClipboard result;
@@ -177,15 +208,23 @@ NodeClipboard Chain::copyNodes(const var& positions) {
     }
     if(auto* mods=layout["mods"].getArray())for(const auto& mod:*mods){
         auto id=mod["id"].toString();
-        if(points->hasProperty(id))result.mods.add(object({{"definition",mod.clone()},{"position",points->getProperty(id).clone()}}));
+        if(points->hasProperty(id)){
+            auto definition=mod.clone();
+            {const ScopedLock audio(lock);plan->modulation.saveModule(definition);}
+            result.mods.add(object({{"definition",definition},{"position",points->getProperty(id).clone()}}));
+        }
     }
     require(!result.nodes.empty() || !result.mods.isEmpty(), "Select nodes to copy.");
     for (const auto& link : *layout["links"].getArray())
         if (points->hasProperty(link["from"].toString()) && points->hasProperty(link["to"].toString()))
             result.links.add(link.clone());
-    if(auto* links=layout["midiLinks"].getArray())for(const auto& link:*links)
-        if((link["from"].toString()=="IN" || points->hasProperty(link["from"].toString())) && points->hasProperty(link["to"].toString()))
+    if(auto* links=layout["midiLinks"].getArray())for(const auto& link:*links){
+        if(!points->hasProperty(link["to"].toString()))continue;
+        const auto from=link["from"].toString();
+        const int source=plan->modulation.find(from);
+        if(from=="IN" || points->hasProperty(from) || (instrumentHost && source>=0 && plan->modulation.isMidiSource(source)))
             result.midiLinks.add(link.clone());
+    }
     if(auto* routes=layout["modRoutes"].getArray())for(const auto& r:*routes)
         if(points->hasProperty(r["from"].toString()) && points->hasProperty(r["to"].toString()))result.routes.add(r.clone());
     auto bases=object({});
@@ -239,8 +278,12 @@ var Chain::pasteNodes(const NodeClipboard& clipboard, Point<int> position, const
         }
         Array<var> gates;
         if(auto* sources=def["gates"].getArray())for(const auto& g:*sources){
-            auto gate=g.toString();if(gate.startsWithChar('@'))gates.add(gate);
-            else if(ids.containsKey(gate))gates.add(ids[gate]);
+            auto gate=gateSourceId(g);if(gate.startsWithChar('@'))gates.add(gate);
+            else if(ids.containsKey(gate)){
+                if(g.isObject()){
+                    auto edge=g.clone();edge.getDynamicObject()->setProperty("from",ids[gate]);gates.add(edge);
+                }else gates.add(ids[gate]);
+            }
         }
         obj->setProperty("gates",gates);model["mods"].getArray()->add(def);
         const auto& p=entry["position"];
@@ -257,14 +300,24 @@ var Chain::pasteNodes(const NodeClipboard& clipboard, Point<int> position, const
         link.getDynamicObject()->setProperty("to",ids[original["to"].toString()]);model["links"].getArray()->add(link);
     }
     if (!clipboard.midiLinks.isEmpty() && !model["midiLinks"].isArray()) model.getDynamicObject()->setProperty("midiLinks",Array<var>{});
-    for (const auto& link:clipboard.midiLinks)
-        model["midiLinks"].getArray()->add(object({{"from",ids.getValue(link["from"].toString(),"IN")},{"to",ids[link["to"].toString()]}}));
+    for (const auto& original:clipboard.midiLinks){
+        const auto from=original["from"].toString();
+        // A separately duplicated instrument still listens to its original host MIDI source.
+        if(from!="IN" && !ids.containsKey(from) && plan->modulation.find(from)<0){
+            connectInstrument(model,ids[original["to"].toString()],{});
+            continue;
+        }
+        auto link=original.clone();
+        link.getDynamicObject()->setProperty("from",ids.getValue(from,from));
+        link.getDynamicObject()->setProperty("to",ids[original["to"].toString()]);
+        model["midiLinks"].getArray()->add(link);
+    }
     prepareLayout(next, model);
     replaceNodes(std::move(next), std::move(model));
     return object({{"chain", summary()}, {"patch", patch()}, {"ids", added}});
 }
 void Chain::replaceNodes(Slots next, var model) {
-    auto nextPlan = std::make_unique<RoutePlan>(next,model,blockSize,sampleRate,&samples);
+    auto nextPlan = std::make_unique<RoutePlan>(next,model,blockSize,sampleRate,&samples,nullptr,&images);
     const ScopedLock guard(lock);
     installPlan(std::move(nextPlan),model);slots.swap(next);layout=std::move(model);
 }
@@ -282,7 +335,7 @@ var Chain::captureHistoryGraph(const var& edit) {
         removed.getDynamicObject()->setProperty(slot->id,object({{"description",slot->type.createXml()->toString()},
             {"bypass",slot->bypass},{"state",var(state)}}));
     }
-    return object({{"order",order},{"removed",removed},{"patch",layout.clone()}});
+    return object({{"order",order},{"removed",removed},{"patch",patch(true)}});
 }
 void Chain::restoreHistoryGraph(const var& graph) {
     const ScopedLock guard(editLock);
@@ -306,6 +359,49 @@ void Chain::restoreHistoryGraph(const var& graph) {
     replaceNodes(std::move(next),std::move(model));
     for(const auto& slot:retired)slot->fx->releaseResources();
 }
+
+static Array<var> reconnectAudio(const Array<var>& links, const std::set<String>& removed) {
+    std::map<String,std::vector<const var*>> outputs;
+    std::vector<const var*> entrances;
+    std::set<std::tuple<String,int,String,int>> connected;
+    Array<var> next;
+    for(const auto& link:links){
+        const auto from=link["from"].toString(),to=link["to"].toString();
+        if(removed.count(from))outputs[from].push_back(&link);
+        else if(removed.count(to))entrances.push_back(&link);
+        else{
+            connected.emplace(from,(int)link["fromPort"],to,(int)link["toPort"]);
+            next.add(link);
+        }
+    }
+    // Walk only through removed nodes. The surviving endpoints retain their port numbers.
+    for(const auto* entrance:entrances){
+        const auto from=(*entrance)["from"].toString(),first=(*entrance)["to"].toString();
+        const int fromPort=(*entrance)["fromPort"];
+        std::vector<String> pending{first};
+        std::set<String> visited{first};
+        for(size_t i=0;i<pending.size();++i){
+            const auto found=outputs.find(pending[i]);
+            if(found==outputs.end())continue;
+            for(const auto* exit:found->second){
+                const auto to=(*exit)["to"].toString();
+                if(removed.count(to)){
+                    if(visited.insert(to).second)pending.push_back(to);
+                    continue;
+                }
+                if(!connected.emplace(from,fromPort,to,(int)(*exit)["toPort"]).second)continue;
+                auto replacement=exit->clone();
+                auto* properties=replacement.getDynamicObject();
+                properties->setProperty("from",from);
+                if(fromPort)properties->setProperty("fromPort",fromPort);
+                else properties->removeProperty("fromPort");
+                next.add(std::move(replacement));
+            }
+        }
+    }
+    return next;
+}
+
 void Chain::removeNodes(const Array<var>& ids) {
     const ScopedLock edit(editLock);
     std::set<String> requested,removed,removedPlugins;
@@ -323,7 +419,8 @@ void Chain::removeNodes(const Array<var>& ids) {
     if(removed.empty())return;
     const auto deleted=[&](const var& id){return removed.count(id.toString())!=0;};
     auto model=layout.clone();
-    for(auto key:{"links","midiLinks","modRoutes"})if(auto* edges=model[key].getArray())
+    model.getDynamicObject()->setProperty("links",reconnectAudio(*model["links"].getArray(),removed));
+    for(auto key:{"midiLinks","modRoutes"})if(auto* edges=model[key].getArray())
         edges->removeIf([&](const var& e){return deleted(e["from"]) || deleted(e["to"]);});
     const auto deletedTarget=[&](const var& map){return deleted(map["node"]);};
     for(auto& c:*model["controls"].getArray())c["maps"].getArray()->removeIf(deletedTarget);
@@ -334,6 +431,11 @@ void Chain::removeNodes(const Array<var>& ids) {
     }
     if(auto* mirrors=model["mirrors"].getArray())for(auto& m:*mirrors)
         if(deleted(m["source"]))m.getDynamicObject()->setProperty("source","");
+    if(auto* widgets=model["panelWidgets"].getArray())for(auto& item:*widgets){
+        auto* properties=item.getDynamicObject();
+        if(deleted(item["source"])){properties->setProperty("source","");properties->removeProperty("sourcePort");}
+        if(deleted(item["node"])){properties->setProperty("node","");properties->setProperty("key","");}
+    }
     if(auto* meters=model["analyzers"].getArray())for(auto& m:*meters)if(deleted(m["source"])){
         m.getDynamicObject()->setProperty("source","");
         m.getDynamicObject()->removeProperty("sourcePort");
@@ -341,7 +443,7 @@ void Chain::removeNodes(const Array<var>& ids) {
     if(auto* mods=model["mods"].getArray()){
         mods->removeIf([&](const var& m){return deleted(m["id"]);});
         for(auto& m:*mods){
-            if(auto* gates=m["gates"].getArray())gates->removeIf(deleted);
+            if(auto* gates=m["gates"].getArray())gates->removeIf([&](const var& edge){return deleted(gateSourceId(edge));});
             if(deleted(m["listen"])){
                 const bool plugin=removedPlugins.count(m["listen"].toString())!=0;
                 m.getDynamicObject()->setProperty("listen",plugin?"IN":"");
@@ -365,12 +467,50 @@ void Chain::move(int from, int to) {
 }
 void Chain::bypass(int i, bool enabled) {
     const ScopedLock edit(editLock);
+    bypassNodes({object({{"id", at(i).id}, {"value", enabled}})});
+}
+Array<var> Chain::bypassNodes(const Array<var>& changes) {
+    const ScopedLock edit(editLock);
+    std::set<String> ids;
+    std::vector<std::pair<Slot*, bool>> hosted;
+    Array<var> previous;
+    var next;
+    for (const auto& change : changes) {
+        const auto id=change["id"].toString();
+        require(change["id"].isString() && change["value"].isBool() && ids.insert(id).second,
+                "Invalid node bypass change.");
+        const auto slot=findSlot(id);
+        const int module=slot ? -1 : plan->modulation.find(id);
+        require(slot || module>=0, "A selected routing node is no longer available.");
+        const bool bypassed=slot ? slot->bypass : (bool)layout["mods"][module]["bypass"];
+        const bool enabled=(bool)change["value"];
+        if (bypassed==enabled) continue;
+        previous.add(object({{"id", id}, {"value", bypassed}}));
+        if (slot) hosted.emplace_back(slot.get(),enabled);
+        else {
+            if (next.isVoid()) next=layout.clone();
+            next["mods"][module].getDynamicObject()->setProperty("bypass",enabled);
+        }
+    }
+    if (hosted.empty()) {
+        if (!next.isVoid()) editPatch(std::move(next));
+        return previous;
+    }
+
     const ScopedLock guard(lock);
-    auto& slot=at(i);
-    if (slot.bypass==enabled) return;
-    slot.bypass=enabled;
-    try { rebuild(); } catch (...) { slot.bypass=!enabled; throw; }
-    slot.resetMidi=slot.type.isInstrument || slot.fx->acceptsMidi() || slot.fx->producesMidi();
+    for (const auto& [slot, enabled] : hosted) slot->bypass=enabled;
+    try {
+        if (next.isVoid()) rebuild();
+        else editPatch(std::move(next));
+    } catch (...) {
+        for (const auto& [slot, enabled] : hosted) slot->bypass=!enabled;
+        throw;
+    }
+    for (const auto& change : hosted) {
+        auto& slot=*change.first;
+        slot.resetMidi=slot.type.isInstrument || slot.fx->acceptsMidi() || slot.fx->producesMidi();
+    }
+    return previous;
 }
 var Chain::summary() {
     const ScopedLock guard(editLock);
@@ -384,8 +524,10 @@ std::unique_ptr<XmlElement> Chain::snapshot(const String& title) {
     const ScopedLock guard(editLock);
     auto doc = std::make_unique<XmlElement>("VSPST");
     samples.write(*doc,layout["mods"]);
+    images.write(*doc,layout["mods"]);
     const ScopedLock processing(lock);
     auto model=layout.clone();plan->modulation.writeBases(model);
+    if(auto* modules=model["mods"].getArray())for(auto& module:*modules)plan->modulation.saveModule(module);
     const bool musical=layout["midiLinks"].size()>0 || std::any_of(slots.begin(),slots.end(),[](const auto& s){return s->type.isInstrument;});
     const auto* mods=layout["mods"].getArray();
     const bool hasText=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"].toString()=="textModulator";});
@@ -407,6 +549,15 @@ std::unique_ptr<XmlElement> Chain::snapshot(const String& title) {
         return false;
     });
     bool builtinMapping=false;
+    bool repeatPitch=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){
+        return m["kind"]==var("crystal") && (int)m["crystalRepeatPitch"]!=0;
+    });
+    bool usesOscPwm=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){
+        return m["kind"]==var("osc") && (double)m.getProperty("pulseWidth",AnalogOscillator::defaultPulseWidth)!=AnalogOscillator::defaultPulseWidth;
+    });
+    bool usesOscFineTune=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){
+        return m["kind"]==var("osc") && (double)m["fineTune"]!=0.;
+    });
     if(mods)for(const auto& c:*layout["controls"].getArray())for(const auto& m:*c["maps"].getArray()){
         if(m["key"].toString()=="index")continue; // Wavetable Position is supported by older readers.
         const auto target=std::find_if(mods->begin(),mods->end(),[&](const var& mod){return mod["id"]==m["node"];});
@@ -414,17 +565,52 @@ std::unique_ptr<XmlElement> Chain::snapshot(const String& title) {
             builtinMapping=true;
             if(m["key"].toString()=="chaos")usesTextChaos=true;
             if(m["key"].toString()=="seed" && (*target)["kind"].toString()=="textModulator")usesTextSeed=true;
+            if(m["key"]==var("fineTune"))usesOscFineTune=true;
+            if(m["key"]==var("pulseWidth"))usesOscPwm=true;
+            if(m["key"]==var("crystalRepeatPitch"))repeatPitch=true;
         }
     }
     const bool builtinBypass=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return (bool)m["bypass"];});
     bool parameterModulation=false;
     if(const auto* routes=model["modRoutes"].getArray())for(const auto& r:*routes){
         const auto key=r["key"].toString();
-        if(key=="index" || key=="input" || key=="mix")continue;
-        if(mods && std::any_of(mods->begin(),mods->end(),[&](const var& m){return m["id"]==r["to"];})){parameterModulation=true;break;}
+        if(key=="fineTune")usesOscFineTune=true;
+        if(key=="pulseWidth")usesOscPwm=true;
+        if(key=="crystalRepeatPitch")repeatPitch=true;
+        if(parameterModulation || key=="index" || key=="input" || key=="mix")continue;
+        if(mods && std::any_of(mods->begin(),mods->end(),[&](const var& m){return m["id"]==r["to"];}))parameterModulation=true;
     }
     const bool namedGain=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"].toString()=="gain" && m["name"].toString()=="Gain";});
     const bool hasSampler=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return isSamplerKind(m["kind"].toString());});
+    const bool hasFilter=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"].toString()=="filter";});
+    const bool hasPhaseDispersion=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"]==var("phaseDispersion");});
+    const bool hasScanner=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"].toString()=="scanner";});
+    const bool hasAltWarper=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"].toString()=="altWarper";});
+    const bool hasOsc=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"].toString()=="osc";});
+    const bool hasMacroOsc=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"]==var("macroOscillator");});
+    const bool hasOperator=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"]==var("operatorFm");});
+    const bool hasImageScanner=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"]==var("imageScanner");});
+    const bool hasArpeggiator=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"]==var("arpeggiator");});
+    const bool hasMidiSource=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"]==var("midi");});
+    const bool hasTriggerPulse=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){
+        return m["kind"]==var("trigger") && m["outputMode"]==var("trigger");
+    });
+    const bool hasPatchModule=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return patchModuleType(m["kind"].toString())!=nullptr;});
+    const bool expandedModuleRouting=mods && std::any_of(mods->begin(),mods->end(),[&](const var& m){
+        const auto* type=patchModuleType(m["kind"].toString());
+        if(!type)return false;
+        if(type->kind==PatchModuleKind::band && m["gates"].size()>0)return true;
+        if(type->monoInputs.size())
+            for(const auto& link:*model["links"].getArray())
+                if(link["to"]==m["id"] && (int)link["toPort"]>0)return true;
+        const auto* midi=model["midiLinks"].getArray();
+        return type->midiOutputs.size() && midi && std::any_of(midi->begin(),midi->end(),
+            [&](const var& link){return link["from"]==m["id"];});
+    });
+    const bool hasSaturator=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"].toString()=="saturator";});
+    const bool hasEQ=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"].toString()=="eq";});
+    const bool hasReverb=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"].toString()=="reverb";});
+    const bool hasDelay=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"].toString()=="delay";});
     bool extendedSampler=hasSampler && std::any_of(mods->begin(),mods->end(),[](const var& m){
         return isSamplerKind(m["kind"].toString()) && (m["loopStyle"].toString()=="pingpong" || (bool)m["invertPolarity"]
             || (double)m["loopCrossfade"]>0 || (double)m.getProperty("keyTrack",1.)!=1. || (double)m.getProperty("velocityAmount",1.)!=1.);
@@ -439,7 +625,17 @@ std::unique_ptr<XmlElement> Chain::snapshot(const String& title) {
         extendedSampler|=mapped(model["modRoutes"]);
         for(const auto& control:*model["controls"].getArray())extendedSampler|=mapped(control["maps"]);
     }
-    doc->setAttribute("version",extendedSampler?22:hasSampler?21:parameterModulation || namedGain?20:usesTextSeed?19:usesTextChaos?18:layout["mirrors"].size()>0?17:hasText?16:hasSpectrumFollower?15:hasRandom?14:hasInvert?13:builtinBypass?12:builtinMapping?11:outputTrim?10:plan->usesShaperAudio?9:stereoUtility?8:shaper?7:utility?6:mixed?5:musical?4:plan->modulation.size()>0 || plan->modulation.tempo!=120?3:2);
+    bool newPanel=model["panelWidgets"].size()>0;
+    if(auto* widgets=model["panelWidgets"].getArray())for(const auto& widget:*widgets){
+        if(widget["kind"]==var("parameterReadout") && widget["key"]==var("pulseWidth"))usesOscPwm=true;
+        if(widget["key"]==var("crystalRepeatPitch"))repeatPitch=true;
+    }
+    if(auto* analyzers=model["analyzers"].getArray())for(const auto& item:*analyzers)newPanel|=item["kind"].toString()=="correlation";
+    const bool newMix=(bool)model["dryCompensation"] || (mods && std::any_of(mods->begin(),mods->end(),[](const var& m){
+        const auto kind=m["kind"].toString();
+        return (kind=="delay" || kind=="reverb") && m["mixCurve"].toString()=="equalPower";
+    }));
+    doc->setAttribute("version",hasArpeggiator?45:hasMidiSource?44:hasTriggerPulse?43:expandedModuleRouting?42:repeatPitch?41:hasImageScanner?40:hasPatchModule?39:hasOperator?38:hasMacroOsc?37:hasPhaseDispersion?36:newMix?35:usesOscPwm?34:newPanel?33:usesOscFineTune?32:hasOsc?31:hasAltWarper?30:hasScanner?29:hasSaturator?28:hasEQ?27:hasReverb?26:hasDelay?25:hasFilter?24:extendedSampler?22:hasSampler?21:parameterModulation || namedGain?20:usesTextSeed?19:usesTextChaos?18:layout["mirrors"].size()>0?17:hasText?16:hasSpectrumFollower?15:hasRandom?14:hasInvert?13:builtinBypass?12:builtinMapping?11:outputTrim?10:plan->usesShaperAudio?9:stereoUtility?8:shaper?7:utility?6:mixed?5:musical?4:plan->modulation.size()>0 || plan->modulation.tempo!=120?3:2);
     doc->createNewChildElement("Patch")->addTextElement(JSON::toString(model,true));
     doc->setAttribute("name", title);
     for (const auto& slot : slots) {
@@ -461,15 +657,16 @@ std::unique_ptr<XmlElement> Chain::snapshot(const String& title) {
 bool Chain::restore(const XmlElement& doc) {
     const ScopedLock edit(editLock);
     int version = doc.getIntAttribute("version");
-    require(doc.hasTagName("VSPST") && version>=1 && version<=22, "Unsupported snapshot version.");
+    require(doc.hasTagName("VSPST") && version>=1 && version<=45, "Unsupported snapshot version.");
     const XmlElement* bank=version>=21?doc.getChildByName("Samples"):nullptr;
-    require(doc.getNumChildElements() <= maxSlots + (version >= 2 ? 1 : 0) + (bank?1:0), "Too many effects.");
+    const XmlElement* pictureBank=version>=40?doc.getChildByName("Images"):nullptr;
+    require(doc.getNumChildElements() <= maxSlots + (version >= 2 ? 1 : 0) + (bank?1:0) + (pictureBank?1:0), "Too many effects.");
     auto paths = roots();
     Slots replacement;
     const XmlElement* patchElement = nullptr;
     StringArray ids;
     for (auto* item : doc.getChildIterator()) {
-        if(item==bank)continue;
+        if(item==bank || item==pictureBank)continue;
         if (item->hasTagName("Patch") && version >= 2 && !patchElement) { patchElement=item; continue; }
         require(item->hasTagName("Effect") && item->hasAttribute("uid"), "Invalid effect entry.");
         const auto module = item->getStringAttribute("module");
@@ -521,9 +718,12 @@ bool Chain::restore(const XmlElement& doc) {
     bool released=releaseSavedTriggers(replacement,candidate);
     SampleBank imported;
     imported.read(bank,candidate["mods"]);
-    auto nextPlan = std::make_unique<RoutePlan>(replacement,candidate,blockSize,sampleRate,&imported);
+    ImageBank importedImages;
+    importedImages.read(pictureBank,candidate["mods"]);
+    auto nextPlan = std::make_unique<RoutePlan>(replacement,candidate,blockSize,sampleRate,&imported,nullptr,&importedImages);
     samples.merge(imported);
-    { const ScopedLock guard(lock);installPlan(std::move(nextPlan),candidate,true);slots.swap(replacement);layout=std::move(candidate); }
+    images.merge(importedImages);
+    { const ScopedLock guard(lock);installPlan(std::move(nextPlan),candidate,PlanInstall::restore);slots.swap(replacement);layout=std::move(candidate); }
     for (auto& old : replacement) old->fx->releaseResources();
     return released || migratedRange || renamedGain;
 }
@@ -532,8 +732,26 @@ void Chain::prepare(double rate, int block) {
     const ScopedLock guard(lock);
     sampleRate = rate; blockSize = jmax(1, block); active = true;
     for (auto& s : slots) { s->fx->releaseResources(); configure(*s->fx,s->type.isInstrument); }
-    rebuild();
+    rebuild(PlanInstall::prepare);
+    resetTimeEffects();
+}
+void Chain::resetTimeEffects(){
+    const ScopedLock guard(lock);
     dryDelay.reset();
+    plan->modulation.resetSamplers();
+    plan->modulation.resetMidiSources();
+    for(auto& stage:plan->stages)for(auto& edge:stage.inputs){edge.delay.clear();edge.dryDelay.clear();edge.cursor=0;}
+    for(int i=0;i<plan->modulation.size();++i){
+        if(auto* osc=plan->modulation.audioOsc(i))osc->reset();
+        if(auto* macro=plan->modulation.macroOsc(i))macro->reset();
+        if(auto* op=plan->modulation.operatorSynth(i))op->reset();
+        if(auto* module=plan->modulation.patchModule(i))module->reset();
+        if(auto* delay=plan->modulation.delayProcessor(i))delay->reset();
+        if(auto* reverb=plan->modulation.reverbProcessor(i))reverb->reset();
+        if(auto* sat=plan->modulation.saturatorProcessor(i))sat->reset();
+        if(auto* warper=plan->modulation.altWarperProcessor(i))warper->reset();
+        if(auto* disperser=plan->modulation.phaseDispersionProcessor(i))disperser->reset();
+    }
 }
 void Chain::release() {
     const ScopedLock edit(editLock);
@@ -572,7 +790,16 @@ void Chain::process(AudioBuffer<float>& audio, AudioPlayHead* head, bool bypasse
     if (compensateBypass) dryDelay.process(audio, bypassed);
     if (!events) midi.clear();
     if (!bypassed) {
-        if(wasBypassed)plan->releaseMidi=true;
+        if(wasBypassed){
+            plan->releaseMidi=true;
+            plan->modulation.resetMidiSources();
+            for(int i=0;i<plan->modulation.size();++i){
+                if(auto* osc=plan->modulation.audioOsc(i))osc->reset();
+                if(auto* macro=plan->modulation.macroOsc(i))macro->reset();
+                if(auto* op=plan->modulation.operatorSynth(i))op->reset();
+                if(auto* module=plan->modulation.patchModule(i);module && (module->type.instrument || module->type.midiEffect))module->reset();
+            }
+        }
         plan->render(audio,slots,events?*events:midi,head,blockSize,advance,remaining);
     } else if(events && !wasBypassed && !plan->stages.back().midiSources.empty()) {
         midi.clear();
@@ -586,5 +813,5 @@ void Chain::process(AudioBuffer<float>& audio, AudioPlayHead* head, bool bypasse
     wasBypassed=bypassed;
 }
 int Chain::latency() { const ScopedLock guard(lock); return plan->latency; }
-double Chain::tail() { const ScopedLock guard(lock); return plan->tailLength(slots); }
+double Chain::tail(bool host) { const ScopedLock guard(lock); return plan->tailLength(slots,host); }
 }

@@ -13,13 +13,12 @@
 .commentPreview{padding:6px 9px;border:1px solid var(--border);border-radius:6px;font-size:13px}
 .widget.panelText{display:block;padding:0}
 .widget.panelLabel,[data-theme="dark"] .widget.panelLabel{background:transparent;border-color:transparent;box-shadow:none}
-.widget.panelLabel.selected,[data-theme="dark"] .widget.panelLabel.selected{border-color:var(--link)}
 .panelText .widgetTitle{position:relative;width:100%;height:100%;padding:0;box-shadow:none;background:transparent;color:var(--textInk)}
 .panelText .textBody{position:absolute;inset:8px 11px;text-align:left;overflow:hidden}
 .panelComment .textBody{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;font-weight:400;line-height:1.4}
 .panelLabel .textBody{inset:0 5px;align-content:center;text-overflow:ellipsis;font-size:16px;font-weight:600}
 .panelText.writing .widgetTitle{visibility:hidden}
-.panelText .panelTextInput{position:absolute;inset:0;width:100%;height:100%;box-sizing:border-box;resize:none;border:0;border-radius:5px;background:var(--canvas);color:var(--textInk);font-family:inherit;outline:1px solid var(--link);user-select:text}
+.panelText .panelTextInput{position:absolute;inset:0;width:100%;height:100%;box-sizing:border-box;resize:none;border:0;border-radius:5px;background:var(--canvas);color:var(--textInk);font-family:inherit;outline:1px solid var(--muted);user-select:text}
 .panelLabel .panelTextInput{padding:0 5px;font-size:16px;font-weight:600}
 .panelComment .panelTextInput{padding:8px 11px;font-size:13px;line-height:1.4}
 .configCard .field textarea{min-width:0;width:100%;resize:vertical;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--canvas);color:var(--ink);font:inherit}
@@ -31,7 +30,7 @@
 .controlFace svg{display:block;width:100%;height:100%;overflow:visible}
 .faceMaterials{position:absolute;pointer-events:none}
 .modIndicator{pointer-events:none}
-.controlFace:has(.faceInput:focus-visible){outline:2px solid var(--link);outline-offset:1px;border-radius:6px}
+.controlFace:has(.faceInput:focus-visible){outline:2px solid var(--muted);outline-offset:1px;border-radius:6px}
 .controlFace .faceInput{position:absolute;inset:0;width:100%;height:100%;min-height:0;margin:0;padding:0;border:0;opacity:0;touch-action:none}
 .sliderFace .faceInput{appearance:none;left:14.2857%;top:19%;width:71.4286%;height:45%;cursor:ew-resize}
 .sliderFace.vertical .faceInput{writing-mode:vertical-lr;direction:rtl;left:21%;top:16.6667%;width:35%;height:66.6667%;cursor:ns-resize}
@@ -40,7 +39,14 @@
 .configCard input[readonly]{color:var(--muted)}
 .panelCanvas{position:relative;isolation:isolate;overflow:auto;overflow-anchor:none;overscroll-behavior:contain;background:var(--canvas)}
 .surfaceGrid>.empty{position:absolute;inset:0;pointer-events:none}
-.widget{position:absolute;display:grid;grid-template-rows:22px minmax(0,1fr) 16px;gap:1px;padding:5px 8px;text-align:center;user-select:none}
+.widget{--widget-title-height:22px;position:absolute;display:grid;grid-template-rows:var(--widget-title-height) minmax(0,1fr) 16px;gap:1px;padding:5px 8px;text-align:center;user-select:none}
+.widget.nameHidden{--widget-title-height:12px}
+.widget.nameHidden>.widgetTitle{position:relative}
+.widget.nameHidden>.widgetTitle::after{
+  content:"";position:absolute;top:50%;left:50%;width:16px;height:2px;border-radius:1px;
+  transform:translate(-50%,-50%);background:var(--muted);opacity:0;pointer-events:none;
+}
+.widget.nameHidden:is(:hover,.selected)>.widgetTitle::after,.widget.nameHidden>.widgetTitle:focus-visible::after{opacity:1}
 .widget.arranging,.widget.arranging .widgetTitle{cursor:grabbing}
 .widgetTitle[aria-pressed=true]{background:transparent;color:var(--ink)}
 .widget output{line-height:16px;pointer-events:none}
@@ -49,7 +55,7 @@
 .panelRegion{display:block;padding:0;border-color:var(--border);background:color-mix(in srgb,var(--panel) 72%,transparent)}
 .panelRegion .widgetTitle{position:relative;display:block;width:calc(100% - 20px);height:32px;margin:0 10px;padding:0 2px 0 10px;border-radius:0;border-bottom:1px solid var(--border);font-size:14px}
 .panelRegion .widgetTitle::before{height:12px}
-.panelRegion.hasColor:not(.selected){border-color:color-mix(in srgb,var(--controlAccent) 55%,var(--border))}
+.panelRegion.hasColor{border-color:color-mix(in srgb,var(--controlAccent) 55%,var(--border))}
 .resizeGrip{position:absolute;display:none;touch-action:none}
 .widget.selected .resizeGrip{display:block}
 .multiSelect .widget.selected .resizeGrip{display:none}
@@ -61,7 +67,7 @@
 .resizeGrip[data-edge=e],.resizeGrip[data-edge$=e]{right:-4px}
 .resizeGrip[data-edge=nw],.resizeGrip[data-edge=se]{width:12px;height:12px;cursor:nwse-resize}
 .resizeGrip[data-edge=ne],.resizeGrip[data-edge=sw]{width:12px;height:12px;cursor:nesw-resize}
-.resizeGrip::after{content:"";position:absolute;left:50%;top:50%;width:5px;height:5px;transform:translate(-50%,-50%);border:1px solid var(--link);background:var(--panel);border-radius:1px}
+.resizeGrip::after{content:"";position:absolute;left:50%;top:50%;width:5px;height:5px;transform:translate(-50%,-50%);border:1px solid var(--muted);background:var(--panel);border-radius:1px}
 .resizeGrip:hover::after,.resizeGrip:active::after{background:var(--link)}
 .autoName,.mappingHeading{display:flex;align-items:center;gap:7px}
 .autoName{font-size:12px;color:var(--muted)}
@@ -120,11 +126,59 @@ body.mirrorRuntime{display:block;overflow:hidden;background:var(--panel)}
 .mirrorRuntime> :not(.mirrorStage,.faceMaterials){display:none!important}
 .mirrorStage{position:absolute;inset:0;transform-origin:top left}
 @container (max-width:140px){.plotFrequency{display:none}}
-.presetTile .analysisPlot{height:56px;margin:6px}
+.presetTile .analysisPlot{flex:1;height:56px;margin:6px}
 .presetTile .plotLabel{display:none}
 [data-theme="dark"] .analysisPlot{background:var(--surfaceWell);box-shadow:inset 1px 2px 3px var(--surfaceShadow)}
 .analysisUnit{font-size:11px;color:var(--muted);line-height:16px;text-align:right;padding-right:5px}
 .presetTile .analysisFace{height:68px;pointer-events:none}
+.presetTile.panelWidgetPreset{
+  display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:34px auto;align-content:start;align-items:stretch;gap:4px;
+  min-height:68px;padding:7px 6px 5px;color:var(--ink);font-size:11px;line-height:13px;text-align:center;
+}
+.panelWidgetPreview{display:block;min-width:0;min-height:0;pointer-events:none}
+.panelWidgetPreview .panelButtonStrip{flex-wrap:nowrap;align-items:center;gap:3px;padding:0;overflow:hidden}
+.panelWidgetPreview .panelChoice{
+  display:grid;place-items:center;flex:1 1 0;min-width:0;height:22px;padding:1px 3px;
+  border:1px solid var(--border);border-radius:5px;font-size:9px;
+}
+.panelWidgetPreview .modulationScopeFace{padding:2px 0}
+.panelWidgetPreview .panelParameterReadout{padding:0;font-variant-numeric:tabular-nums}
+.panelWidgetPreview .panelParameterReadout output{color:var(--link);font-size:15px}
+.panelMorphPreview{display:grid;grid-template-rows:10px minmax(0,1fr) 10px;gap:2px;height:100%;padding:0 3px}
+.panelMorphPreview .morphEndpoints,.panelMorphPreview output{font-size:9px;line-height:10px}
+.panelMorphPreviewTrack{
+  position:relative;align-self:center;height:5px;border:1px solid var(--border);border-radius:4px;
+  background:linear-gradient(to right,var(--link) var(--morph-position),var(--canvas) 0);
+}
+.panelMorphPreviewTrack::after{
+  content:'';position:absolute;top:50%;left:var(--morph-position);width:9px;height:9px;
+  transform:translate(-50%,-50%);border-radius:50%;background:var(--link);
+}
+.widget.panelComponent{grid-template-rows:var(--widget-title-height) minmax(0,1fr);min-height:0;overflow:hidden}
+.panelButtonStrip{display:flex;flex-wrap:wrap;align-content:center;gap:4px;min-height:0;height:100%;overflow:auto;padding:3px}
+.panelButtonStrip .panelChoice{flex:1 1 auto;max-width:100%;min-width:28px;height:26px;min-height:0;padding:2px 7px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:var(--card);color:var(--ink);box-shadow:0 1px 0 color-mix(in srgb,var(--ink) 10%,transparent) inset}
+.panelButtonStrip .panelChoice:is([aria-pressed=true],[data-active=true]){color:var(--ink);background:color-mix(in srgb,var(--controlAccent,var(--link)) 22%,var(--card))}
+.panelButtonStrip .panelChoice:focus-visible{outline-offset:-2px}
+.panelWidgetHint{align-self:center;margin:auto;color:var(--muted);font-size:11px}
+.panelSnapshotOptions{display:grid;gap:5px;margin:0;border:1px solid var(--border);border-radius:5px;padding:6px}
+.panelParameterReadout{display:grid;align-content:center;justify-items:center;gap:2px;min-height:0;height:100%;padding:3px;color:var(--ink);text-align:center}
+.panelParameterReadout output{font-size:20px;font-weight:600;line-height:1.15;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.panelParameterReadout small{color:var(--muted);font-size:10px}
+.modulationScopeFace{display:flex;flex-direction:column;gap:3px;min-height:0;height:100%;padding:3px}
+.modulationScopeFace svg{display:block;width:100%;flex:1;min-height:0;border:1px solid var(--border);border-radius:4px;background:var(--canvas);box-shadow:inset 0 1px 3px color-mix(in srgb,var(--ink) 16%,transparent)}
+.modulationScopeGrid{fill:none;stroke:var(--edge);stroke-width:1;vector-effect:non-scaling-stroke}
+.modulationScopeTrace{fill:color-mix(in srgb,var(--controlAccent,var(--wireMod)) 28%,transparent);stroke:var(--controlAccent,var(--wireMod));stroke-width:1;vector-effect:non-scaling-stroke}
+.modulationScopeAxis,.morphEndpoints,.correlationScale{display:flex;justify-content:space-between;gap:4px;font-size:10px;color:var(--muted);font-variant-numeric:tabular-nums}
+.panelSnapshotMorph{display:grid;grid-template-rows:auto minmax(14px,1fr) auto;align-items:center;min-height:0;height:100%;padding:2px 4px;text-align:center;gap:2px}
+.morphEndpoints span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.panelSnapshotMorph input{width:100%;min-height:0;accent-color:var(--controlAccent,var(--link));margin:0;padding:0}
+.panelSnapshotMorph output,.correlationFace output{font-variant-numeric:tabular-nums;color:var(--ink);font-size:12px}
+.correlationFace{height:100%;min-height:0;display:grid;grid-template-rows:auto minmax(6px,10px) auto;align-content:center;gap:4px;padding:4px 8px;text-align:center}
+.correlationRail{position:relative;border-radius:3px;overflow:hidden;background:var(--edge);box-shadow:inset 0 1px 3px color-mix(in srgb,var(--ink) 16%,transparent)}
+.correlationRail::after{content:'';position:absolute;inset:0 auto 0 50%;width:1px;background:var(--muted)}
+.correlationFill{position:absolute;inset:0 auto 0 50%;width:var(--correlation-width,0%);background:var(--controlAccent,var(--wireMod))}
+.correlationRail.negative .correlationFill{left:auto;right:50%;background:var(--danger)}
+.presetTile .correlationFace{height:66px;pointer-events:none}
 .verticalMeter{grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);gap:2px}
 .verticalMeter .analysisRow{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto;justify-items:center;row-gap:3px;min-width:0}
 .verticalMeter .analysisValue{grid-area:1/1;text-align:center}
@@ -154,7 +208,6 @@ body.mirrorRuntime{display:block;overflow:hidden;background:var(--panel)}
     border-color: var(--link);
     box-shadow: inset 1px 1px 2px #ffffff20, 2px 3px 6px #0006;
   }
-  [data-theme="dark"] .widget.selected { border-color: var(--link); }
   [data-theme="dark"] :is(.regionPreview,.panelRegion) {
     background: linear-gradient(140deg,var(--surfaceWell),var(--surfaceBottom));
     border-color: var(--surfaceShadow) var(--surfaceBottom) var(--surfaceHighlight) var(--surfaceShadow);
@@ -164,7 +217,7 @@ body.mirrorRuntime{display:block;overflow:hidden;background:var(--panel)}
     background: linear-gradient(140deg,color-mix(in srgb,var(--surfaceWell) 72%,transparent),
                                        color-mix(in srgb,var(--surfaceBottom) 72%,transparent));
   }
-  [data-theme="dark"] .panelRegion.hasColor:not(.selected) {
+  [data-theme="dark"] .panelRegion.hasColor {
     border-color: color-mix(in srgb,var(--controlAccent) 55%,var(--surfaceBase));
   }
   [data-theme="dark"] :is(.regionPreviewTitle,.panelRegion .widgetTitle) { border-bottom-color: #ffffff21; }
@@ -178,7 +231,7 @@ body.mirrorRuntime{display:block;overflow:hidden;background:var(--panel)}
     background-image: linear-gradient(to bottom,#ffffff26,transparent 47%,#0002);
   }
 }
-.widget.channelGroup{grid-template-rows:22px minmax(0,1fr)}
+.widget.channelGroup{grid-template-rows:var(--widget-title-height) minmax(0,1fr)}
 .channelGrid,.channelPreview{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:minmax(0,1fr);gap:4px;min-height:0}
 .channelPreview{width:100%;height:100%;overflow:hidden}
 .presetTile:has(.channelPreview){display:grid;height:80px;grid-template-rows:minmax(0,1fr) auto;gap:2px;padding:3px 5px}

@@ -7,6 +7,11 @@ inline bool isLegacyWavetablePositionLabel(const juce::String& label){
     return label=="Wavetable Position" || label==juce::String::fromUTF8("波表位置");
 }
 
+inline const juce::var* eqBand(const juce::var& node,int slot){
+    if(auto* bands=node["bands"].getArray())for(const auto& b:*bands)if((int)b["id"]==slot+1)return &b;
+    return nullptr;
+}
+inline juce::String eqBandKey(int slot,const char* key){return "band"+juce::String(slot+1)+"."+key;}
 // Ranges use patch units. Numbered targets address an existing crossover or Curve point.
 struct BuiltinControl {
     const char* kinds;
@@ -14,6 +19,10 @@ struct BuiltinControl {
     const char* name;
     double low=0, high=1;
     enum Scale { linear, logarithmic, toggle, integer, crossover, point, division, triggerDivision } scale=linear;
+    double initial=0.;
+    const char* unit="";
+    bool front=false;
+    const char* names="";
 
     const std::vector<double>& divisions() const {
         static const std::vector<double> beats{.0625,.125,.25,1./3,.5,.75,1,1.5,2,4,8,16};
@@ -35,6 +44,15 @@ struct BuiltinControl {
         }
         return false;
     }
+    bool bandParameter() const {return std::string_view{kinds}=="|eq|";}
+    bool activeForBand(const juce::var& b) const {
+        const auto type=b.getProperty("type","bell").toString();
+        const std::string_view field{key};
+        if(field=="freqHz")return true;
+        if(field=="q")return type=="bell";
+        if(field=="gainDb")return type=="bell" || type=="lowShelf" || type=="highShelf";
+        return type=="passiveLow";
+    }
     int count(const juce::var& node) const {
         if(scale==crossover)return node["cuts"].size();
         if(scale==point)return node["points"].size();
@@ -44,6 +62,7 @@ struct BuiltinControl {
         return scale==crossover || scale==point ? juce::String(key)+juce::String(i+1) : juce::String(key);
     }
     juce::String label(int i) const {
+        if(bandParameter())return "Band "+juce::String(i+1)+" "+name;
         return scale==crossover || scale==point ? juce::String(name)+" "+juce::String(i+1) : juce::String(name);
     }
     double fromNormalized(double normalized) const {
@@ -70,7 +89,8 @@ struct BuiltinControl {
     }
     double write(juce::var& node,int i,double normalized) const {
         double v=fromNormalized(normalized);
-        if(scale==point)node["points"][i].getDynamicObject()->setProperty("y",v);
+        if(bandParameter())eqBand(node,i)->getDynamicObject()->setProperty(key,v);
+        else if(scale==point)node["points"][i].getDynamicObject()->setProperty("y",v);
         else if(scale==crossover){
             auto& cuts=*node["cuts"].getArray();
             const double left=i>0?(double)cuts[i-1]:low;
@@ -89,6 +109,16 @@ struct BuiltinControl {
 };
 inline constexpr BuiltinControl builtinControls[]={
     {"|wavetable|","index","Position"},
+    {"|scanner|","scan","Scan"},
+    {"|imageScanner|","imageRateX","X Rate",0,2000,BuiltinControl::logarithmic,1.,"Hz",true},
+    {"|imageScanner|","imageRateY","Y Rate",0,2000,BuiltinControl::logarithmic,.2,"Hz",true},
+    {"|imageScanner|","imageColorMix","Color Mix",0,1,BuiltinControl::linear,.5,"%",true},
+    {"|imageScanner|","imageOutputDb","Output",-60,0,BuiltinControl::linear,-12.,"dB"},
+    {"|altWarper|","warpAmount","Amount"},
+    {"|altWarper|","windowMs","Window",2,32,BuiltinControl::logarithmic},
+    {"|phaseDispersion|","dispersionHz","Frequency",20,20000,BuiltinControl::logarithmic},
+    {"|phaseDispersion|","dispersionAmount","Amount"},
+    {"|phaseDispersion|","pinch","Pinch"},
     {"|adsr|ad|ar|spectrumFollower|","attack","Attack",0,60000,BuiltinControl::logarithmic},
     {"|adsr|ad|","decay","Decay",0,60000,BuiltinControl::logarithmic},
     {"|adsr|","sustain","Sustain"},
@@ -114,11 +144,61 @@ inline constexpr BuiltinControl builtinControls[]={
     {"|follower|","hold","Hold",0,2000,BuiltinControl::logarithmic},
     {"|chebyshev|","order","Order",1,32},
     {"|distortion|hardClip|wavefolder|","driveDb","Drive",0,40},
+    {"|saturator|","driveDb","Drive",0,24},
+    {"|saturator|","focus","Focus",-1,1},
+    {"|saturator|","outputDb","Output",-24,12},
     {"|transfer|","driveDb","Drive",-24,24},
     {"|quantizer|","stepDb","Step",-60,0},
     {"|curve|","point","Point Output",0,1,BuiltinControl::point},
     {"|gain|utility|sampler|tinySampler|","gainDb","Gain",-60,24},
     {"|sampler|","tune","Tune",-48,48},
+    {"|osc|","tune","Coarse",-48,48},
+    {"|osc|","fineTune","Tune",-100,100},
+    {"|osc|","detune","Detune",0,20},
+    {"|osc|","pulseWidth","Pulse Width",.05,.95},
+    {"|osc|","sub","Sub"},
+    {"|osc|","warmth","Warmth"},
+    {"|osc|","outputDb","Output",-60,0},
+    {"|macroOscillator|","macroModel","Model",0,23,BuiltinControl::integer},
+    {"|macroOscillator|","macroTune","Frequency",-48,48},
+    {"|macroOscillator|","rootNote","Root Note",0,120,BuiltinControl::integer},
+    {"|macroOscillator|","harmonics","Harmonics"},
+    {"|macroOscillator|","timbre","Timbre"},
+    {"|macroOscillator|","morph","Morph"},
+    {"|macroOscillator|","macroLevel","Level"},
+    {"|macroOscillator|","macroDecay","Decay"},
+    {"|macroOscillator|","lpgColour","LPG Color"},
+    {"|macroOscillator|","pitchEnvelope","Pitch Envelope",-1,1},
+    {"|macroOscillator|","timbreEnvelope","Timbre Envelope",-1,1},
+    {"|macroOscillator|","morphEnvelope","Morph Envelope",-1,1},
+    {"|macroOscillator|","outputDb","Output",-60,0},
+    {"|operatorFm|","operatorBank","Bank",0,15,BuiltinControl::integer},
+    {"|operatorFm|","operatorVoice","Voice",0,31,BuiltinControl::integer},
+    {"|operatorFm|","operatorTune","Tune",-12,12},
+    {"|operatorFm|","brightness","Brightness",-1,1},
+    {"|operatorFm|","feedbackOffset","Feedback",-7,7,BuiltinControl::integer},
+    {"|operatorFm|","rootNote","Root Note",0,127,BuiltinControl::integer},
+    {"|operatorFm|","triggerVelocity","Trigger Velocity"},
+    {"|operatorFm|","outputDb","Output",-60,0},
+    {"|filter|","cutoffHz","Cutoff",20,20000,BuiltinControl::logarithmic},
+    {"|filter|","resonance","Resonance"},
+    {"|filter|","inputGainDb","Gain",-24,24},
+    {"|delay|","timeMs","Time",1,3000,BuiltinControl::logarithmic},
+    {"|delay|","feedback","Feedback",0,.9},
+    {"|delay|reverb|saturator|","wetMix","Mix"},
+    {"|eq|","freqHz","Freq",20,20000,BuiltinControl::logarithmic},
+    {"|eq|","gainDb","Gain",-18,18},
+    {"|eq|","q","Q",.2,12,BuiltinControl::logarithmic},
+    {"|eq|","boostDb","Boost",0,18},
+    {"|eq|","attenDb","Atten",0,18},
+    {"|reverb|","preDelayMs","Pre-Delay",0,250},
+    {"|reverb|","decaySec","Decay",.2,12,BuiltinControl::logarithmic},
+    {"|reverb|","bloom","Bloom"},
+    {"|reverb|","roomSize","Size"},
+    {"|reverb|","damping","Damping"},
+    {"|reverb|","modDepth","Mod Depth"},
+    {"|delay|","age","Age"},
+    {"|delay|","bandwidthHz","Bandwidth",1000,20000,BuiltinControl::logarithmic},
     {"|sampler|","keyTrack","Key Track",0,1},
     {"|sampler|","velocityAmount","Velocity to Gain",0,1},
     {"|sampler|","loopCrossfade","Loop Crossfade",0,.5},
@@ -137,7 +217,8 @@ inline constexpr BuiltinControl builtinControls[]={
     {"|msSplit|","sideGainDb","Side",-60,12},
     {"|lrSplit|","leftGainDb","Left",-60,12},
     {"|lrSplit|","rightGainDb","Right",-60,12},
-    {"|bandSplit|","cut","Crossover",20,20000,BuiltinControl::crossover}
+    {"|bandSplit|","cut","Crossover",20,20000,BuiltinControl::crossover},
+#include "PatchModuleParameters.inc"
 };
 struct BuiltinBinding {
     const BuiltinControl* spec=nullptr;
@@ -147,7 +228,10 @@ inline BuiltinBinding builtinBinding(const juce::var& node,const juce::String& k
     const auto kind=node["kind"].toString();
     for(const auto& spec:builtinControls){
         if(!spec.supports(kind))continue;
-        if(spec.scale!=BuiltinControl::crossover && spec.scale!=BuiltinControl::point){
+        if(spec.bandParameter()){
+            for(int slot=0;slot<4;++slot)if(const auto* band=eqBand(node,slot))
+                if(key==eqBandKey(slot,spec.key) && spec.activeForBand(*band))return {&spec,slot};
+        }else if(spec.scale!=BuiltinControl::crossover && spec.scale!=BuiltinControl::point){
             if(key==spec.key)return {&spec,0};
         }else if(key.startsWith(spec.key)){
             const int i=key.getTrailingIntValue()-1;

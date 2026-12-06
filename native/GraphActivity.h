@@ -14,11 +14,15 @@ struct ScopeWindow {
     bool signal=false,gate=false;
     std::optional<juce::int64> textCycleStart;
     double position=-1,positionValue=0,value=0;
-    void collect(const float* samples,int count,int width){
+    void collect(const float* samples,int count,int width,const float* other=nullptr){
         while(count>0){
             const int n=juce::jmin(count,width-partial);
             auto range=juce::FloatVectorOperations::findMinAndMax(samples,n);
             float low=range.getStart(),high=range.getEnd();
+            if(other){
+                const auto stereo=juce::FloatVectorOperations::findMinAndMax(other,n);
+                low=juce::jmin(low,stereo.getStart());high=juce::jmax(high,stereo.getEnd());other+=n;
+            }
             signal|=low<-0.000001f || high>0.000001f;
             building=partial?Column{juce::jmin(building.low,low),juce::jmax(building.high,high)}:Column{low,high};
             samples+=n;count-=n;partial+=n;
@@ -35,5 +39,6 @@ struct PortActivity {
     // Maximum linear magnitude at each output since the last editor poll.
     std::array<float,16> peaks{};
     bool midi=false;
+    uint16_t midiChannels=0;
 };
 }

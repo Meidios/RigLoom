@@ -6,10 +6,20 @@
 #include "PanelSnapshots.h"
 #include "PresetBrowser.h"
 #include <iostream>
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#define NOGDI
+#include <windows.h>
+#include <commctrl.h>
+#include "EditorTransportKeys.h"
 
 using namespace vstools;
+extern thread_local bool rigLoomInstrument;
 void testHostedWindowSize(const File& module);
+std::unique_ptr<AudioPluginInstance> loadBouncePlugin(const File&,const String&);
+std::unique_ptr<AudioPluginInstance> loadBouncePlugin(const File&,const String&,bool instrument);
 void dispatchEditorTestFrame();
+void verifyNativeEffectCard(AudioProcessor&,const String&);
 namespace {
 void expect(bool yes,const String& message) {if(!yes)throw std::runtime_error(message.toStdString());}
 void closeTo(double actual,double expected,const String& label,double tolerance=1.e-5) {
@@ -539,6 +549,32 @@ void clocksAndCurves(){
         if(String(mode)=="once")closeTo(v,0,"one-shot end");else expect(v>=0&&v<=1,"bounded loop");
         curve.plan.modulation.audition("env",false);curve.audio(1020);closeTo(curve.value("env"),0,"loop release");
     }
+
+    auto choices=patch(parse(R"([{"id":"cv","kind":"follower","smooth":0},
+        {"id":"lfo","kind":"lfo","unit":"beat","beats":0.46,"bipolar":false,"phase":0.75},
+        {"id":"trigger","kind":"trigger","unit":"beat","beats":1}])"));
+    choices.getDynamicObject()->setProperty("modRoutes",parse(R"([{"from":"cv","to":"lfo","key":"bipolar","depth":0.8},
+        {"from":"cv","to":"lfo","key":"beats","depth":0.2},{"from":"cv","to":"trigger","key":"beats","depth":1}])"));
+    Chain chain;chain.prepare(48000,64);chain.editPatch(choices.clone());
+    auto renderChoices=[&](float input){
+        AudioBuffer<float> block(2,64);
+        for(int ch=0;ch<2;++ch)FloatVectorOperations::fill(block.getWritePointer(ch),input,64);
+        chain.process(block);return chain.graphStatus(true)["levels"].clone();
+    };
+    auto zero=renderChoices(0.f);
+    auto active=renderChoices(1.f);
+    const auto before=zero["lfo"]["parameterMeters"],after=active["lfo"]["parameterMeters"];
+    expect(before["bipolar"].hasProperty("effectiveChoice") && (double)before["bipolar"]["effectiveChoice"]==0.,
+           "Routing reports an active Unipolar option");
+    closeTo(before["beats"]["effectiveChoice"],.46,"Zero CV preserves a legacy Beat Division");
+    closeTo(after["bipolar"]["effectiveChoice"],1.,"Routing reports the applied Bipolar option");
+    expect((double)active["lfo"]["value"]<-.9,"The oscillator uses the reported polarity");
+    closeTo(after["beats"]["effectiveChoice"],1.,"Routing reports the snapped LFO division");
+    closeTo(active["trigger"]["parameterMeters"]["beats"]["effectiveChoice"],16.,"Trigger uses its own division list");
+    closeTo(chain.patch()["mods"][1]["beats"],.46,"The applied division never overwrites the base");
+    choices["mods"][0].getDynamicObject()->setProperty("bypass",true);
+    chain.editPatch(choices);
+    expect(renderChoices(1.f)["lfo"]["parameterMeters"].isVoid(),"Bypassed CV clears the live options");
 }
 void triggerModule(){
     auto model=patch(parse(R"([
@@ -576,6 +612,60 @@ void triggerModule(){
     const auto again=restored.patch()["mods"];
     expect(again[2]["mode"].toString()=="envelope" && (double)again[2]["rate"]==10.
         && again[0]["gates"][0].toString()=="clock" && again[1]["gates"][0].toString()=="clock","Trigger settings and fan-out restored");
+}
+void triggerOutputModes(){
+    constexpr double sampleRate=1024;
+    auto model=patch(parse(R"([
+        {"id":"clock","kind":"trigger","mode":"free","unit":"beat","beats":1},
+        {"id":"env","kind":"ar","attack":0,"release":0,"gates":["clock"]},
+        {"id":"amp","kind":"gain"}
+    ])"));
+    model.getDynamicObject()->setProperty("links",parse(R"([{"from":"IN","to":"amp"},{"from":"amp","to":"OUT"}])"));
+    model.getDynamicObject()->setProperty("modRoutes",parse(R"([{"from":"env","to":"amp","key":"amplitude","depth":1}])"));
+    model.getDynamicObject()->setProperty("midiLinks",parse(R"([{"from":"IN","to":"OUT"}])"));
+    auto& clock=*model["mods"][0].getDynamicObject();
+    Chain saved,restored;
+    saved.editPatch(model);
+    const auto legacy=saved.snapshot("Legacy Gate");
+    expect(legacy->getIntAttribute("version")<43,"Gate retains its snapshot version");
+    restored.restore(*legacy);
+    Render gate(restored.patch(),sampleRate);
+    const auto held=gate.audio(1200,1,17);
+    for(int i=0;i<(int)held.size();++i)closeTo(held[i],i%512<256?1.:0.,"Legacy Gate duty cycle");
+
+    clock.setProperty("outputMode","trigger");
+    saved.editPatch(model);
+    const auto pulse=saved.snapshot("Trigger Pulse");
+    expect(pulse->getIntAttribute("version")==43,"Declare the new Trigger output in snapshots");
+    restored.restore(*pulse);
+    expect(restored.patch()["mods"][0]["outputMode"]==var("trigger"),"Restore Trigger output");
+    std::vector<float> expected(1200);
+    for(int sample:{0,512,1024})expected[sample]=1.f;
+    for(int block:{17,127,512})
+        expect(Render(restored.patch(),sampleRate).audio(1200,1,block)==expected,"Free emits one sample per cycle through a connected AR");
+    Render stopped(model,sampleRate);stopped.playing=false;
+    expect(stopped.audio(32)==std::vector<float>(32),"Free emits no pulse while stopped");
+
+    Render pulseAfterEdit(restored.patch(),sampleRate);
+    auto gateModel=restored.patch();gateModel["mods"][0].getDynamicObject()->setProperty("outputMode","gate");
+    Render midGate(gateModel,sampleRate);midGate.audio(128);
+    pulseAfterEdit.position=midGate.position;
+    pulseAfterEdit.plan.modulation.install(&midGate.plan.modulation,model,false);
+    std::vector<float> switched(430);switched[512-128]=1.f;
+    expect(pulseAfterEdit.audio(430)==switched,"Switching a running Gate to Trigger waits for the next edge");
+
+    clock.setProperty("unit","hz");clock.setProperty("rate",8.);
+    for(bool repeats:{false,true}){
+        clock.setProperty("mode",repeats?"retrig":"envelope");
+        Render notes(model,sampleRate);notes.playing=false;
+        notes.midi.addEvent(MidiMessage::noteOn(1,60,.8f),31);
+        notes.midi.addEvent(MidiMessage::noteOff(1,60),45);
+        notes.midi.addEvent(MidiMessage::noteOn(2,62,.8f),48);
+        notes.midi.addEvent(MidiMessage::noteOn(2,64,(uint8)0),95);
+        std::vector<float> output(328);output[31]=output[48]=1.f;
+        if(repeats)output[176]=output[304]=1.f;
+        expect(notes.audio(328,1,328)==output,"Note-driven pulses follow note offsets and the selected repeat mode");
+    }
 }
 void audioTargets(){
     auto model=patch(parse(R"([{"id":"osc","kind":"lfo","rate":5},{"id":"wet","kind":"follower","listen":"fx","smooth":0}])"));
@@ -944,6 +1034,13 @@ void vcaAndParameterModulation(){
             closeTo(samples[i],Decibels::decibelsToGain(-6.)*.8*(.1+(sign>0?2.:.5)*i/1000.),"LFO to LFO Rate and Phase to VCA");
     }
     Chain chain;chain.prepare(1000,512);chain.editPatch(model);
+    AudioBuffer<float> block(2,32);block.clear();chain.process(block);
+    const auto meters=chain.graphStatus(true)["levels"]["carrier"]["parameterMeters"];
+    const double rateBase=std::log(1./.01)/std::log(50./.01);
+    expect(meters.hasProperty("rate") && meters.hasProperty("phase"),"Routing reports mapped LFO Rate and Phase");
+    closeTo(meters["rate"]["low"],rateBase-octave,"LFO Rate shows the lower end of its bipolar range");
+    closeTo(meters["rate"]["high"],rateBase+octave,"LFO Rate shows the upper end of its bipolar range");
+    closeTo(meters["rate"]["value"],rateBase-octave,"LFO Rate follows the rendered square wave");
     const auto snap=chain.snapshot("Nested modulation");
     expect(snap->getIntAttribute("version")==20,"Declare nested parameter modulation");
     Chain restored;restored.prepare(1000,512);restored.restore(*snap);
@@ -996,9 +1093,9 @@ void nodeBypass(){
         FloatVectorOperations::fill(b.getWritePointer(1),-.3f,512);rig.process(b);return b;
     };
     auto toggle=[&](std::initializer_list<int> nodes,bool bypass){
-        auto next=chain.patch();
-        for(int i:nodes)next["mods"][i].getDynamicObject()->setProperty("bypass",bypass);
-        chain.editPatch(next);
+        Array<var> changes;
+        for(int i:nodes)changes.add(object({{"id",model["mods"][i]["id"]},{"value",bypass}}));
+        expect(chain.bypassNodes(changes).size()==changes.size(),"Apply all changed module bypass states");
     };
     closeTo(render(chain).getSample(0,511),0.,"Legacy Gain is enabled");
     closeTo(chain.modStatus()["levels"]["mix"]["value"],.25,"Active shaper and mixer");
@@ -1040,7 +1137,8 @@ void routingMultiDelete(const File& module){
     p->setProperty("mods",parse(R"([{"id":"split","kind":"lrSplit"},{"id":"follow","kind":"follower","listen":"split","listenPort":1},
         {"id":"clock","kind":"trigger"},{"id":"osc","kind":"lfo","gates":["clock"]}])"));
     p->setProperty("links",Array<var>{object({{"from","IN"},{"to",keep}}),object({{"from",keep},{"to","OUT"}}),
-        object({{"from",first},{"to","split"}}),object({{"from","split"},{"to",third},{"fromPort",1}})});
+        object({{"from","IN"},{"to",first}}),object({{"from",first},{"to","split"}}),
+        object({{"from","split"},{"to",third},{"fromPort",1}}),object({{"from",third},{"to",keep}})});
     p->setProperty("midiLinks",Array<var>{object({{"from","IN"},{"to",first}})});
     p->setProperty("modRoutes",Array<var>{object({{"from","osc"},{"to",third},{"key",Chain::parameterKey(chain.at(2),0)},{"depth",.5}})});
     p->setProperty("controls",parse(R"([{"id":"c","type":"knob","name":"Knob","min":0,"max":100,"value":0,"maps":[{"node":"split","key":"leftGainDb","low":0,"high":1}]}])"));
@@ -1048,6 +1146,21 @@ void routingMultiDelete(const File& module){
     p->setProperty("controllerPosition",object({{"x",24},{"y",56}}));
     chain.editPatch(model);
     auto studio=makeHostedStudio(chain);
+    const auto bypass=[&](const var& changes){return studio->run(object({{"cmd","bypassNodes"},{"changes",changes}}));};
+    const auto changes=Array<var>{object({{"id",first},{"value",true}}),object({{"id","split"},{"value",true}})};
+    auto invalid=changes;
+    invalid.add(object({{"id","missing-node"},{"value",true}}));
+    bool rejected=false;
+    try { bypass(invalid); } catch (const std::runtime_error&) { rejected=true; }
+    expect(rejected && !chain.at(0).bypass && !(bool)chain.patch()["mods"][0]["bypass"],
+           "A batch with a missing node leaves every bypass state intact");
+    auto bypassed=bypass(changes);
+    expect((bool)bypassed["chain"][0]["bypass"] && (bool)bypassed["patch"]["mods"][0]["bypass"] &&
+           !(bool)bypassed["chain"][1]["bypass"] && bypassed["previous"].size()==2,
+           "Apply a mixed batch and capture the previous states in the same edit");
+    expect(bypass(changes)["previous"].size()==0,"An identical batch makes no changes");
+    bypass(bypassed["previous"]);
+    expect(!chain.at(0).bypass && !(bool)chain.patch()["mods"][0]["bypass"],"Restore both previous bypass states");
     const Array<var> fixed{"IN","OUT","@controller","@analyzer"};
     auto remove=[&](Array<var> ids){return studio->run(object({{"cmd","remove"},{"ids",ids}}));};
     auto ids=fixed;for(const auto& id:Array<var>{first,third,"clock","split"})ids.add(id);
@@ -1068,9 +1181,32 @@ void routingMultiDelete(const File& module){
     expect(next["analyzers"][0]["source"]==var("") && !next["analyzers"][0].hasProperty("sourcePort"),"Disconnect and retain analyzer");
     ids=fixed;ids.add(keep);ids.add("follow");ids.add("osc");
     const auto all=remove(ids),empty=all["patch"];
-    expect(all["chain"].size()==0 && empty["mods"].size()==0 && empty["links"].size()==0,"Delete every editable node");
+    expect(all["chain"].size()==0 && empty["mods"].size()==0 && empty["links"].size()==1
+        && empty["links"][0]["from"]==var("IN") && empty["links"][0]["to"]==var("OUT"),
+        "Deleting the last effect reconnects IN to OUT");
     expect(empty["controls"].size()==1 && empty["analyzers"].size()==1 && (int)empty["controllerPosition"]["y"]==56,"Preserve fixed node contents and position");
     expect(JSON::toString(remove(fixed)["patch"])==JSON::toString(empty),"Fixed-node-only deletion leaves patch intact");
+
+    auto branched=patch(parse(R"([{"id":"split","kind":"lrSplit"},{"id":"a","kind":"gain"},{"id":"b","kind":"gain"},
+        {"id":"mix","kind":"audioMixer"},{"id":"scan","kind":"scanner"}])"));
+    branched.getDynamicObject()->setProperty("links",parse(R"([
+        {"from":"IN","to":"split"},{"from":"split","fromPort":1,"to":"a"},{"from":"split","fromPort":1,"to":"b"},
+        {"from":"a","to":"b"},{"from":"a","to":"mix","gainDb":-6},{"from":"b","to":"mix","gainDb":-6},
+        {"from":"b","to":"scan","toPort":2},{"from":"mix","to":"OUT"}])"));
+    chain.prepare(48000,128);
+    chain.editPatch(branched);
+    const auto links=remove({"a","b"})["patch"]["links"];
+    expect(links.size()==4 && links[2]["from"]==var("split") && (int)links[2]["fromPort"]==1
+        && links[2]["to"]==var("mix") && (int)links[2]["gainDb"]==-6,
+        "Collapsed parallel paths reconnect once with the surviving mixer input gain");
+    expect(links[3]["from"]==var("split") && (int)links[3]["fromPort"]==1
+        && links[3]["to"]==var("scan") && (int)links[3]["toPort"]==2,
+        "Reconnection preserves both numbered ports and downstream branches");
+    AudioBuffer<float> audio(2,128);
+    for(int ch=0;ch<2;++ch)FloatVectorOperations::fill(audio.getWritePointer(ch),.25f,128);
+    chain.process(audio);
+    closeTo(audio.getSample(0,127),0.,"A right output does not feed the left channel");
+    closeTo(audio.getSample(1,127),.25*std::pow(10.,-.3),"Removing a parallel group leaves one audible signal");
 }
 void builtinControlMappings(){
     Chain chain;chain.prepare(48000,512);
@@ -1152,6 +1288,31 @@ void panelPercentageRanges(){
         bool rejected=false;try{reopened.editPatch(edited);}catch(const std::exception&){rejected=true;}
         expect(rejected,"Reject out-of-range percentage in live graph");
     }
+    auto switched=reopened.patch();
+    auto& control=*switched["controls"][0].getDynamicObject();
+    control.setProperty("bipolar",false);control.setProperty("min",0.);control.setProperty("value",95.);
+    reopened.setControl("macro",-42.25);
+    const auto bipolar=reopened.snapshot("Bipolar");
+    reopened.editPatch(switched,"macro");
+    auto converted=reopened.patch();
+    closeTo(converted["controls"][0]["value"],28.875,"Polarity uses the latest live control position");
+    closeTo(converted["mods"][0]["index"],.2+.6*.28875,"Polarity preserves the mapped parameter");
+    const auto unipolar=reopened.snapshot("Unipolar");
+    reopened.restore(*unipolar);
+    converted=reopened.patch();
+    expect(converted["controls"][0]["bipolar"]==var(false),"Recall converted control polarity");
+    closeTo(converted["controls"][0]["value"],28.875,"Recall precise converted control value");
+    std::unique_ptr<AudioProcessor> processor(createPluginFilter());
+    const auto checkHost=[&](const XmlElement& snapshot,double initial,const String& text){
+        const auto xml=snapshot.toString();
+        processor->setStateInformation(xml.toRawUTF8(),(int)xml.getNumBytesAsUTF8());
+        auto* knob=processor->getParameters()[1];
+        closeTo(knob->getValue(),.28875,"DAW automation retains the same position");
+        closeTo(knob->getDefaultValue(),initial,"DAW default follows the control's scale");
+        expect(knob->getText(.25f,0)==text,"DAW parameter reports the converted scale");
+    };
+    checkHost(*bipolar,.5,"-50.0");
+    checkHost(*unipolar,0.,"25.0");
 }
 void panelLayoutsAndMappings(){
     Chain original;
@@ -1312,12 +1473,148 @@ void auxiliaryInsertChannels(){
         expect(plan.stages[plan.stageFor[0]].activity.peaks[0]==.5f,"Cable activity excludes auxiliary outputs");
     }
 }
+void midiSourceSignals(){
+    auto model=patch(parse(R"([
+        {"kind":"midi","id":"keys","ccs":[0,74,127]},
+        {"kind":"ar","id":"env","gates":["keys"],"attack":0,"release":0}
+    ])"));
+    model.getDynamicObject()->setProperty("midiLinks",parse(R"([{"from":"keys","to":"OUT"}])"));
+    model.getDynamicObject()->setProperty("panelWidgets",parse(R"([{"id":"scope","kind":"modulationScope",
+        "name":"CC","source":"keys","sourcePort":78,"bounds":{"x":0,"y":0,"width":220,"height":100}}])"));
+    Array<var> routes;
+    for(int port:{0,1,2,3,4,78,131}){
+        const auto id="cv"+String(port);
+        model["mods"].getArray()->add(object({{"id",id},{"kind","modMixer"}}));
+        routes.add(object({{"from","keys"},{"fromPort",port},{"to",id},{"key","mix"},{"depth",1.}}));
+    }
+    model.getDynamicObject()->setProperty("modRoutes",routes);
+    Chain synth(true,true);synth.prepare(48000,47);synth.editPatch(model.clone());synth.graphStatus(true);
+    auto render=[&](int count,MidiBuffer events){
+        const auto original=events;
+        AudioBuffer<float> audio(2,count);audio.clear();
+        synth.process(audio,nullptr,false,&events);
+        expect(events.getNumEvents()==original.getNumEvents(),"MIDI source sends each event exactly once");
+        auto expected=original.begin();
+        for(const auto event:events){
+            const auto reference=*expected++;
+            expect(event.samplePosition==reference.samplePosition && event.numBytes==reference.numBytes
+                && std::memcmp(event.data,reference.data,event.numBytes)==0,"MIDI bytes, channel and sample offset");
+        }
+        return synth.graphStatus(true)["levels"].clone();
+    };
+    MidiBuffer input;
+    input.addEvent(MidiMessage::noteOn(2,48,(uint8)54),3);
+    input.addEvent(MidiMessage::controllerEvent(2,0,31),31);
+    input.addEvent(MidiMessage::controllerEvent(2,1,89),32);
+    input.addEvent(MidiMessage::controllerEvent(2,74,117),47);
+    input.addEvent(MidiMessage::pitchWheel(2,0),51);
+    input.addEvent(MidiMessage::noteOn(5,67,(uint8)102),63);
+    input.addEvent(MidiMessage::channelPressureChange(5,72),82);
+    input.addEvent(MidiMessage::controllerEvent(5,127,64),96);
+    auto levels=render(97,input);
+    closeTo(levels["cv0"]["value"],67./127,"Last note pitch");
+    closeTo(levels["cv1"]["value"],102./127,"Velocity");
+    closeTo(levels["cv2"]["value"],89./127,"Modwheel");
+    closeTo(levels["cv3"]["value"],-1,"Pitchwheel minimum");
+    closeTo(levels["cv4"]["value"],31./127,"CC 0");
+    closeTo(levels["cv78"]["value"],117./127,"CC 74");
+    closeTo(levels["cv131"]["value"],64./127,"CC 127");
+    closeTo(levels["env"]["value"],1,"MIDI Gate drives an envelope");
+    expect((int)levels["keys"]["midiValues"]["78"]["value"]==117 && (bool)levels["keys"]["midiValues"]["78"]["active"],"CC activity and raw readout");
+    auto edited=synth.patch();
+    edited["mods"][0]["ccs"].getArray()->remove(0);
+    edited["modRoutes"].getArray()->remove(4);
+    synth.editPatch(edited);
+    input.clear();
+    input.addEvent(MidiMessage::noteOff(5,67),0);
+    input.addEvent(MidiMessage::pitchWheel(2,16383),1);
+    levels=render(512,input);
+    closeTo(levels["cv0"]["value"],48./127,"Return to previous held key");
+    closeTo(levels["cv1"]["value"],54./127,"Restore previous velocity");
+    closeTo(levels["cv3"]["value"],1,"Pitchwheel maximum");
+    closeTo(levels["cv78"]["value"],117./127,"Deleting CC 0 preserves CC 74");
+    expect((bool)levels["keys"]["gate"] && synth.panelMeters()["scope"]["high"].size()>0,"Held note and CC scope survive live graph edits");
+    input.clear();input.addEvent(MidiMessage::noteOn(2,48,(uint8)0),0);
+    input.addEvent(MidiMessage::pitchWheel(2,8192),0);
+    levels=render(1,input);
+    closeTo(levels["cv3"]["value"],0,"Pitchwheel centre");
+    closeTo(levels["env"]["value"],0,"Zero velocity releases the last key");
+    input.clear();input.addEvent(MidiMessage::noteOn(3,60,(uint8)118),0);
+    input.addEvent(MidiMessage::noteOn(4,60,(uint8)110),0);input.addEvent(MidiMessage::allNotesOff(4),1);
+    levels=render(2,input);
+    closeTo(levels["cv1"]["value"],118./127,"All Notes Off respects the MIDI channel");
+    auto saved=synth.snapshot("Keys");expect(saved->getIntAttribute("version")==44,"MIDI source format");
+    Chain restored;restored.restore(*saved);
+    for(auto key:{"mods","modRoutes","midiLinks","panelWidgets"})
+        expect(JSON::toString(restored.patch()[key])==JSON::toString(synth.patch()[key]),"Recall MIDI "+String(key));
+    expect(!(bool)restored.graphStatus(true)["levels"]["keys"]["gate"],"A snapshot must not restore held keys");
+    synth.resetTimeEffects();levels=render(17,{});
+    expect(!(bool)levels["keys"]["gate"] && (double)levels["cv78"]["value"]==0.,"Host reset clears notes and CCs");
+    for(auto bad:{"[1]","[74,74]","[74.5]","[-1]","[128]","[0]"}){
+        auto invalid=synth.patch();invalid["mods"][0].getDynamicObject()->setProperty("ccs",parse(bad));
+        bool rejected=false;try{synth.editPatch(invalid);}catch(const std::exception&){rejected=true;}
+        expect(rejected,"Reject duplicate, invalid or missing routed CC");
+    }
+    for(bool instrument:{false,true}){
+        Chain chain(true,instrument);
+        auto first=patch(parse(R"([{"kind":"osc","id":"osc"}])"));
+        first.getDynamicObject()->setProperty("links",parse(R"([{"from":"osc","to":"OUT"}])"));
+        chain.editPatch(first,{},parse(R"({"id":"osc","midiPosition":{"x":40,"y":56}})"));
+        auto p=chain.patch();
+        const String source=p["midiLinks"][0]["from"].toString();
+        expect(p["mods"].size()==(instrument?2:1) && (instrument?source==p["mods"][1]["id"].toString():source=="IN"),
+               "Only RigLoom Instrument inserts a MIDI node");
+        expect(!chain.exportConnections()["blocked"],"Automatically connected instrument is playable");
+        if(!instrument){
+            Chain legacy(true,true);legacy.restore(*chain.snapshot("Legacy"));
+            expect(legacy.patch()["midiLinks"][0]["from"]==var("IN") && legacy.patch()["mods"].size()==1,"Legacy IN cables stay intact");
+            continue;
+        }
+        p["mods"].getArray()->add(parse(R"({"kind":"operatorFm","id":"second"})"));
+        chain.editPatch(p,{},object({{"id","second"}}));
+        p=chain.patch();
+        expect(p["mods"].size()==3 && p["midiLinks"].size()==2 && p["midiLinks"][1]["from"]==var(source),"Two instruments share one source");
+        const auto copied=chain.copyNodes(parse(R"({"osc":{"x":384,"y":56}})"));
+        const auto pasted=chain.pasteNodes(copied,{384,216},{});
+        expect(pasted["patch"]["midiLinks"].size()==3 && pasted["patch"]["midiLinks"][2]["from"]==var(source)
+            && pasted["patch"]["midiLinks"][2]["to"]==pasted["ids"][0],"Duplicate an instrument without losing its MIDI source");
+        p["midiLinks"].getArray()->remove(0);chain.editPatch(p);
+        expect(chain.patch()["midiLinks"].size()==1,"Do not reconnect a manually disconnected instrument");
+    }
+}
+void midiSourceInHost(const File& bundle){
+    Chain instrument(true,true);
+    auto p=patch(parse(R"([{"kind":"osc","id":"osc"},{"kind":"gain","id":"amp"}])"));
+    p.getDynamicObject()->setProperty("links",parse(R"([{"from":"osc","to":"amp"},{"from":"amp","to":"OUT"}])"));
+    instrument.editPatch(p,{},object({{"id","osc"}}));
+    p=instrument.patch();
+    auto& source=p["mods"][2];
+    source.getDynamicObject()->setProperty("ccs",Array<var>{74});
+    p.getDynamicObject()->setProperty("modRoutes",Array<var>{object({{"from",source["id"]},{"fromPort",78},
+        {"to","amp"},{"key","amplitude"},{"depth",1.}})});
+    instrument.editPatch(p);
+    const auto state=instrument.snapshot("MIDI performance");
+    auto host=loadBouncePlugin(bundle,state->toString(),true);
+    host->prepareToPlay(48000,512);
+    AudioBuffer<float> audio(2,512);audio.clear();
+    MidiBuffer events;
+    events.addEvent(MidiMessage::noteOn(1,60,(uint8)110),3);
+    events.addEvent(MidiMessage::controllerEvent(1,74,127),79);
+    events.addEvent(MidiMessage::controllerEvent(1,74,0),403);
+    host->processBlock(audio,events);
+    expect(audio.getMagnitude(0,79)==0 && audio.getMagnitude(79,324)>.001f && audio.getMagnitude(403,109)==0,
+           "RigLoom Instrument restores the MIDI bus and sample-accurate CC mapping from DAW state");
+    host->releaseResources();
+}
 void midiAndBypass(){
+    midiSourceSignals();
     struct Voice final : Gain {
         bool acceptsMidi() const override{return true;}
         bool producesMidi() const override{return true;}
         bool held=false;
+        std::vector<int> blocks;
         void processBlock(AudioBuffer<float>& audio,MidiBuffer& midi) override{
+            blocks.push_back(audio.getNumSamples());
             auto event=midi.begin();
             for(int i=0;i<audio.getNumSamples();++i){
                 while(event!=midi.end() && (*event).samplePosition==i){
@@ -1333,6 +1630,17 @@ void midiAndBypass(){
     voice->id="voice";voice->type.isInstrument=true;voice->fx=std::make_unique<Voice>();
     fx->id="fx";fx->fx=std::make_unique<Gain>();
     Slots slots{voice,fx};
+    {
+        auto graph=patch(parse(R"([{"id":"host","kind":"midi"}])"));
+        graph.getDynamicObject()->setProperty("links",parse(R"([{"from":"voice","to":"OUT"}])"));
+        graph.getDynamicObject()->setProperty("midiLinks",parse(R"([{"from":"host","to":"voice"}])"));
+        RoutePlan plan(slots,graph,47,48000);
+        AudioBuffer<float> audio(2,107);audio.clear();MidiBuffer events;
+        events.addEvent(MidiMessage::noteOn(3,51,(uint8)96),17);events.addEvent(MidiMessage::noteOff(3,51),83);
+        plan.render(audio,slots,events,nullptr,47);
+        expect(static_cast<Voice*>(voice->fx.get())->blocks==std::vector<int>{47,47,13},"MIDI thru preserves hosted processing blocks");
+        for(int i=0;i<107;++i)closeTo(audio.getSample(0,i),i>=17 && i<83?.125:0,"Hosted voice MIDI timing");
+    }
     auto model=patch(Array<var>{});
     model.getDynamicObject()->setProperty("midiLinks",parse(R"([{"from":"IN","to":"voice"},{"from":"voice","to":"OUT"},{"from":"IN","to":"OUT"}])"));
     for(bool parallel:{false,true})for(bool bypass:{false,true})for(bool muteVoice:{false,true}){
@@ -1543,7 +1851,7 @@ void verticalMeterRecall(){
     for(const String kind:{"peak","monoPeak","loudness"}){
         auto rect=object({{"x",meters.size()*168},{"y",0},{"width",160},{"height",208}});
         meters.add(object({{"id",kind},{"kind",kind},{"name",kind=="peak"?"Stereo Peak":kind=="monoPeak"?"Mono Peak":"Loudness"},
-                           {"orientation","vertical"},{"source","IN"},{"bounds",rect}}));
+                           {"orientation","vertical"},{"source","IN"},{"showName",kind=="monoPeak"},{"bounds",rect}}));
     }
     model.getDynamicObject()->setProperty("analyzers",meters);
     studio.editPatch(model);
@@ -1566,6 +1874,7 @@ void verticalMeterRecall(){
         auto* widget=findNamedComponent(*editor,m["name"].toString());
         expect(widget!=nullptr,"Vertical meter restored from host state");
         const int expected=m["kind"]==var("peak")?2:m["kind"]==var("monoPeak")?1:3;
+        const int nearTop=(bool)m["showName"]?54:31;
         int columns=0;const auto deadline=Time::getMillisecondCounterHiRes()+1500.;
         while(columns!=expected && Time::getMillisecondCounterHiRes()<deadline){
             dispatchEditorTestFrame();
@@ -1577,7 +1886,7 @@ void verticalMeterRecall(){
             columns=0;
             for(int x=1;x<image.getWidth();++x){
                 // A partially filled vertical rail is active near its base and empty near its top.
-                if(filled(x,152) && !filled(x-1,152)){++columns;expect(!filled(x,54),"Vertical rail grows from its base");}
+                if(filled(x,152) && !filled(x-1,152)){++columns;expect(!filled(x,nearTop),"Vertical rail grows from its base");}
             }
         }
         expect(columns==expected,"Native live columns for "+m["name"].toString()+": "+String(columns));
@@ -1836,17 +2145,15 @@ void recallPresetStartup(){
     std::unique_ptr<AudioProcessor> processor(createPluginFilter());
     std::unique_ptr<AudioProcessorEditor> editor;
     auto reopen=[&] { editor.reset();editor.reset(processor->createEditor()); };
-    auto browser=[&]() -> PresetBrowser& {
-        for(auto* child:editor->getChildren())
-            if(auto* picker=dynamic_cast<PresetBrowser*>(child))return *picker;
-        throw std::runtime_error("Missing preset browser");
+    auto presets=[&]() -> TextButton& {
+        auto* button=dynamic_cast<TextButton*>(findNamedComponent(*editor,"Preset Library"));
+        if(!button)throw std::runtime_error("Missing Presets button");
+        return *button;
     };
     auto checkPage=[&](bool browsing){
-        expect(browser().isVisible()==browsing,"Expected preset browser visibility");
-        for(auto* child:editor->getChildren())if(auto* b=dynamic_cast<Button*>(child)){
-            if(b->getButtonText()=="Presets")expect(b->getToggleState()==browsing,"Presets toggle matches page");
-            if(b->getButtonText()=="Load")expect(b->isVisible()==browsing,"Load belongs to the browser");
-        }
+        expect(presets().getToggleState()==browsing,"Expected the Presets button to reflect the pending window");
+        for(auto* child:editor->getChildren())
+            expect(dynamic_cast<PresetBrowser*>(child)==nullptr && child->getTitle()!="Load","Presets and file loading are outside the editor");
     };
 
     reopen();checkPage(true);
@@ -1855,7 +2162,7 @@ void recallPresetStartup(){
     editor.reset();
     processor->setStateInformation(initial.getData(),(int)initial.getSize());
     reopen();checkPage(true);
-    browser().onClose();checkPage(false);
+    presets().setToggleState(false,dontSendNotification);presets().onClick();checkPage(false);
     reopen();checkPage(false);
 
     Chain studio;
@@ -1863,22 +2170,13 @@ void recallPresetStartup(){
     model.getDynamicObject()->setProperty("regions",parse(R"([{"id":"room","name":"Preset panel","bounds":{"x":0,"y":0,"width":480,"height":304}}])"));
     studio.editPatch(model);
     const auto xml=studio.snapshot("Load on startup")->toString();
-    TemporaryFile preset(".vspst");
-    editor.reset();processor.reset(createPluginFilter());reopen();
-    browser().onLoad(preset.getFile());checkPage(true);
-    expect(PresetLibrary::writeNew(preset.getFile(),xml,{}).wasOk(),"Write startup preset");
-    browser().onLoad(preset.getFile());checkPage(false);
-    expect(findNamedComponent(*editor,"Preset panel")!=nullptr,"Selected preset provides the application panel");
-    reopen();checkPage(false);
-
-    MemoryBlock configured;
-    processor->getStateInformation(configured);
     editor.reset();processor.reset(createPluginFilter());reopen();checkPage(true);
-    processor->setStateInformation(configured.getData(),(int)configured.getSize());
+    processor->setStateInformation(xml.toRawUTF8(),(int)xml.getNumBytesAsUTF8());
     const auto deadline=Time::getMillisecondCounterHiRes()+2000.;
-    while(browser().isVisible() && Time::getMillisecondCounterHiRes()<deadline)dispatchEditorTestFrame();
+    while(presets().getToggleState() && Time::getMillisecondCounterHiRes()<deadline)dispatchEditorTestFrame();
     checkPage(false);
     expect(findNamedComponent(*editor,"Preset panel")!=nullptr,"Host state arriving after opening restores the panel");
+    reopen();checkPage(false);
 }
 void recallEditorFit(){
     auto measure=[](int x,int y){
@@ -1904,12 +2202,15 @@ void recallEditorFit(){
         };
         auto tight=[&](){
             const auto r=frame(),b=editor->getLocalBounds();
-            for(auto* child:editor->getChildren())if(auto* button=dynamic_cast<Button*>(child)){
-                if(button->getButtonText().startsWith("Load"))
-                    expect(!button->isVisible(),"Load is hidden on the application panel");
-                if(button->getButtonText()=="Presets")
-                    expect(button->isVisible()&&button->getRight()==b.getRight()-12,"Presets at the right toolbar margin");
-            }
+            auto* presets=dynamic_cast<Button*>(findNamedComponent(*editor,"Preset Library"));
+            auto* save=dynamic_cast<Button*>(findNamedComponent(*editor,"Snapshot save menu"));
+            expect(presets && save && presets->isVisible() && save->isVisible() && save->getParentComponent()->isVisible(),
+                   "Presets and Save are visible in the application toolbar");
+            const auto left=editor->getLocalArea(presets,presets->getLocalBounds());
+            const auto right=editor->getLocalArea(save,save->getLocalBounds());
+            expect(right.getRight()==b.getRight()-12 && right.getWidth()==32,"Save at the right toolbar margin");
+            expect(left.getRight()+6==right.getX() && left.getY()==right.getY() && left.getHeight()==right.getHeight(),
+                   "Presets and Save are aligned with a six-pixel gap");
             expect(std::abs(r.getX()-4)<=1 && std::abs(b.getRight()-r.getRight()-4)<=1,"no panel side gutters");
             expect(std::abs(r.getY()-48)<=1 && std::abs(b.getBottom()-r.getBottom()-4)<=1,"fixed toolbar and bottom rim");
             closeTo(double(r.getWidth())/r.getHeight(),480./304.,"uniform panel scale",.01);
@@ -1936,21 +2237,13 @@ void recallEditorFit(){
         resize(705,editor->getHeight(),true,false);
         resize(930,640,true,true);
         const auto chosen=editor->getLocalBounds();
-        auto* presets=dynamic_cast<Button*>(findNamedComponent(*editor,"Presets"));
-        if(!presets)for(auto* c:editor->getChildren())if(auto* b=dynamic_cast<Button*>(c);b&&b->getButtonText()=="Presets")presets=b;
-        expect(presets!=nullptr,"preset toggle");presets->setToggleState(true,dontSendNotification);presets->onClick();
-        for(const int width:{430,710}){
-            editor->setSize(width,405);
-            Button* load=nullptr;
-            for(auto* c:editor->getChildren())if(auto* b=dynamic_cast<Button*>(c);b&&b->getButtonText()=="Load")load=b;
-            expect(load && load->isVisible() && load->isEnabled() && load->getRight()+6==presets->getX()
-                   && presets->getRight()==editor->getWidth()-12,"Load sits immediately left of Presets in wide and narrow layouts");
-            expect(load->findColour(TextButton::buttonColourId)==presets->findColour(TextButton::buttonColourId)
-                   && load->findColour(TextButton::buttonColourId)!=presets->findColour(TextButton::buttonOnColourId)
-                   && presets->getToggleState(),"Load uses the neutral face beside the selected Presets toggle");
-        }
+        auto* presets=dynamic_cast<Button*>(findNamedComponent(*editor,"Preset Library"));
+        expect(presets!=nullptr,"Preset toggle");
+        presets->setToggleState(true,dontSendNotification);presets->onClick();
+        expect(presets->getToggleState() && editor->getLocalBounds()==chosen,"Opening Presets preserves panel zoom");
+        tight();
         presets->setToggleState(false,dontSendNotification);presets->onClick();
-        expect(editor->getLocalBounds()==chosen,"return from presets restores panel zoom");tight();
+        expect(editor->getLocalBounds()==chosen,"Closing Presets preserves panel zoom");tight();
         for(int i=0;i<3;++i){
             editor.reset();editor.reset(processor->createEditor());tight();
             expect(editor->getLocalBounds()==chosen,"remember fitted size without rounding drift");
@@ -1962,7 +2255,420 @@ void recallEditorFit(){
     };
     expect(measure(16,16)==measure(2432,1720),"Studio canvas origin must not affect Recall framing");
 }
-void samplerPlayback(){
+void multimodeFilter(){
+    auto makePatch=[](String style,String mode){
+        auto p=patch(Array<var>{object({{"id","f"},{"kind","filter"},{"style",style},{"mode",mode},{"cutoffHz",1000.},{"resonance",.2}})});
+        p.getDynamicObject()->setProperty("links",parse(R"([{"from":"IN","to":"f"},{"from":"f","to":"OUT"}])"));
+        return p;
+    };
+    auto impulse=[](Chain& chain,float amplitude=.001f){
+        AudioBuffer<float> b(2,4096);b.clear();b.setSample(0,0,amplitude);chain.process(b);
+        expect(b.getMagnitude(1,0,b.getNumSamples())==0,"Filter channel isolation");
+        return std::vector<float>(b.getReadPointer(0),b.getReadPointer(0)+b.getNumSamples());
+    };
+    auto response=[](const std::vector<float>& signal,double hz){
+        std::complex<double> sum{};
+        for(int i=0;i<(int)signal.size();++i)
+            sum+=std::polar(1.,-MathConstants<double>::twoPi*hz*i/48000.)*double(signal[i]);
+        return sum/.001;
+    };
+    std::vector<std::vector<float>> lpResponses;
+    for(String style:{"ladder","ms20","ripples"})for(String mode:{"lp","bp","hp","ap","notch"}){
+        Chain chain;chain.prepare(48000,83);chain.editPatch(makePatch(style,mode));
+        const auto signal=impulse(chain);
+        const auto low=std::abs(response(signal,80)),mid=std::abs(response(signal,1000)),high=std::abs(response(signal,10000));
+        const auto label=style+" "+mode;
+        if(mode=="lp"){expect(low>.25 && high<low*.04,label+" rejects treble");lpResponses.push_back(signal);}
+        if(mode=="hp")expect(high>.25 && low<high*.04,label+" rejects bass");
+        if(mode=="bp")expect(mid>.1 && low<.55*mid && high<.55*mid,label+" passes the cutoff band");
+        if(mode=="ap"){
+            for(double hz:{40.,500.,1000.,3200.,16000.})closeTo(std::abs(response(signal,hz)),1,label+" unity magnitude",.0001);
+            expect(std::abs(response(signal,500)-1.)>.4,label+" rotates phase");
+        }
+        if(mode=="notch")expect(mid<.005 && low>.9 && high>.9,label+" rejects the cutoff band");
+        auto xml=chain.snapshot(label);expect(xml->getIntAttribute("version")==24,"Filter snapshot version");
+        Chain restored;restored.prepare(48000,17);restored.restore(*xml);
+        expect(impulse(restored)==signal,label+" exact snapshot recall across block sizes");
+        auto* patchElement=xml->getChildByName("Patch");
+        auto legacy=JSON::parse(patchElement->getAllSubText());
+        legacy["mods"][0].getDynamicObject()->removeProperty("slope");
+        legacy["mods"][0].getDynamicObject()->removeProperty("inputGainDb");
+        patchElement->deleteAllChildElements();patchElement->addTextElement(JSON::toString(legacy));
+        xml->setAttribute("version",23);
+        Chain old;old.prepare(48000,51);old.restore(*xml);
+        const int legacySlope=(style=="ladder" && mode!="notch") || (style=="ripples" && mode=="lp")?24:12;
+        expect((int)old.patch()["mods"][0]["slope"]==legacySlope && impulse(old)==signal,label+" v23 response");
+
+        double shallowStop=0;
+        for(int slope:{12,24}){
+            auto selected=makePatch(style,mode);
+            auto* f=selected["mods"][0].getDynamicObject();f->setProperty("slope",slope);f->setProperty("inputGainDb",6.123456);
+            Chain stage;stage.prepare(48000,64);stage.editPatch(selected);
+            const auto curve=stage.graphStatus(false)["levels"]["f"]["filterPlot"];
+            expect(curve["values"].size()>50 && (int)curve["slope"]==slope,label+" response plot");
+            const auto ir=impulse(stage);
+            for(int i:{7,35,(int)curve["cutIndex"],78}){
+                const double hz=i==(int)curve["cutIndex"]?(double)curve["cutoff"]:20*std::pow(double(curve["maxHz"])/20,double(i)/(curve["values"].size()-1));
+                const auto h=response(ir,hz);
+                const double shown=curve["values"][i];
+                if(mode=="ap"){
+                    closeTo(std::abs(h),Decibels::decibelsToGain(6.123456),label+" AP input gain",.001);
+                    closeTo(std::abs(std::polar(1.,degreesToRadians(shown))-h/std::abs(h)),0.,label+" phase plot",.002);
+                }else if(shown>-52)closeTo(Decibels::gainToDecibels(std::abs(h)),shown,label+" magnitude plot",.18);
+            }
+            const double testHz=mode=="hp"?120.:mode=="notch"?850.:6000.;
+            const double stop=std::abs(response(ir,testHz));
+            if(slope==12)shallowStop=stop;
+            else if(mode!="ap")expect(stop<shallowStop*.8,label+" steeper attenuation");
+            Chain copy;copy.prepare(48000,17);copy.restore(*stage.snapshot(label));
+            closeTo(copy.patch()["mods"][0]["inputGainDb"],6.123456,label+" exact Gain",1.e-9);
+            expect((int)copy.patch()["mods"][0]["slope"]==slope && impulse(copy)==ir,label+" slope and drive recall");
+        }
+    }
+    for(int a=0;a<3;++a)for(int b=0;b<a;++b){
+        const auto difference=std::abs(response(lpResponses[a],1000)-response(lpResponses[b],1000));
+        expect(difference>.05,"Each filter style has a distinct response");
+    }
+    for(double fs:{32000.,44100.,96000.})for(auto style:{MultimodeFilter::ladder,MultimodeFilter::ms20,MultimodeFilter::ripples})
+        for(auto mode:{MultimodeFilter::lp,MultimodeFilter::bp,MultimodeFilter::hp,MultimodeFilter::ap,MultimodeFilter::notch}){
+            MultimodeFilter processor(style,mode,fs,20000.,1.);
+            for(int i=0;i<4096;++i){
+                if(i%256==0){processor.setCutoff(i%512?20.:20000.);processor.setResonance(i%512?0.:1.);}
+                float l=(float)std::sin(.41*i),r=(float)std::cos(1.37*i);
+                processor.frame(l,r);
+                expect(std::isfinite(l) && std::isfinite(r) && std::abs(l)<64.f && std::abs(r)<64.f,"Stable filter sweep");
+            }
+        }
+
+    // A rapid second edit must keep the in-flight crossfade, even across graph replacements.
+    Chain switched,reference;
+    for(auto* chain:{&switched,&reference}){
+        chain->prepare(48000,32);chain->editPatch(makePatch("ms20","lp"));
+    }
+    auto constant=[](Chain& chain,int count){
+        AudioBuffer<float> b(2,count);for(int ch=0;ch<2;++ch)FloatVectorOperations::fill(b.getWritePointer(ch),.25f,count);
+        chain.process(b);return b.getSample(0,count-1);
+    };
+    constant(switched,1024);constant(reference,1024);
+    auto moving=makePatch("ladder","hp");
+    switched.editPatch(moving.clone());reference.editPatch(moving.clone());
+    constant(switched,30);constant(reference,30);
+    switched.editPatch(makePatch("ms20","ap"));
+    switched.editPatch(makePatch("ripples","lp"));
+    closeTo(constant(switched,120),constant(reference,120),"Rapid selection preserves audible fade");
+    constant(switched,3000);
+    expect(constant(switched,1)>.1 && std::abs(constant(reference,3001))<.001,"Last selected mode becomes audible");
+
+    auto p=makePatch("ms20","bp");
+    p["mods"][0].getDynamicObject()->setProperty("cutoffHz",1735.812345);
+    p["mods"].getArray()->add(parse(R"({"id":"lfo","kind":"lfo","wave":"square","bipolar":false})"));
+    p.getDynamicObject()->setProperty("modRoutes",parse(R"([{"from":"lfo","to":"f","key":"cutoffHz","depth":0.2},
+        {"from":"lfo","to":"f","key":"resonance","depth":0.6},{"from":"lfo","to":"f","key":"inputGainDb","depth":0.25}])"));
+    Chain modded;modded.prepare(48000,43);modded.editPatch(p.clone());
+    Chain restored;restored.prepare(48000,128);restored.restore(*modded.snapshot("Filter modulation"));
+    closeTo(restored.patch()["mods"][0]["cutoffHz"],1735.812345,"Retain cutoff precision",1.e-9);
+    expect(restored.patch()["modRoutes"].size()==3,"Recall all filter mappings");
+    auto mapped=impulse(modded);
+    closeTo(modded.filterPlot("f")["gainDb"],12,"Modulated input Gain reaches the processor");
+    const auto live=modded.graphStatus(true)["levels"]["f"];
+    const auto cutoff=live["parameterMeters"]["cutoffHz"];
+    const auto cutoffPosition=[](double hz){return std::log(hz/20)/std::log(1000.);};
+    const double base=cutoffPosition(p["mods"][0]["cutoffHz"]);
+    expect(cutoff.isObject(),"Routing reports the mapped Cutoff without a Panel control");
+    closeTo(cutoff["low"],base,"Cutoff range starts at the logarithmic base");
+    closeTo(cutoff["high"],base+.2,"Cutoff range includes the unipolar depth");
+    closeTo(cutoff["value"],cutoffPosition(live["filterPlot"]["cutoff"]),"Cutoff meter follows the rendered response");
+    expect(mapped==impulse(restored),"Recall modulated audio");
+    {
+        const auto xml=modded.snapshot("Filter performance")->toString();
+        std::unique_ptr<AudioProcessor> plugin(createPluginFilter());
+        plugin->setStateInformation(xml.toRawUTF8(),(int)xml.getNumBytesAsUTF8());
+        MemoryBlock saved;plugin->getStateInformation(saved);
+        plugin.reset(createPluginFilter());plugin->setStateInformation(saved.getData(),(int)saved.getSize());
+        plugin->prepareToPlay(48000,128);
+        MidiBuffer midi;AudioBuffer<float> block(2,128);block.clear();block.setSample(0,0,.001f);
+        plugin->processBlock(block,midi);
+        expect(std::equal(mapped.begin(),mapped.begin()+128,block.getReadPointer(0)),"DAW state restores Filter audio");
+        std::unique_ptr<AudioProcessorEditor> editor(plugin->createEditor());
+        auto* card=findNamedComponent(*editor,"Filter");
+        expect(card && card->createComponentSnapshot(card->getLocalBounds()).isValid(),"Render native Filter card offscreen");
+        editor.reset();plugin->releaseResources();
+    }
+    auto unmodulated=p.clone();unmodulated["modRoutes"].getArray()->clear();
+    Chain plain;plain.prepare(48000,43);plain.editPatch(unmodulated.clone());
+    expect(mapped!=impulse(plain),"Filter modulation changes audio");
+    expect(plain.graphStatus(true)["levels"]["f"]["parameterMeters"].isVoid(),"No meter for an unmodulated Filter");
+    auto bypass=p.clone();bypass["mods"][0].getDynamicObject()->setProperty("bypass",true);
+    modded.editPatch(bypass);const auto dry=impulse(modded);
+    expect(dry[0]==.001f && std::all_of(dry.begin()+1,dry.end(),[](float v){return v==0;}),"Filter bypass passes dry audio");
+    expect(modded.graphStatus(true)["levels"]["f"]["parameterMeters"].isVoid(),"Bypass hides the Filter meters");
+    for(auto key:{"mode","style"}){
+        auto invalid=p.clone();invalid["mods"][0].getDynamicObject()->setProperty(key,"unknown");
+        bool rejected=false;try{modded.editPatch(invalid);}catch(const std::exception&){rejected=true;}
+        expect(rejected && (bool)modded.patch()["mods"][0]["bypass"],"Invalid filter option preserves working graph");
+    }
+    auto badSlope=p.clone();badSlope["mods"][0].getDynamicObject()->setProperty("slope",18);
+    bool rejected=false;try{modded.editPatch(badSlope);}catch(const std::exception&){rejected=true;}
+    expect(rejected,"Reject unsupported slope");
+    // The AP magnitude is flat, so a change of crest-to-small-signal gain isolates the input saturation.
+    for(String style:{"ladder","ms20","ripples"}){
+        auto driven=makePatch(style,"ap");driven["mods"][0].getDynamicObject()->setProperty("inputGainDb",18.);
+        Chain quiet,loud;
+        for(auto* c:{&quiet,&loud}){c->prepare(48000,64);c->editPatch(driven.clone());}
+        const auto small=impulse(quiet,.001f),large=impulse(loud,1.f);
+        expect(std::abs(large.front())<std::abs(small.front())*300,style+" Gain drives input saturation");
+    }
+}
+
+void stereoDelay(const File& package={},const File& evidence={}){
+    constexpr int fs=48000;
+    auto model=[](String mode,int heads=1,double feedback=0.){
+        auto p=patch(Array<var>{object({{"id","d"},{"kind","delay"},{"mode",mode},{"heads",heads},
+            {"feedback",feedback},{"timeBase","free"},{"timeMs",10.},{"age",0.},{"wetMix",1.}})});
+        p.getDynamicObject()->setProperty("links",parse(R"([{"from":"IN","to":"d"},{"from":"d","to":"OUT"}])"));
+        return p;
+    };
+    auto render=[](Chain& chain,int samples,bool impulse,AudioPlayHead* head=nullptr){
+        AudioBuffer<float> audio(2,samples);audio.clear();
+        if(impulse)audio.setSample(0,0,.75f);
+        chain.process(audio,head);expect(audio.getMagnitude(1,0,samples)==0,"Delay stereo isolation");return audio;
+    };
+    for(int mask=1;mask<8;++mask){
+        auto p=model("tape",mask);Chain chain;chain.prepare(fs,83);chain.editPatch(p);
+        auto audio=render(chain,1920,true);
+        for(int i=1;i<=3;++i){
+            const int at=i*480;
+            expect((audio.getSample(0,at)>.01)==((mask&(1<<(i-1)))!=0),"Tape head at exact sample, mask "+String(mask));
+            expect(audio.getMagnitude(0,at-60,60)<1.e-7,"Quiet before each head");
+        }
+        auto ring=model("tape",mask,.5);chain.restore(*chain.snapshot("Reset"));chain.editPatch(ring);
+        auto feedback=render(chain,4800,true);
+        const int last=(mask&4)?3:(mask&2)?2:1;
+        const int first=(mask&1)?1:(mask&2)?2:3;
+        const int repeated=(first+last)*480;
+        expect(feedback.getMagnitude(0,repeated,12)>.01,"Last enabled head returns feedback, mask "+String(mask));
+        for(int i=0;i<repeated;++i)
+            closeTo(feedback.getSample(0,i),i<audio.getNumSamples()?audio.getSample(0,i):0,"No early feedback",2.e-6);
+    }
+    for(String mode:{"clean","digital","tape"})for(int block:{17,257}){
+        auto p=model(mode);auto* d=p["mods"][0].getDynamicObject();
+        d->setProperty("timeBase","sync");d->setProperty("division",.5);p.getDynamicObject()->setProperty("bpm",100);
+        BlockPlayHead host;host.position.setIsPlaying(true);host.position.setBpm(150.);
+        for(bool hosted:{false,true}){
+            Chain c;c.prepare(fs,block);c.editPatch(p.clone());
+            auto audio=render(c,16000,true,hosted?&host:nullptr);const int at=hosted?9600:14400;
+            expect(audio.getMagnitude(0,0,at)==0 && audio.getSample(0,at)>.05,"Exact synced echo "+mode);
+        }
+        Chain changed;changed.prepare(fs,block);changed.editPatch(p.clone());render(changed,20000,false,&host);
+        host.position.setBpm(80.);render(changed,24000,false,&host);
+        auto after=render(changed,19000,true,&host);
+        expect(after.getMagnitude(0,0,17999)<1.e-7 && after.getSample(0,18000)>.05,"Host tempo change "+mode);
+    }
+    for(int sampleRate:{32000,48000,96000})for(double division:{1./3,.75}){
+        auto p=model("clean");p["mods"][0].getDynamicObject()->setProperty("timeBase","sync");
+        p["mods"][0].getDynamicObject()->setProperty("division",division);
+        Chain c;c.prepare(sampleRate,79);c.editPatch(p);
+        const double exact=sampleRate*division*.5;const int at=(int)std::floor(exact);
+        auto signal=render(c,at+3,true);
+        closeTo(signal.getSample(0,at),.75*(1.-(exact-at)),"Dotted/triplet fractional tap",.001);
+        closeTo(signal.getSample(0,at+1),.75*(exact-at),"Fractional tap interpolation",.001);
+    }
+    {
+        auto sweep=[&](String mode,double age){
+            Chain c;c.prepare(fs,113);auto p=model(mode,3,.62);
+            p["mods"][0].getDynamicObject()->setProperty("age",age);c.editPatch(p);
+            AudioBuffer<float> result(2,9600);
+            for(int i=0;i<9600;++i){const float s=(float)(.6*std::sin(i*.31)+.2*std::sin(i*.91));
+                result.setSample(0,i,s);result.setSample(1,i,-s);}
+            for(int i=0;i<9600;i+=480){
+                if(i==4800){p["mods"][0].getDynamicObject()->setProperty("timeMs",40.);c.editPatch(p.clone());}
+                float* channels[]={result.getWritePointer(0,i),result.getWritePointer(1,i)};
+                AudioBuffer<float> block(channels,2,480);c.process(block);
+            }
+            for(int i=0;i<9600;++i)expect(std::isfinite(result.getSample(0,i))&&std::abs(result.getSample(0,i))<3,
+                "Stable Delay during time change");
+            return result;
+        };
+        const auto fresh=sweep("tape",0),worn=sweep("tape",1),clean=sweep("clean",0);
+        auto distance=[&](const AudioBuffer<float>& a,const AudioBuffer<float>& b){
+            double sum=0;for(int i=5000;i<9000;++i)sum+=std::abs(a.getSample(0,i)-b.getSample(0,i));return sum/4000;
+        };
+        expect(distance(fresh,worn)>.04 && distance(fresh,clean)>.04,"Tape Age and varispeed produce distinct repeats");
+    }
+    {
+        Chain c;c.prepare(fs,64);auto p=model("clean");c.editPatch(p);
+        render(c,200,true);p["mods"][0].getDynamicObject()->setProperty("feedback",.3);c.editPatch(p.clone());
+        closeTo(render(c,300,false).getSample(0,280),.75,"Editing keeps delay history");
+        render(c,200,true);c.resetTimeEffects();
+        expect(render(c,600,false).getMagnitude(0,0,600)==0,"Host reset clears buffered echoes");
+        render(c,200,true);p["mods"][0].getDynamicObject()->setProperty("bypass",true);c.editPatch(p.clone());
+        closeTo(render(c,100,true).getSample(0,0),.75,"Bypass dry");closeTo(c.tail(),0,"Bypass tail");
+        p["mods"][0].getDynamicObject()->setProperty("bypass",false);c.editPatch(p.clone());
+        expect(render(c,1500,false).getMagnitude(0,0,1500)==0,"Bypass clears old echoes");
+        for(int mask:{0,8}){
+            auto invalid=p.clone();invalid["mods"][0].getDynamicObject()->setProperty("heads",mask);bool rejected=false;
+            try{c.editPatch(invalid);}catch(const std::exception&){rejected=true;}expect(rejected,"Invalid heads rejected");
+        }
+    }
+    {
+        auto p=model("digital");auto* d=p["mods"][0].getDynamicObject();d->setProperty("bandwidthHz",3200.);
+        for(int bits:{8,12,16}){
+            Chain c;c.prepare(fs,31);d->setProperty("bits",bits);c.editPatch(p.clone());auto audio=render(c,960,true);
+            const double step=std::ldexp(1.,bits-1);int nonzero=0;
+            for(int i=480;i<960;++i){double v=audio.getSample(0,i)*step;closeTo(v,std::round(v),"PCM resolution");nonzero+=v!=0;}
+            expect(nonzero>1,"Digital bandwidth shapes impulse");
+        }
+        Chain wide,narrow;wide.prepare(fs,64);narrow.prepare(fs,64);narrow.editPatch(p.clone());
+        d->setProperty("bandwidthHz",19000.);wide.editPatch(p.clone());
+        expect(render(wide,481,true).getSample(0,480)>2*render(narrow,481,true).getSample(0,480),"PCM bandwidth audible");
+        auto wet=p.clone();wet["mods"][0].getDynamicObject()->setProperty("wetMix",0.);
+        Chain dry;dry.prepare(fs,64);dry.editPatch(wet.clone());closeTo(dry.tail(),0,"Fully dry delay adds no export tail");
+        wet["mods"].getArray()->add(object({{"id","lfo"},{"kind","lfo"},{"phase",.25},{"rate",.01},{"bipolar",false}}));
+        wet.getDynamicObject()->setProperty("modRoutes",parse(R"([{"from":"lfo","to":"d","key":"wetMix","depth":1}])"));
+        Chain mapped;mapped.prepare(fs,47);mapped.editPatch(wet);render(mapped,1024,false);
+        expect(render(mapped,600,true).getMagnitude(0,480,60)>.3,"LFO modulates Delay Mix");
+    }
+    {
+        Chain c;c.prepare(fs,32);auto p=model("clean",1,.5);c.editPatch(p.clone());const double one=c.tail();
+        auto extra=p["mods"][0].clone();extra.getDynamicObject()->setProperty("id","two");p["mods"].getArray()->add(extra);
+        p.getDynamicObject()->setProperty("links",parse(R"([{"from":"IN","to":"d"},{"from":"d","to":"two"},{"from":"two","to":"OUT"}])"));
+        c.editPatch(p.clone());closeTo(c.tail(),2*one,"Series tails add");
+        p.getDynamicObject()->setProperty("links",parse(R"([{"from":"IN","to":"d"},{"from":"d","to":"OUT"},{"from":"IN","to":"two"},{"from":"two","to":"OUT"}])"));
+        c.editPatch(p);closeTo(c.tail(),one,"Parallel tails use longest path");
+    }
+    // Offline host bounce: use the processor's tail report as the write limit,
+    // reopen the PCM file, then render beyond its end to detect truncated repeats.
+    if(package!=File{}){
+        Chain source;auto p=model("tape",5);p["mods"][0].getDynamicObject()->setProperty("timeBase","sync");
+        p.getDynamicObject()->setProperty("bpm",80.);source.editPatch(p);
+        BlockPlayHead host;host.position.setIsPlaying(true);host.position.setBpm(120.);
+        auto fx=loadBouncePlugin(package,source.snapshot("Host clock")->toString());
+        fx->setPlayHead(&host);fx->setNonRealtime(true);fx->prepareToPlay(fs,127);
+        const double before=fx->getTailLengthSeconds();MidiBuffer midi;AudioBuffer<float> result(2,37000);result.clear();
+        result.setSample(0,0,.75f);
+        for(int pos=0;pos<37000;pos+=127){
+            const int n=jmin(127,37000-pos);host.position.setTimeInSamples(pos);host.position.setTimeInSeconds(pos/double(fs));
+            // The final head must ring out even when the transport has stopped.
+            host.position.setIsPlaying(pos==0);
+            float* ptrs[]={result.getWritePointer(0,pos),result.getWritePointer(1,pos)};AudioBuffer<float> block(ptrs,2,n);
+            fx->processBlock(block,midi);
+        }
+        expect(result.getMagnitude(0,0,12000)==0 && result.getSample(0,12000)>.05
+            && result.getMagnitude(0,23990,20)<1.e-6 && result.getSample(0,36000)>.05,"VST3 clock: echoes at 250 and 750 ms only");
+        const double tail=fx->getTailLengthSeconds();expect(tail>=.75 && tail<.8 && before>=tail,"VST3 tail follows host clock");
+        fx->releaseResources();fx->setPlayHead(nullptr);
+    }
+    for(String mode:{"clean","digital","tape"}){
+        Chain source;source.prepare(fs,128);auto p=model(mode,5,.5);
+        if(mode=="digital"){p["mods"][0].getDynamicObject()->setProperty("bits",8);p["mods"][0].getDynamicObject()->setProperty("bandwidthHz",5000.);}
+        p["mods"][0].getDynamicObject()->setProperty("timeMs",65.);source.editPatch(p);
+        const auto xml=source.snapshot("Delay bounce");expect(xml->getIntAttribute("version")==25,"Delay snapshot version");
+        const auto state=xml->toString();std::unique_ptr<AudioProcessor> plugin;
+        if(package!=File{})plugin=loadBouncePlugin(package,state);
+        else{
+            plugin.reset(createPluginFilter());plugin->setStateInformation(state.toRawUTF8(),(int)state.getNumBytesAsUTF8());
+            MemoryBlock saved;plugin->getStateInformation(saved);plugin.reset(createPluginFilter());
+            plugin->setStateInformation(saved.getData(),(int)saved.getSize());
+        }
+        plugin->setNonRealtime(true);plugin->prepareToPlay(fs,113);
+        if(package==File{} && mode=="tape")verifyNativeEffectCard(*plugin,"Delay");
+        const int inputLength=1440,frames=inputLength+int(std::ceil(fs*plugin->getTailLengthSeconds()));
+        const int lastHead=mode=="tape"?3:1;expect(frames>lastHead*3120*4,"Host reports feedback tail");
+        TemporaryFile file(".wav");WavAudioFormat wav;auto stream=file.getFile().createOutputStream();
+        std::unique_ptr<AudioFormatWriter> writer(wav.createWriterFor(stream.get(),fs,2,24,{},0));expect(writer!=nullptr,"Open bounce WAV");stream.release();
+        MidiBuffer midi;
+        for(int pos=0;pos<frames;){
+            const int n=jmin(113,frames-pos);AudioBuffer<float> b(2,n);b.clear();
+            for(int i=0;i<n && pos+i<inputLength;++i){
+                const int t=pos+i;
+                b.setSample(0,i,(float)((.48*std::cos(t*.14)+.23*std::cos(t*.61)+.18*std::cos(t*1.15))*std::exp(-t/180.)));
+            }
+            plugin->processBlock(b,midi);expect(writer->writeFromAudioSampleBuffer(b,0,n),"Write offline bounce");pos+=n;
+        }
+        writer.reset();std::unique_ptr<AudioFormatReader> reader(wav.createReaderFor(file.getFile().createInputStream().release(),true));
+        expect(reader && reader->lengthInSamples==frames && reader->sampleRate==fs,"Reopen full-length bounce");
+        AudioBuffer<float> check(2,frames);expect(reader->read(&check,0,frames,0,true,true),"Read bounce samples");
+        expect(check.getMagnitude(0,0,3120)==0 && check.getMagnitude(0,3120,240)>.05,"File contains first wet echo after input ended");
+        expect(check.getMagnitude(0,4*lastHead*3120,240)>.005 && check.getMagnitude(1,0,frames)==0,"Late repeats and stereo isolation in WAV");
+        for(int i=0;i<jmax(1,2*lastHead*3120/113+1);++i){
+            AudioBuffer<float> b(2,113);b.clear();plugin->processBlock(b,midi);
+            expect(b.getMagnitude(0,0,113)<1.e-6,"No audible tail beyond reported end");
+        }
+        std::cout<<mode<<": offline WAV "<<frames<<" frames at 48000 Hz, final echo verified.\n";
+        if(evidence!=File{}){
+            expect(evidence.isDirectory(),"Expected an existing WAV evidence directory");
+            expect(file.getFile().copyFileTo(evidence.getNonexistentChildFile(mode,".wav",false)),"Keep verified WAV bounce");
+        }
+        plugin->releaseResources();
+    }
+}
+
+void verifySamplerReset(const File& fixture,const File& bundle){
+    Chain chain;
+    chain.prepare(48000,17);
+    const auto sample=chain.importSample(fixture);
+    for(const bool tiny:{false,true}){
+        auto model=patch(Array<var>{object({{"id","s"},{"kind",tiny?"tinySampler":"sampler"},{"sample",sample},
+            {"playback",tiny?"once":"loop"},{"release",0.},{"gates",Array<var>{"held"}}})},
+            parse(R"([{"id":"held","name":"Gate","type":"button","min":0,"max":1,"value":0,"maps":[]}])"));
+        model.getDynamicObject()->setProperty("links",parse(R"([{"from":"s","to":"OUT"}])"));
+        model.getDynamicObject()->setProperty("midiLinks",parse(R"([{"from":"IN","to":"s"}])"));
+        chain.editPatch(model);
+        auto previewPeak=[&]{
+            AudioBuffer<float> audio(2,19);audio.clear();chain.process(audio);
+            return audio.getMagnitude(0,19);
+        };
+        chain.audition("s",true);
+        chain.resetTimeEffects();
+        expect(previewPeak()==0.,"Reset cancels a queued audition");
+        chain.setControl("held",1.);
+        chain.resetTimeEffects();
+        expect(previewPeak()==0.,"A queued panel Gate does not re-trigger after Reset");
+        chain.setControl("held",0.);previewPeak();
+        chain.setControl("held",1.);
+        expect(previewPeak()>0.,"A fresh panel Gate triggers the sampler");
+        chain.resetTimeEffects();
+        expect(previewPeak()==0.,"Reset stops a playing sample even while its panel Gate is held");
+        chain.setControl("held",0.);
+
+        const auto xml=chain.snapshot("Sampler host Reset")->toString();
+        auto verify=[&](AudioProcessor& processor){
+            processor.prepareToPlay(48000,31);
+            auto render=[&](int count,MidiBuffer midi={}){
+                AudioBuffer<float> audio(2,count);audio.clear();processor.processBlock(audio,midi);return audio;
+            };
+            MidiBuffer midi;
+            midi.addEvent(MidiMessage::controllerEvent(1,64,127),0);
+            midi.addEvent(MidiMessage::noteOn(1,60,(uint8)127),1);
+            midi.addEvent(MidiMessage::noteOff(1,60),5);
+            const auto before=render(31,midi);
+            expect(before.getSample(0,30)>0. && before.getSample(1,30)<0.,"Sample is still sounding before host Reset");
+            processor.reset();
+            const auto stopped=render(31);
+            expect(stopped.getMagnitude(0,0,31)==0. && stopped.getMagnitude(1,0,31)==0.,
+                   "Host Reset clears the stereo sample without another MIDI event");
+            midi.clear();
+            midi.addEvent(MidiMessage::noteOn(1,60,(uint8)127),7);
+            midi.addEvent(MidiMessage::noteOff(1,60),12);
+            const auto restarted=render(31,midi);
+            expect(restarted.getMagnitude(0,7)==0.,"Reset does not leave queued note-ons");
+            closeTo(restarted.getSample(0,7),1./128.,"A new note starts at the original sample position");
+            closeTo(restarted.getSample(1,7),-1./256.,"A new note preserves stereo playback");
+            if(!tiny)expect(restarted.getMagnitude(12,19)==0.,"The previous sustain pedal no longer holds the new note");
+            processor.releaseResources();
+        };
+        std::unique_ptr<AudioProcessor> native(createPluginFilter());
+        native->setStateInformation(xml.toRawUTF8(),(int)xml.getNumBytesAsUTF8());
+        verify(*native);
+        if(bundle!=File{}){
+            auto instrument=loadBouncePlugin(bundle,xml,true);
+            expect(instrument->getTotalNumInputChannels()==0,"Exercise the packaged RigLoom Instrument class");
+            verify(*instrument);
+        }
+    }
+}
+
+void samplerPlayback(const File& bundle={}){
     TemporaryFile file(".wav");
     auto stream=file.getFile().createOutputStream();
     WavAudioFormat wav;
@@ -1971,6 +2677,7 @@ void samplerPlayback(){
     AudioBuffer<float> pcm(2,64);
     for(int i=0;i<64;++i){pcm.setSample(0,i,(i+1)/128.f);pcm.setSample(1,i,-(i+1)/256.f);}
     expect(writer->writeFromAudioSampleBuffer(pcm,0,64),"Write sampler fixture");writer.reset();
+    verifySamplerReset(file.getFile(),bundle);
     Chain chain;chain.prepare(48000,17);
     auto desc=chain.importSample(file.getFile());
     expect(desc["peaks"].size()==128 && (int)desc["frames"]==64,"Decoded sampler overview");
@@ -2131,7 +2838,7 @@ void samplerPlayback(){
             expect(image.isValid() && image.getWidth()>80,"Render sampler card offscreen");
             bool play=false;
             for(auto* child:card->getChildren())if(auto* button=dynamic_cast<TextButton*>(child))
-                play|=button->isEnabled() && button->getButtonText()==String::fromUTF8("试听");
+                play|=button->isEnabled() && button->getButtonText()==String::fromUTF8("Audition");
             expect(play,"Native sampler audition is available");
         }
         editor.reset();processor->releaseResources();
@@ -2217,25 +2924,117 @@ void sharinganPluginHost(const File& work) {
     view.disconnect();studio->closeViews();
     work.getChildFile("passed").replaceWithText("ok");
 }
-// A private-desktop host for the performance Panel. Its fixture contains only a built-in LFO.
+PresetBrowserWindow* visiblePresetWindow();
+void openApplicationPresets(AudioProcessorEditor&);
+
+// Load a Sharingan preset from the native Modulators page on a private desktop.
+class TransportProbe {
+public:
+    explicit TransportProbe(const File& work) : counts(work.getChildFile("transport-counts.json")) {
+        if(!work.getChildFile("transport-test").existsAsFile())return;
+        window.setSize(1120,760);
+        window.addToDesktop(0);window.setVisible(true);
+        expect(SetWindowSubclass(handle(),countKeys,1,reinterpret_cast<DWORD_PTR>(this)),"Attach the test DAW key receiver");
+        writeCounts();
+    }
+    ~TransportProbe() {if(handle())RemoveWindowSubclass(handle(),countKeys,1);}
+    HWND handle() const {return static_cast<HWND>(window.getWindowHandle());}
+    void pressSpace(HWND destination,bool hold=false) {
+        const LPARAM key=1 | (MapVirtualKeyW(VK_SPACE,0)<<16);
+        expect(PostMessageW(destination,WM_KEYDOWN,VK_SPACE,key),"Queue Space in the test editor");
+        if(hold)PostMessageW(destination,WM_KEYDOWN,VK_SPACE,key | (1L<<30));
+        PostMessageW(destination,WM_KEYUP,VK_SPACE,key | (1LL<<30) | (1LL<<31));
+        dispatchEditorTestFrame();
+    }
+    void checkHostedControls() {
+        const auto makeWindow=[](const wchar_t* type,DWORD style,HWND parent){
+            auto created=CreateWindowExW(0,type,L"",style,0,0,60,28,parent,nullptr,GetModuleHandleW(nullptr),nullptr);
+            expect(created!=nullptr,"Create a test plug-in control");
+            return created;
+        };
+        const auto inlineView=makeWindow(L"STATIC",WS_CHILD,handle());
+        const auto floatingView=makeWindow(L"STATIC",WS_POPUP,handle());
+        const auto button=makeWindow(L"BUTTON",WS_CHILD,inlineView);
+        const auto edit=makeWindow(L"EDIT",WS_CHILD,inlineView);
+        const auto combo=makeWindow(L"COMBOBOX",WS_CHILD|CBS_DROPDOWNLIST,floatingView);
+        EditorTransportKeys keys;
+        keys.bind(inlineView,handle());keys.bind(floatingView,handle());
+        const auto before=down;
+        pressSpace(button,true);
+        expect(down==before+1 && up==down,"An inline plug-in button forwards held Space once");
+        pressSpace(edit);
+        expect(down==before+1 && up==down,"A native text field keeps Space inside the plug-in");
+        pressSpace(combo);
+        expect(down==before+2 && up==down,"A closed dropdown in a floating editor forwards Space");
+        EditorTransportKeys::unbind(inlineView);EditorTransportKeys::unbind(floatingView);
+        DestroyWindow(floatingView);DestroyWindow(inlineView);
+    }
+    int down=0,up=0;
+private:
+    void writeCounts() const {counts.replaceWithText(JSON::toString(object({{"down",down},{"up",up}}),true));}
+    static LRESULT CALLBACK countKeys(HWND window,UINT msg,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR arg) {
+        if(w==VK_SPACE && (msg==WM_KEYDOWN || msg==WM_KEYUP)){
+            auto& probe=*reinterpret_cast<TransportProbe*>(arg);
+            if(msg==WM_KEYDOWN)++probe.down;else ++probe.up;
+            probe.writeCounts();return 0;
+        }
+        return DefSubclassProc(window,msg,w,l);
+    }
+    Component window;
+    File counts;
+};
+
 void sharinganHost(const File& work) {
     Chain initial;
     auto model=initial.patch();
     model.getDynamicObject()->setProperty("mods",parse(R"([{"id":"osc","name":"Test LFO","kind":"lfo","rate":1.25}])"));
+    model.getDynamicObject()->setProperty("regions",parse(R"([{"id":"qa-panel","kind":"region","name":"QA Panel","bounds":{"x":0,"y":0,"width":400,"height":328}}])"));
     model.getDynamicObject()->setProperty("mirrors",parse(R"([{"id":"eye","kind":"sharingan","source":"osc","bounds":{"x":40,"y":24,"width":320,"height":288}}])"));
     initial.editPatch(model);
-    auto xml=initial.snapshot("Sharingan")->toString();
+    const auto folder=work.getChildFile("presets");
+    const auto prefs=rigLoomDataFolder().getChildFile("preset-directory.txt");
+    expect(folder.createDirectory().wasOk() && prefs.getParentDirectory().createDirectory().wasOk()
+           && prefs.replaceWithText(folder.getFullPathName()),"Use an isolated Sharingan preset directory");
+    const auto preset=folder.getChildFile("Sharingan.vspst");
+    expect(PresetLibrary::writeNew(preset,initial.snapshot("Sharingan")->toString(),{}).wasOk(),"Save the Sharingan fixture");
+    model.getDynamicObject()->setProperty("mirrors",Array<var>{});
+    initial.editPatch(model);
+    const auto xml=initial.snapshot("Previous preset")->toString();
     std::unique_ptr<AudioProcessor> processor(createPluginFilter());
     processor->setStateInformation(xml.toRawUTF8(),(int)xml.getNumBytesAsUTF8());
     processor->prepareToPlay(48000,128);
+    TransportProbe transport(work);
     std::unique_ptr<AudioProcessorEditor> editor(processor->createEditor());
-    editor->addToDesktop(0);editor->setVisible(true);
+    editor->addToDesktop(0,transport.handle());editor->setVisible(true);
+    TextButton* modes=nullptr;
+    for(auto* child:editor->getChildren())if(auto* button=dynamic_cast<TextButton*>(child))
+        if(button->getButtonText()=="Mods" || button->getButtonText()=="Modulators")modes=button;
+    expect(modes && modes->onClick,"The previous preset offers a Modulators page");
+    modes->onClick();
+    expect(modes->getButtonText()=="Panel","Start the preset switch from Modulators");
+    openApplicationPresets(*editor);
+    const auto findMirror=[](Component& root,auto&& recurse)->EmbeddedEditor* {
+        for(auto* child:root.getChildren()){
+            if(auto* view=dynamic_cast<EmbeddedEditor*>(child))return view;
+            if(auto* view=recurse(*child,recurse))return view;
+        }
+        return nullptr;
+    };
+    Component::SafePointer<EmbeddedEditor> warmed(findMirror(*editor,findMirror));
+    expect(warmed && !warmed->isShowing(),"Opening Presets warms an invisible Sharingan shell");
+    auto* window=visiblePresetWindow();
+    auto* browser=window?dynamic_cast<PresetBrowser*>(window->getContentComponent()):nullptr;
+    expect(browser && browser->onLoad,"Open the native Presets browser");
+    browser->onLoad(preset);
     const auto until=Time::getMillisecondCounterHiRes()+60000;
     AudioBuffer<float> audio(2,128);MidiBuffer midi;
     while(!work.getChildFile("verified").existsAsFile() && Time::getMillisecondCounterHiRes()<until){
         audio.clear();processor->processBlock(audio,midi);dispatchEditorTestFrame();
     }
     expect(work.getChildFile("verified").existsAsFile(),"Sharingan performance view timed out");
+    expect(warmed && warmed->isShowing() && warmed->getWidth()>100 && warmed->getHeight()>100,
+           "Present the prewarmed Sharingan shell at the preset's card size");
+    expect(modes->getButtonText()!="Panel","The Sharingan handoff presents the loaded preset's Panel");
     MemoryBlock saved;processor->getStateInformation(saved);
     auto state=parseXML(saved.toString());expect(state!=nullptr,"Sharingan host state");
     auto body=state->getChildByName("Patch");expect(body!=nullptr,"Sharingan host patch");
@@ -2244,20 +3043,833 @@ void sharinganHost(const File& work) {
     expect(patch["mods"].size()==1 && patch["mirrors"][0]["source"].toString()=="osc","Mirror source survived host save");
     work.getChildFile("passed").replaceWithText("ok");
 }
+PresetBrowserWindow* visiblePresetWindow() {
+    for(int i=0;i<TopLevelWindow::getNumTopLevelWindows();++i)
+        if(auto* window=dynamic_cast<PresetBrowserWindow*>(TopLevelWindow::getTopLevelWindow(i));window && window->isVisible())
+            return window;
+    return nullptr;
+}
+
+void openApplicationPresets(AudioProcessorEditor& editor) {
+    auto* button=dynamic_cast<TextButton*>(findNamedComponent(editor,"Preset Library"));
+    expect(button && button->isVisible(),"DAW has a Presets entry point");
+    button->setToggleState(true,dontSendNotification);
+    button->onClick();
+}
+
+template <typename Control>
+Control* findPresetControl(Component& parent, const String& title) {
+    if (auto* control=dynamic_cast<Control*>(&parent);control && control->getTitle()==title) return control;
+    for (auto* child:parent.getChildren())
+        if (auto* control=findPresetControl<Control>(*child,title)) return control;
+    return nullptr;
+}
+
+template <typename Control>
+Control& presetWindowControl(PresetBrowserWindow& window,const String& title) {
+    auto* control=findPresetControl<Control>(*window.getContentComponent(),title);
+    expect(control!=nullptr,"Missing Presets control: "+title);
+    return *control;
+}
+
+void verifyApplicationSave(const File& work) {
+    const auto folder=work.getChildFile("presets");
+    const auto prefs=rigLoomDataFolder();
+    expect(folder.createDirectory().wasOk() && prefs.createDirectory().wasOk(),"Create private save test folders");
+    expect(prefs.getChildFile("preset-directory.txt").replaceWithText(folder.getFullPathName()),"Use a private preset directory");
+    const auto appearance=prefs.getChildFile("appearance.txt");
+    expect(appearance.replaceWithText("dark"),"Use the dark palette for the first capture");
+    const bool instrument=work.getChildFile("instrument").existsAsFile();
+    const ScopedValueSetter<bool> mode(rigLoomInstrument,instrument);
+    std::unique_ptr<AudioProcessor> processor(createPluginFilter());
+    const auto waitFor=[](auto&& condition,const String& failure){
+        const auto deadline=Time::getMillisecondCounterHiRes()+16000.;
+        while(!condition() && Time::getMillisecondCounterHiRes()<deadline)dispatchEditorTestFrame();
+        expect(condition(),failure);
+    };
+    const auto readChain=[](const File& file){
+        ZipFile archive(file);
+        const auto* entry=archive.getEntry("chain.xml");
+        expect(entry!=nullptr,"Find chain.xml in the saved snapshot");
+        std::unique_ptr<InputStream> content(archive.createStreamForEntry(*entry));
+        expect(content!=nullptr,"Read the snapshot created in Application Mode");
+        return content->readEntireStreamAsString();
+    };
+    const auto revision=[](const String& xml){return PresetLibrary::chainRevision(xml.toRawUTF8(),xml.getNumBytesAsUTF8());};
+    const auto restore=[&](const String& nodeName,bool connected, bool loose, const File& source=File(), const String& digest=String()){
+        Chain chain;
+        auto graph=patch(Array<var>{object({{"id","source"},{"kind",instrument?"osc":"gain"},{"name",nodeName}})});
+        graph.getDynamicObject()->setProperty("links", !connected ? var(Array<var>{}) : instrument
+            ? parse(R"([{"from":"source","to":"OUT"}])") : parse(R"([{"from":"IN","to":"source"},{"from":"source","to":"OUT"}])"));
+        if (instrument) graph.getDynamicObject()->setProperty("midiLinks",parse(R"([{"from":"IN","to":"source"}])"));
+        if (loose) graph["mods"].getArray()->add(object({{"id","loose"},{"kind","gain"},{"name","Unwired Gain"}}));
+        chain.editPatch(graph);
+        const auto state=chain.snapshot(source==File()?"":source.getFileNameWithoutExtension());
+        if (source!=File()) {
+            state->setAttribute("bridgeSource",source.getFullPathName());
+            state->setAttribute("bridgeSourceRevision",digest);
+        }
+        state->setAttribute("rigLoomPresetEdited",true);
+        const auto xml=state->toString();
+        processor->setStateInformation(xml.toRawUTF8(),(int)xml.getNumBytesAsUTF8());
+    };
+    restore("Draft Source",false,false);
+    std::unique_ptr<AudioProcessorEditor> editor(processor->createEditor());
+    editor->setSize(480,325);
+    editor->addToDesktop(0);
+    editor->setVisible(true);
+    const auto button=[&](const String& title)->Button& {
+        auto* found=findPresetControl<Button>(*editor,title);
+        expect(found!=nullptr,"Find Application Mode control: "+title);
+        return *found;
+    };
+    auto& trigger=button("Snapshot save menu");
+    auto& save=button("Save");
+    auto& saveAs=button(String::fromUTF8(u8"Save As…"));
+    const auto menuClick=[&](Button& item) {
+        trigger.onClick();
+        expect(item.isShowing() && item.isEnabled(),"Save menu opens on the native toolbar");
+        item.onClick();
+    };
+    const auto alert=[] { return dynamic_cast<AlertWindow*>(Component::getCurrentlyModalComponent()); };
+    menuClick(save);
+    waitFor([&]{return alert()!=nullptr;},"Blocked routing opens the save check");
+    expect(alert()->getName()=="Could Not Save Snapshot" && alert()->getButton("Save Anyway")==nullptr,
+           "An absent route to OUT blocks saving");
+    alert()->getButton("Cancel")->triggerClick();
+    waitFor([&]{return trigger.isEnabled();},"Cancel the blocked save");
+
+    restore("Draft Source",true,true);
+    menuClick(save);
+    waitFor([&]{return alert()!=nullptr;},"Partially connected routing opens the save check");
+    auto* anyway=alert()->getButton("Save Anyway");
+    expect(anyway!=nullptr,"An optional routing warning can be accepted");
+    anyway->triggerClick();
+    waitFor([]{return visiblePresetWindow()!=nullptr;},"First save opens the shared preset metadata form");
+    auto* window=visiblePresetWindow();
+    auto& name=presetWindowControl<TextEditor>(*window,"Name");
+    expect(name.isShowing() && !presetWindowControl<TextEditor>(*window,"Search presets").isShowing(),
+           "Save opens the metadata form directly");
+    const auto original=folder.getChildFile("Application Draft.vspst");
+    name.setText("Application Draft",false);
+    presetWindowControl<Button>(*window,"Cancel").onClick();
+    expect(trigger.isEnabled() && !visiblePresetWindow() && !original.exists(),"Canceling first save leaves the draft in Application Mode");
+
+    restore("Draft Source",true,false);
+    menuClick(save);
+    window=visiblePresetWindow();
+    expect(window!=nullptr,"Retry opens the metadata form");
+    presetWindowControl<TextEditor>(*window,"Name").setText("Application Draft",false);
+    presetWindowControl<TextEditor>(*window,"Author").setText("RigLoom QA",false);
+    presetWindowControl<Button>(*window,"Save").onClick();
+    expect(trigger.isEnabled() && !visiblePresetWindow() && original.existsAsFile(),"Save the first preset without entering Edit Mode");
+    const auto first=readChain(original);
+    expect(first.contains("Draft Source"),"The new file contains the live graph");
+    auto metadata=PresetLibrary::metadataForFile(original,folder);
+    expect(metadata.author=="RigLoom QA" && metadata.kind==(instrument?PresetLibrary::Kind::instrument:PresetLibrary::Kind::effect),
+           "The first save keeps metadata and the hosted plugin type");
+
+    restore("Updated Source",true,false,original,revision(first));
+    expect(editor->keyPressed(KeyPress('S',ModifierKeys::ctrlModifier,0)),"Ctrl+S invokes native Save");
+    const auto updated=readChain(original);
+    expect(updated.contains("Updated Source") && PresetLibrary::metadataForFile(original,folder)==metadata,
+           "Save replaces the chain while preserving preset metadata");
+
+    const auto capture=[&](const String& theme,int width) {
+        expect(appearance.replaceWithText(theme),"Change the isolated palette");
+        const auto expected=theme=="dark"?Colour(0xff323335):Colour(0xfff4f6f9);
+        waitFor([&]{return editor->createComponentSnapshot({1,1,1,1}).getPixelAt(0,0)==expected;},"Apply the palette to native chrome");
+        editor->setSize(width,325);
+        trigger.onClick();
+        const auto buttonBounds=editor->getLocalArea(&trigger,trigger.getLocalBounds());
+        const auto presetsBounds=editor->getLocalArea(&button("Preset Library"),button("Preset Library").getLocalBounds());
+        expect(save.isShowing() && presetsBounds.getRight()<buttonBounds.getX() && buttonBounds.getRight()<=editor->getWidth(),
+               "The save button follows Presets, inside the compact toolbar");
+        const auto clip=Rectangle<int>(0,0,editor->getWidth(),116);
+        const auto image=editor->createComponentSnapshot(clip);
+        MemoryOutputStream png;
+        expect(PNGImageFormat().writeImageToStream(image,png)
+            && work.getChildFile("save-menu-"+theme+".png").replaceWithData(png.getData(),png.getDataSize()),
+            "Capture the application save menu");
+    };
+    capture("dark",480);
+    capture("light",310);
+
+    trigger.grabKeyboardFocus();
+    auto* peer=editor->getPeer();
+    expect(peer->handleKeyPress(KeyPress(KeyPress::returnKey)) && save.hasKeyboardFocus(false),
+           "Enter opens Save and focuses the first action");
+    expect(peer->handleKeyPress(KeyPress(KeyPress::downKey)) && saveAs.hasKeyboardFocus(false),
+           "Down moves to Save As");
+    expect(peer->handleKeyPress(KeyPress(KeyPress::escapeKey)) && !save.isShowing() && trigger.hasKeyboardFocus(false),
+           "Escape closes the save menu and returns focus");
+
+    const auto external=updated.replace("Updated Source","External Source");
+    expect(PresetLibrary::replaceChain(original,external,revision(updated)).wasOk(),"Simulate a competing chain write");
+    expect(editor->keyPressed(KeyPress('S',ModifierKeys::ctrlModifier,0)),"Retry Save after a competing edit");
+    const auto* notice=dynamic_cast<Label*>(findNamedComponent(*editor,"Save status"));
+    expect(readChain(original)==external && notice && notice->getText().contains("changed elsewhere"),
+           "A concurrent chain edit is preserved and the save conflict is visible");
+
+    std::cout<<"PASS: Application Mode save menu, routing checks, first save, overwrite, keyboard navigation and revision conflict."<<std::endl;
+}
+
+void verifyPresetSwitchSafety(const File& work) {
+    const auto folder=work.getChildFile("switch-presets");
+    expect(folder.createDirectory().wasOk(),"Create an isolated preset directory");
+    const auto preference=rigLoomDataFolder().getChildFile("preset-directory.txt");
+    expect(preference.getParentDirectory().createDirectory().wasOk() && preference.replaceWithText(folder.getFullPathName()),
+           "Use the isolated preset directory");
+    const auto original=folder.getChildFile("Original.vspst");
+    const auto target=folder.getChildFile("Destination.vspst");
+    const auto invalid=folder.getChildFile("Incompatible.vspst");
+    const String baseline(R"(<VSPST version="1" name="Original"/>)");
+    const PresetLibrary::Metadata info{"Original", "QA", "Preset author", PresetLibrary::Kind::effect,
+                                       "Long release.\nFor the outro.", 4, {"Outro", "Sustain"}};
+    expect(PresetLibrary::writeNew(original,baseline,{},&info).wasOk(),"Write current preset fixture");
+    expect(PresetLibrary::writeNew(target,R"(<VSPST version="1"/>)",{}).wasOk(),"Write target preset fixture");
+    expect(PresetLibrary::writeNew(invalid,R"(<VSPST version="99"/>)",{}).wasOk(),"Write an incompatible target fixture");
+
+    auto readChain=[](const File& file){
+        ZipFile archive(file);
+        const auto* entry=archive.getEntry("chain.xml");
+        expect(entry!=nullptr,"The preset has a chain entry");
+        std::unique_ptr<InputStream> stream(archive.createStreamForEntry(*entry));
+        expect(stream!=nullptr,"Read the saved chain");
+        return stream->readEntireStreamAsString();
+    };
+    auto revision=[](const String& xml){ return PresetLibrary::chainRevision(xml.toRawUTF8(),xml.getNumBytesAsUTF8()); };
+    std::unique_ptr<AudioProcessor> processor(createPluginFilter());
+    processor->prepareToPlay(48000,128);
+    auto restoreDraft=[&](const String& name,const String& sourceRevision){
+        Chain chain;
+        auto model=chain.patch();
+        model.getDynamicObject()->setProperty("mods",Array<var>{object({{"id","draft"},{"kind","gain"},{"name",name},{"gainDb",-7.}})});
+        model.getDynamicObject()->setProperty("links",parse(R"([{"from":"IN","to":"draft"},{"from":"draft","to":"OUT"}])"));
+        chain.editPatch(model);
+        auto project=chain.snapshot("Original");
+        project->setAttribute("bridgeSource",original.getFullPathName());
+        if(sourceRevision.isNotEmpty())project->setAttribute("bridgeSourceRevision",sourceRevision);
+        project->setAttribute("rigLoomPresetEdited",true);
+        auto xml=project->toString();
+        processor->setStateInformation(xml.toRawUTF8(),(int)xml.getNumBytesAsUTF8());
+    };
+    auto state=[&]{
+        MemoryBlock bytes;
+        processor->getStateInformation(bytes);
+        auto project=parseXML(bytes.toString());
+        expect(project!=nullptr,"Read DAW project state");
+        return project;
+    };
+    auto expectDraft=[&](const String& label){
+        const auto doc=state();
+        expect(doc->getBoolAttribute("rigLoomPresetEdited") && doc->toString().contains(label),"The draft is still unsaved and present");
+    };
+    restoreDraft("First draft",revision(baseline));
+    std::unique_ptr<AudioProcessorEditor> editor(processor->createEditor());
+    editor->addToDesktop(0);
+    editor->setVisible(true);
+    auto browser=[&]() -> PresetBrowser& {
+        if (!visiblePresetWindow()) openApplicationPresets(*editor);
+        auto* window=visiblePresetWindow();
+        auto* content=window?dynamic_cast<PresetBrowser*>(window->getContentComponent()):nullptr;
+        expect(content!=nullptr,"Open the DAW Presets window");
+        return *content;
+    };
+    auto button=[&](const char* title) -> Button& {
+        auto* action=dynamic_cast<Button*>(findNamedComponent(browser(),String::fromUTF8(title)));
+        expect(action && action->isShowing(),"Show the expected Preset action");
+        return *action;
+    };
+    auto press=[&](const char* title){
+        auto& action=button(title);
+        expect(action.isEnabled(),"Enable the available Preset action");
+        action.onClick();
+    };
+    auto expectTarget=[&]{
+        const auto doc=state();
+        expect(!visiblePresetWindow() && doc->getStringAttribute("bridgeSource")==target.getFullPathName() &&
+               !doc->getBoolAttribute("rigLoomPresetEdited"),"The target loaded and the Presets window closed");
+    };
+
+    browser().onEditContent(target);
+    auto& review=browser();
+    const auto capture=review.createComponentSnapshot(review.getLocalBounds());
+    auto screenshot=work.getChildFile("preset-switch-review.png").createOutputStream();
+    expect(screenshot && PNGImageFormat().writeImageToStream(capture,*screenshot),"Capture the switch review offscreen");
+    press(u8"Cancel");
+    expectDraft("First draft");
+    expect(readChain(original)==baseline,"Cancel leaves the original file intact");
+    press(u8"New");
+    expect(button(u8"Discard").isEnabled(),"Starting a new preset offers to protect the current edits");
+    press(u8"Cancel");
+    expectDraft("First draft");
+    browser().onLoad(invalid);
+    press(u8"Discard");
+    expect(visiblePresetWindow()!=nullptr,"Keep Presets open when the target cannot load");
+    expectDraft("First draft");
+    expect(readChain(original)==baseline,"An invalid target does not alter the current file");
+
+    browser().onLoad(target);
+    press(u8"Save");
+    expectTarget();
+    const auto firstSave=readChain(original);
+    expect(firstSave.contains("First draft") && PresetLibrary::metadataForFile(original,folder).comments==info.comments,
+           "Save writes the draft and preserves preset comments before switching");
+
+    restoreDraft("Second draft",revision(firstSave));
+    browser().onLoad(target);
+    const String external(R"(<VSPST version="1" name="Other instance"/>)");
+    expect(PresetLibrary::replaceChain(original,external,revision(firstSave)).wasOk(),"A second writer updates the original");
+    press(u8"Save");
+    expectDraft("Second draft");
+    expect(readChain(original)==external && button(u8"Save As").isEnabled(),"A conflicting Save leaves both versions available");
+    press(u8"Save As");
+    press(u8"Cancel");
+    expect(button(u8"Discard").isShowing(),"Cancel Save As returns to the switch review");
+    press(u8"Save As");
+    auto* name=findPresetControl<TextEditor>(browser(),"Name");
+    expect(readChain(original)==external && name && name->isShowing(),"Save As uses the native Preset form");
+    name->setText("Recovered draft",false);
+    press(u8"Save");
+    expectTarget();
+    const auto copy=folder.getChildFile("Recovered draft.vspst");
+    const auto copiedInfo=PresetLibrary::metadataForFile(copy,folder);
+    expect(readChain(copy).contains("Second draft") && readChain(original)==external &&
+           copiedInfo.author==info.author && copiedInfo.comments==info.comments && copiedInfo.rating==info.rating
+           && copiedInfo.tags==info.tags,"Save As preserves a draft and its metadata independently");
+
+    restoreDraft("Legacy draft",{});
+    browser().onLoad(target);
+    expect(!button(u8"Save").isEnabled(),"A legacy project without a source revision can use Save As");
+    press(u8"Discard");
+    expectTarget();
+    expect(readChain(original)==external,"Discard does not overwrite the original");
+    std::cout<<"PASS: DAW preset switch Save, Save As, Discard, Cancel, stale source and invalid target.\n";
+}
+
+void verifyPresetWindow(AudioProcessor& processor,AudioProcessorEditor& editor,const File& work) {
+    const auto waitFor=[](auto&& condition,const String& message){
+        const auto deadline=Time::getMillisecondCounterHiRes()+4000.;
+        while(!condition() && Time::getMillisecondCounterHiRes()<deadline)dispatchEditorTestFrame();
+        expect(condition(),message);
+    };
+    const auto original=editor.getLocalBounds();
+    MemoryBlock project;processor.getStateInformation(project);
+    const auto preferences=rigLoomDataFolder().getChildFile("preset-layout.json");
+    expect(preferences.replaceWithText(R"({"width":1000,"height":680})"),"Start with window preferences saved before position support");
+    openApplicationPresets(editor);
+    auto* window=visiblePresetWindow();
+    expect(window && window->isOnDesktop() && !window->getParentComponent() && editor.isShowing(),"Preset Library has its own native window");
+    const auto hwnd=static_cast<HWND>(window->getWindowHandle());
+    expect(GetWindow(hwnd,GW_OWNER)==GetAncestor(static_cast<HWND>(editor.getWindowHandle()),GA_ROOT),
+           "Preset Library is owned by its host editor");
+    const auto initial=window->getLocalBounds();
+    auto* browser=dynamic_cast<PresetBrowser*>(window->getContentComponent());
+    expect(browser!=nullptr,"Independent window contains the preset library");
+    auto* rows=dynamic_cast<ListBox*>(findNamedComponent(*browser,"Presets"));
+    expect(rows!=nullptr,"Independent window has a preset table");
+    auto& search=presetWindowControl<TextEditor>(*window,"Search presets");
+    auto& type=presetWindowControl<ComboBox>(*window,"Filter by preset type");
+    auto& category=presetWindowControl<ComboBox>(*window,"Filter by preset category");
+    auto& rating=presetWindowControl<ComboBox>(*window,"Filter by preset rating");
+    auto& tags=presetWindowControl<ComboBox>(*window,"Filter by preset tag");
+    waitFor([&]{return rows->getModel()->getNumRows()==26;},"Library lists the fixture presets");
+    expect(search.getText().isEmpty() && type.getSelectedItemIndex()==0 && category.getSelectedItemIndex()==0,
+           "A layout saved before filter support opens with the standard filters");
+    const auto initialPosition=window->getBounds().getPosition();
+    waitFor([&]{
+        const auto layout=JSON::parse(preferences);
+        return layout["x"].isInt() && layout["y"].isInt() && (int)layout["x"]==initialPosition.x && (int)layout["y"]==initialPosition.y
+            && (int)layout["width"]==1000 && (int)layout["height"]==680;
+    },"A preferences file without coordinates records the first position and keeps the saved size");
+    const auto& displays=Desktop::getInstance().getDisplays();
+    const auto* display=displays.getDisplayForRect(editor.getScreenBounds());
+    expect(display!=nullptr,"The private test desktop has a display");
+    if(display->userArea.getWidth()>=1060 && display->userArea.getHeight()>=750)
+        expect(initial.getWidth()==1000 && initial.getHeight()==680 && rows->getNumRowsOnScreen()>=15,"Default window shows at least 15 preset rows");
+    expect(findNamedComponent(*browser,String::fromUTF8(u8"Open File"))!=nullptr,"File loading is available inside the preset window");
+    auto* header=dynamic_cast<TableHeaderComponent*>(rows->getHeaderComponent());
+    expect(header && header->getNumColumns(true)==5 && header->getColumnName(5)=="Rating","The native table includes the Rating column");
+    const auto gesture=[&](int column,int delta){
+        const auto cell=header->getColumnPosition(header->getIndexOfColumnId(column,true));
+        const auto start=Point<float>((float)(delta==0?cell.getCentreX():cell.getRight()-2),cell.getCentreY());
+        const auto end=start.translated((float)delta,0.f);
+        const auto time=Time::getCurrentTime();
+        const auto source=Desktop::getInstance().getMainMouseSource();
+        const auto event=[&](Point<float> at,int modifiers,bool dragged){
+            return MouseEvent(source,at,ModifierKeys(modifiers),0.f,0.f,0.f,0.f,0.f,header,header,time,start,time,1,dragged);
+        };
+        // Deliver JUCE component events without moving the system pointer.
+        header->mouseMove(event(start,0,false));
+        header->mouseDown(event(start,ModifierKeys::leftButtonModifier,false));
+        if(delta!=0)header->mouseDrag(event(end,ModifierKeys::leftButtonModifier,true));
+        header->mouseUp(event(end,0,delta!=0));
+    };
+    auto& model=*rows->getModel();
+    gesture(1,0);
+    waitFor([&]{return model.getNameForRow(0).startsWith("Open Plate");},"Clicking Name sorts descending");
+    expect(model.getNameForRow(rows->getSelectedRow()).startsWith("Afterimage Keys"),"Selected preset stays selected after sorting");
+    gesture(1,0);
+    waitFor([&]{return model.getNameForRow(0).startsWith("Afterimage Keys");},"Clicking Name again sorts ascending");
+
+    const auto checkListFocus=[&]{
+        const auto frame=rows->getBounds();
+        const auto frameColour=[&]{
+            return browser->createComponentSnapshot({frame.getCentreX(),frame.getY(),1,1}).getPixelAt(0,0);
+        };
+        const auto rowFill=[&]{
+            Image image(Image::ARGB,rows->getWidth(),rows->getRowHeight(),true,SoftwareImageType{});
+            {
+                Graphics g(image);
+                model.paintListBoxItem(rows->getSelectedRow(),g,image.getWidth(),image.getHeight(),true);
+            }
+            const int x=8;
+            const auto fill=image.getPixelAt(x,4).getAlpha();
+            const auto edge=image.getPixelAt(x,1).getAlpha();
+            expect(fill>0 && edge<=fill,"The selected preset row has a fill without a stronger stroke along its edge ("
+                +String((int)fill)+", "+String((int)edge)+")");
+            return fill;
+        };
+        search.grabKeyboardFocus();
+        expect(search.hasKeyboardFocus(false),"Search takes keyboard focus");
+        const auto unfocused=frameColour();
+        const auto inactiveRowFill=rowFill();
+        rows->grabKeyboardFocus();
+        expect(rows->hasKeyboardFocus(false) && frameColour()==unfocused,"Keyboard focus does not outline the preset table");
+        expect(rowFill()>inactiveRowFill,"The selected row fill still distinguishes keyboard focus");
+        const auto selected=rows->getSelectedRow();
+        expect(rows->keyPressed(KeyPress(KeyPress::downKey)) && rows->getSelectedRow()==selected+1,
+               "The preset table still navigates with the keyboard");
+        rows->selectRow(selected,true);
+    };
+    const auto previewDir=SystemStats::getEnvironmentVariable("RIGLOOM_PRESET_WINDOW_PREVIEW_DIR",{});
+    const auto capture=[&](const char* name) {
+        if(previewDir.isEmpty())return;
+        MemoryOutputStream png;
+        expect(PNGImageFormat().writeImageToStream(window->createComponentSnapshot(window->getLocalBounds()),png)
+               && File(previewDir).getChildFile(name).replaceWithData(png.getData(),png.getDataSize()),"Capture the independent Presets window");
+    };
+    const auto checkControlFocus=[&](Component& control,Component& other){
+        const Rectangle<int> sample(7,0,1,6);
+        other.grabKeyboardFocus();
+        const auto normal=control.createComponentSnapshot(sample).getPixelAt(0,5);
+        control.grabKeyboardFocus();
+        const auto focused=control.createComponentSnapshot(sample);
+        const auto title=control.getTitle();
+        expect(control.hasKeyboardFocus(true) && focused.getPixelAt(0,5)!=normal,title+" takes focus and changes its fill");
+        for(int y=0;y<3;++y)
+            expect(focused.getPixelAt(0,y).getSaturation()<.23f,title+" has a neutral edge when focused");
+    };
+    const auto checkPresetFocus=[&](const char* formPreview){
+        checkControlFocus(search,*rows);
+        if(type.isShowing())checkControlFocus(type,*rows);
+        checkControlFocus(presetWindowControl<Button>(*window,"New"),*rows);
+        browser->openNewPresetForm({});
+        auto& cancel=presetWindowControl<Button>(*window,"Cancel");
+        checkControlFocus(presetWindowControl<TextEditor>(*window,"Name"),cancel);
+        checkControlFocus(presetWindowControl<Button>(*window,"Rate 3 stars"),cancel);
+        presetWindowControl<TextEditor>(*window,"Name").grabKeyboardFocus();
+        capture(formPreview);
+        browser->opened();
+    };
+    checkListFocus();
+    capture("presets-columns-dark.png");
+    checkPresetFocus("presets-form-focus-dark.png");
+    RigLoomAppearance appearance;
+    const auto previous=appearance.current();
+    const auto corner=[&]{return browser->createComponentSnapshot({0,0,1,1}).getPixelAt(0,0);};
+    const auto dark=corner();
+    expect(appearance.save("light").wasOk(),"Use the light palette in the private test profile");
+    waitFor([&]{return corner()!=dark;},"An open preset window follows theme changes");
+    checkListFocus();
+    capture("presets-columns-light.png");
+    checkPresetFocus("presets-form-focus-light.png");
+    expect(appearance.save(previous).wasOk(),"Restore the original test palette");
+
+    for(int column=1;column<=5;++column){
+        const int width=header->getColumnWidth(column);
+        gesture(column,12);
+        expect(header->getColumnWidth(column)==width+12,"Dragging the "+header->getColumnName(column)+" separator adjusts its column");
+        dispatchEditorTestFrame();
+    }
+    gesture(1,220);
+    waitFor([&]{return rows->getHorizontalScrollBar().isVisible() && header->getWidth()>=header->getTotalWidth();},
+            "Wider columns expose a horizontal scrollbar and expand the header");
+    rows->getViewport()->setViewPosition(header->getTotalWidth(),0);
+    expect(header->getX()==-rows->getViewport()->getViewPositionX() && header->getX()<0,"Headers and rows scroll together");
+    gesture(4,0);
+    waitFor([&]{return header->getSortColumnId()==4 && model.getNameForRow(1).contains("RigLoom QA");},"The Author header is sortable after scrolling");
+    const int customNameWidth=header->getColumnWidth(1);
+
+    PostMessageW(hwnd,WM_SYSCOMMAND,SC_MAXIMIZE,0);
+    waitFor([&]{return IsZoomed(hwnd);},"Presets maximizes through its native caption");
+    PostMessageW(hwnd,WM_SYSCOMMAND,SC_RESTORE,0);
+    waitFor([&]{return !IsZoomed(hwnd);},"Presets restores its regular window size");
+    const Point<int> resized{jmin(initial.getWidth(),780),jmin(initial.getHeight(),520)};
+    window->setSize(resized.x,resized.y);
+    expect(window->getLocalBounds().getBottomRight()==resized && editor.getLocalBounds()==original,"Resizing Presets leaves the DAW editor at its own size");
+    capture("presets-compact.png");
+    waitFor([&]{
+        const auto layout=JSON::parse(preferences);
+        return (int)layout["width"]==resized.x && (int)layout["height"]==resized.y
+            && (int)layout["sortColumn"]==4 && (int)layout["columnWidths"][0]==customNameWidth;
+    },"Preset layout is saved while the window remains open");
+
+    const auto frame=window->getPeer()->getFrameSizeIfPresent();
+    const auto client=frame?frame->subtractedFrom(display->userArea):display->userArea;
+    const auto beforeMove=window->getBounds();
+    auto target=beforeMove.withPosition(client.getPosition().translated(24,24)).constrainedWithin(client);
+    if(target==beforeMove)target=beforeMove.withPosition(client.getBottomRight()-resized).constrainedWithin(client);
+    const auto outer=frame?frame->addedTo(target):target;
+    const auto physical=displays.logicalToPhysical(outer.getPosition(),display);
+    expect(SetWindowPos(hwnd,nullptr,physical.x,physical.y,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE),"Move the native caption window in the private desktop");
+    waitFor([&]{return window->getBounds().getPosition()!=beforeMove.getPosition();},"The native move updates the Presets position");
+    const auto position=window->getBounds().getPosition();
+    waitFor([&]{
+        const auto layout=JSON::parse(preferences);
+        return (int)layout["x"]==position.x && (int)layout["y"]==position.y;
+    },"Moving Presets without resizing saves the new position");
+
+    const int selectedRow=21;
+    const auto selectedName=model.getNameForRow(selectedRow);
+    const auto selectedPath=File(model.getTooltipForRow(selectedRow).fromLastOccurrenceOf("\n",false,false))
+        .getRelativePathFrom(work.getChildFile("presets"));
+    const Point<int> scroll{23,rows->getRowHeight()*4+9};
+    rows->selectRow(selectedRow,true);
+    rows->getViewport()->setViewPosition(scroll);
+    expect(rows->getViewport()->getViewPosition()==scroll,"Both scroll bars can move independently of the selected preset");
+    waitFor([&]{
+        const auto browse=JSON::parse(preferences)["browsePosition"];
+        return browse["selected"].toString()==selectedPath && (int)browse["scrollX"]==scroll.x && (int)browse["scrollY"]==scroll.y;
+    },"Selection and scroll position save while the Presets window is open");
+    PostMessageW(hwnd,WM_CLOSE,0,0);
+    waitFor([]{return !visiblePresetWindow();},"The native close button dismisses the scrolled Presets window");
+    openApplicationPresets(editor);
+    expect(visiblePresetWindow()==window && model.getNameForRow(rows->getSelectedRow())==selectedName
+           && rows->getViewport()->getViewPosition()==scroll,"Reopening Presets restores the selection and both scroll offsets");
+
+    const String query("  haLo  ");
+    search.setText(query,true);
+    type.setText("Instrument",sendNotificationSync);
+    category.setText("Keys",sendNotificationSync);
+    rating.setSelectedId(6,sendNotificationSync);
+    tags.setText("Bright",sendNotificationSync);
+    expect(model.getNumRows()==1 && model.getNameForRow(0).startsWith("Halo Strings"),"Search and all four facets narrow the table");
+    waitFor([&]{
+        const auto layout=JSON::parse(preferences);
+        return layout["search"].toString()==query && (int)layout["typeFilter"]==type.getSelectedId() && layout["categoryFilter"].toString()=="Keys"
+            && (int)layout["ratingFilter"]==6 && layout["tagFilter"].toString()=="Bright";
+    },"Filter edits save while Presets remains open");
+
+    PostMessageW(static_cast<HWND>(window->getWindowHandle()),WM_CLOSE,0,0);
+    waitFor([]{return !visiblePresetWindow();},"The native close button dismisses Presets");
+    expect(editor.getLocalBounds()==original,"Closing Presets leaves the DAW editor at its own size");
+    openApplicationPresets(editor);
+    expect(visiblePresetWindow()==window && window->getLocalBounds().getBottomRight()==resized,"Reopening reuses the selected window size");
+    expect(window->getBounds().getPosition()==position,"Reopening Presets restores its last position");
+    expect(header->getColumnWidth(1)==customNameWidth && header->getSortColumnId()==4,"Custom widths and sort survive reopening Presets");
+    expect(search.getText()==query && type.getText()=="Instrument" && category.getText()=="Keys" && rating.getSelectedId()==6
+           && tags.getText()=="Bright" && model.getNumRows()==1,"Reopening Presets restores the search and all four facets");
+    browser->onLoad(work.getChildFile("missing.vspst"));
+    expect(visiblePresetWindow()==window,"A failed file load keeps Presets open");
+    browser->onLoad(work.getChildFile("presets/library-01.vspst"));
+    expect(!visiblePresetWindow(),"A successful load closes Presets");
+    MemoryBlock loaded;processor.getStateInformation(loaded);
+    expect(loaded.toString().contains("library-01.vspst"),"DAW loaded the selected library file");
+
+    expect(preferences.replaceWithText(R"({"width":780,"height":520,"columnWidths":[163,82,76,103]})"),
+           "Seed a valid layout with the previous minimum widths for Type and Category");
+    openApplicationPresets(editor);
+    expect(visiblePresetWindow()==window && header->getColumnWidth(1)==163 && header->getColumnWidth(4)==103 && header->getColumnWidth(5)>0,
+           "Restoring legacy widths preserves Name and Author and adds a Rating width");
+    const SharedResourcePointer<PanelFonts> fonts;
+    const auto fitsLabel=[&](int column,const String& label,float size){
+        return GlyphArrangement::getStringWidthInt(fonts->font(size),label)<=header->getColumnWidth(column)-20;
+    };
+    expect(fitsLabel(2,"Unspecified",12) && fitsLabel(3,"Uncategorized",13),
+           "Legacy Type and Category widths are widened enough to show the full status labels");
+    browser->onClose();
+    processor.setStateInformation(project.getData(),(int)project.getSize());
+    std::cout<<"PASS: Native Presets ownership, table, themes, size and position, caption close and file loading.\n";
+}
+
+TableHeaderComponent& presetWindowHeader(PresetBrowserWindow& window) {
+    auto* rows=dynamic_cast<ListBox*>(findNamedComponent(*window.getContentComponent(),"Presets"));
+    auto* header=rows?dynamic_cast<TableHeaderComponent*>(rows->getHeaderComponent()):nullptr;
+    expect(header!=nullptr,"Preset layout has a table header");
+    return *header;
+}
+
+void expectSavedPresetLayout(PresetBrowserWindow& window,const var& wanted,int rowsInsertedAbove=0) {
+    auto& header=presetWindowHeader(window);
+    expect(header.getSortColumnId()==(int)wanted["sortColumn"] && header.isSortedForwards()==(bool)wanted["ascending"],
+           "Restore the edited preset sort");
+    for(int i=0;i<5;++i)
+        expect(header.getColumnWidth(i+1)==(int)wanted["columnWidths"][i],"Restore each edited preset column width");
+    expect(window.isFullScreen()==(bool)wanted["maximised"],"Restore the maximised Presets state");
+    if(window.isFullScreen())window.setFullScreen(false);
+    expect(window.getWidth()==(int)wanted["width"] && window.getHeight()==(int)wanted["height"],
+           "Restore the regular Presets size");
+    expect(window.getX()==(int)wanted["x"] && window.getY()==(int)wanted["y"],"Restore the regular Presets position");
+    if((bool)wanted["maximised"])window.setFullScreen(true);
+
+    auto& search=presetWindowControl<TextEditor>(window,"Search presets");
+    auto& type=presetWindowControl<ComboBox>(window,"Filter by preset type");
+    auto& category=presetWindowControl<ComboBox>(window,"Filter by preset category");
+    auto& rows=presetWindowControl<ListBox>(window,"Presets");
+    auto& model=*rows.getModel();
+    const auto deadline=Time::getMillisecondCounterHiRes()+4000.;
+    while(category.getText()!=wanted["category"].toString() && Time::getMillisecondCounterHiRes()<deadline)dispatchEditorTestFrame();
+    expect(search.getText()==wanted["search"].toString() && type.getText()=="Effect" && category.getText()==wanted["category"].toString(),
+           "Restore the search, type and category after the preset index becomes available");
+    expect(model.getNumRows()==(int)wanted["matches"]+rowsInsertedAbove,"Restored filters show the expected results");
+    const auto scroll=rows.getViewport()->getViewPosition();
+    expect(model.getNameForRow(rows.getSelectedRow())==wanted["selectedName"].toString(),"Restore the selection by file identity");
+    expect(model.getNameForRow(scroll.y/rows.getRowHeight())==wanted["topName"].toString()
+           && scroll.x==(int)wanted["scrollX"] && scroll.y==(int)wanted["scrollY"]+rowsInsertedAbove*rows.getRowHeight(),
+           "Restore the same top preset and both scroll offsets after relaunching");
+}
+
+void verifyPresetLayoutAcrossEditors(AudioProcessor& processor,std::unique_ptr<AudioProcessorEditor>& editor,const File& work) {
+    openApplicationPresets(*editor);
+    auto* window=visiblePresetWindow();
+    expect(window!=nullptr,"Open Presets to write layout preferences");
+    auto& header=presetWindowHeader(*window);
+    header.setSortColumnId(2,false);
+    const auto* limits=window->getConstrainer();
+    const auto* display=Desktop::getInstance().getDisplays().getDisplayForRect(window->getScreenBounds());
+    expect(display!=nullptr,"Choose a position on the test display");
+    const auto area=display->userArea;
+    const int widths[]{jmax(451,area.getWidth()+80),142,237,193,122};
+    for(int i=0;i<5;++i)header.setColumnWidth(i+1,widths[i]);
+    window->setBounds(area.withSizeKeepingCentre(jmin(824,limits->getMaximumWidth()),jmin(552,limits->getMaximumHeight())));
+    const auto size=window->getLocalBounds().getBottomRight();
+    const auto position=window->getBounds().getPosition();
+    window->setFullScreen(true);
+    const auto query=String::fromUTF8(u8"  颗粒  "), categoryName=String::fromUTF8(u8"Strings 采样");
+    presetWindowControl<TextEditor>(*window,"Search presets").setText(query,true);
+    presetWindowControl<ComboBox>(*window,"Filter by preset type").setText("Effect",sendNotificationSync);
+    presetWindowControl<ComboBox>(*window,"Filter by preset category").setText(categoryName,sendNotificationSync);
+    auto& rows=presetWindowControl<ListBox>(*window,"Presets");
+    auto& model=*rows.getModel();
+    const int extraPresets=jmax(32,area.getHeight()/rows.getRowHeight()+20);
+    for(int i=1;i<=extraPresets;++i){
+        const auto path=work.getChildFile("presets/take-"+String(i)+".vspst");
+        const PresetLibrary::Metadata metadata{"Grain Take "+String(i),categoryName,query.trim(),PresetLibrary::Kind::effect};
+        expect(PresetLibrary::writeNew(path,R"(<VSPST version="1" name="Browsing QA"/>)",{},&metadata).wasOk(),
+               "Make the filtered fixture list scrollable in the maximised window");
+    }
+    const auto deadline=Time::getMillisecondCounterHiRes()+4000.;
+    while(model.getNumRows()!=extraPresets+1 && Time::getMillisecondCounterHiRes()<deadline)dispatchEditorTestFrame();
+    expect(model.getNumRows()==extraPresets+1,"Index the long filtered fixture list");
+    rows.selectRow(extraPresets-1,true);
+    const Point<int> scroll{24,rows.getRowHeight()*7+11};
+    rows.getViewport()->setViewPosition(scroll);
+    expect(rows.getViewport()->getViewPosition()==scroll,"Place the viewport independently of the selected row before editor close");
+    Array<var> columns;
+    for(const auto width:widths)columns.add(width);
+    const auto expected=object({{"sortColumn",2},{"ascending",false},{"columnWidths",columns},
+                                {"width",size.x},{"height",size.y},{"x",position.x},{"y",position.y},{"maximised",true},
+                                {"search",query},{"category",categoryName},{"matches",extraPresets+1},
+                                {"selectedName",model.getNameForRow(rows.getSelectedRow())},{"topName",model.getNameForRow(scroll.y/rows.getRowHeight())},
+                                {"scrollX",scroll.x},{"scrollY",scroll.y}});
+
+    // Close the plug-in editor while Presets is still open, before its debounce timer runs.
+    editor.reset();
+    expect(visiblePresetWindow()==nullptr,"Closing the plug-in removes the Presets window");
+    editor.reset(processor.createEditor());
+    editor->addToDesktop(0);
+    editor->setTopLeftPosition(area.getPosition().translated(40,50));
+    editor->setVisible(true);
+    openApplicationPresets(*editor);
+    window=visiblePresetWindow();
+    expect(window!=nullptr,"Open Presets in the recreated plug-in editor");
+    expectSavedPresetLayout(*window,expected);
+    const auto preferences=rigLoomDataFolder().getChildFile("preset-layout.json");
+    expect(preferences.copyFileTo(work.getChildFile("saved-preset-layout.json")),"Keep the settings written by the closing editor for the next host process");
+    presetWindowControl<TextEditor>(*window,"Search presets").setText({},true);
+    presetWindowControl<ComboBox>(*window,"Filter by preset type").setSelectedItemIndex(0,sendNotificationAsync);
+    presetWindowControl<ComboBox>(*window,"Filter by preset category").setSelectedItemIndex(0,sendNotificationAsync);
+    dynamic_cast<PresetBrowser&>(*window->getContentComponent()).onClose();
+    const auto cleared=JSON::parse(preferences);
+    expect(cleared["search"].toString().isEmpty() && (int)cleared["typeFilter"]==1 && !cleared.hasProperty("categoryFilter"),
+           "Clearing the filters saves the unfiltered state for the Edit Mode picker");
+    expect(work.getChildFile("expected-preset-layout.json").replaceWithText(JSON::toString(expected)), "Record expected layout for the next host process");
+}
+
+void verifyPresetLayoutAfterRestart(const File& work) {
+    const auto expected=JSON::parse(work.getChildFile("expected-preset-layout.json"));
+    expect(expected.isObject(),"Read the requested layout from the preceding host process");
+    const String project("<VSPST version=\"1\" name=\"Preset layout restart\"/>");
+    const PresetLibrary::Metadata earlierCategory{"Inserted category","Ambient","",PresetLibrary::Kind::effect};
+    expect(PresetLibrary::writeNew(work.getChildFile("presets/new-category.vspst"),project,{},&earlierCategory).wasOk(),
+           "Insert a category before the saved one in the drop-down order");
+    const PresetLibrary::Metadata earlierPreset{"Grain A",expected["category"].toString(),expected["search"].toString().trim(),PresetLibrary::Kind::effect};
+    expect(PresetLibrary::writeNew(work.getChildFile("presets/earlier-preset.vspst"),project,{},&earlierPreset).wasOk(),
+           "Insert a matching preset above the saved browsing position");
+    expect(PresetLibrary::writeNew(work.getChildFile("presets/uncategorized.vspst"),project,{}).wasOk(),
+           "Add a preset without type or category metadata");
+    std::unique_ptr<AudioProcessor> processor(createPluginFilter());
+    processor->setStateInformation(project.toRawUTF8(),(int)project.getNumBytesAsUTF8());
+    std::unique_ptr<AudioProcessorEditor> editor(processor->createEditor());
+    editor->addToDesktop(0);
+    editor->setVisible(true);
+    openApplicationPresets(*editor);
+    auto* window=visiblePresetWindow();
+    expect(window!=nullptr,"Open Presets in a fresh host process");
+    expectSavedPresetLayout(*window,expected,1);
+
+    const auto preferences=rigLoomDataFolder().getChildFile("preset-layout.json");
+    auto external=JSON::parse(preferences);
+    expect(external.isObject(),"Read saved Presets preferences");
+    const int externalX=(int)expected["x"]+37, externalY=(int)expected["y"]-47;
+    external.getDynamicObject()->setProperty("sortColumn",3);
+    external.getDynamicObject()->setProperty("ascending",true);
+    external.getDynamicObject()->setProperty("x",externalX);
+    external.getDynamicObject()->setProperty("y",externalY);
+    external.getDynamicObject()->setProperty("search","Afterimage");
+    external.getDynamicObject()->setProperty("typeFilter",3);
+    external.getDynamicObject()->setProperty("categoryFilter","Keys");
+    external.getDynamicObject()->setProperty("browsePosition",object({{"folder",work.getChildFile("presets").getFullPathName()},
+        {"selected","library-01.vspst"},{"top",""},{"scrollX",0},{"scrollY",0}}));
+    expect(preferences.replaceWithText(JSON::toString(external)),"Simulate layout, filters and browsing changes in another open host");
+    window->setFullScreen(false);
+    window->setSize((int)expected["width"]-16,(int)expected["height"]-16);
+    dynamic_cast<PresetBrowser&>(*window->getContentComponent()).onClose();
+    const auto merged=JSON::parse(preferences);
+    expect((int)merged["sortColumn"]==3 && (bool)merged["ascending"] && (int)merged["width"]==(int)expected["width"]-16
+           && (int)merged["x"]==externalX && (int)merged["y"]==externalY && merged["search"].toString()=="Afterimage"
+           && (int)merged["typeFilter"]==3 && merged["categoryFilter"].toString()=="Keys"
+           && merged["browsePosition"]["selected"].toString()=="library-01.vspst",
+           "Saving the window size preserves newer layout, filters and browsing position chosen in another instance");
+
+    // Simulate a disconnected monitor using saved coordinates outside the desktop.
+    const auto testState=JSON::toString(object({{"width",12000},{"height",12000},{"x",-30000},{"y",-30000},{"sortColumn",99},
+                                               {"ascending",false},{"columnWidths",Array<var>{430,-1,200,200}},
+                                               {"search",42},{"typeFilter",99},{"categoryFilter",false}}),true);
+    expect(preferences.replaceWithText(testState),"Set a missing monitor, oversized window and invalid table settings in the isolated profile");
+    openApplicationPresets(*editor);
+    window=visiblePresetWindow();
+    expect(window && !window->isFullScreen(),"Invalid settings still allow the preset browser to open");
+    const auto outerBounds=[](PresetBrowserWindow& presetWindow){
+        const auto bounds=presetWindow.getScreenBounds();
+        const auto border=presetWindow.getPeer()->getFrameSizeIfPresent();
+        return border?border->addedTo(bounds):bounds;
+    };
+    const auto& displays=Desktop::getInstance().getDisplays();
+    const auto* display=displays.getDisplayForRect(editor->getScreenBounds());
+    expect(display && display->userArea.contains(outerBounds(*window)),"The oversized offscreen window and its caption fit on the host editor's display");
+    auto& header=presetWindowHeader(*window);
+    expect(header.getSortColumnId()==1 && header.isSortedForwards() && header.getColumnWidth(2)>=82,
+           "Invalid sort and widths fall back to the standard table layout");
+    expect(presetWindowControl<TextEditor>(*window,"Search presets").getText().isEmpty()
+           && presetWindowControl<ComboBox>(*window,"Filter by preset type").getSelectedItemIndex()==0
+           && presetWindowControl<ComboBox>(*window,"Filter by preset category").getSelectedItemIndex()==0,
+           "Invalid saved filter values fall back to the standard filters");
+    dynamic_cast<PresetBrowser&>(*window->getContentComponent()).onClose();
+    auto reopenedSettings=JSON::parse(preferences);
+    expect(reopenedSettings.isObject(),"Read the preferences after opening on a smaller display");
+    reopenedSettings.getDynamicObject()->removeProperty("browsePosition");
+    expect(JSON::toString(reopenedSettings,true)==testState,"Opening on a smaller display keeps the saved size and position");
+
+    const auto rightmost=std::max_element(displays.displays.begin(),displays.displays.end(),[](const auto& a,const auto& b){
+        return a.userArea.getRight()<b.userArea.getRight();
+    })->userArea;
+    const int clippedX=rightmost.getRight()-32;
+    const auto missingBrowse=object({{"folder",work.getChildFile("presets").getFullPathName()},{"selected","removed.vspst"},
+                                     {"top","removed-anchor.vspst"},{"scrollX",100000},{"scrollY",100000}});
+    const auto clipped=object({{"width",720},{"height",480},{"x",clippedX},{"y",rightmost.getCentreY()-100},
+                               {"search","Afterimage"},{"typeFilter",3},{"categoryFilter","Removed category"},
+                               {"browsePosition",missingBrowse}});
+    expect(preferences.replaceWithText(JSON::toString(clipped)),"Set a position partially beyond the current desktop edge");
+    openApplicationPresets(*editor);
+    window=visiblePresetWindow();
+    expect(window!=nullptr,"Open Presets with a partially visible saved rectangle");
+    const auto framed=outerBounds(*window);
+    const auto* fittedDisplay=displays.getDisplayForRect(framed);
+    expect(fittedDisplay && fittedDisplay->userArea.contains(framed) && window->getX()<clippedX,
+           "Clamp a partially visible window fully into the display work area");
+    auto& search=presetWindowControl<TextEditor>(*window,"Search presets");
+    auto& type=presetWindowControl<ComboBox>(*window,"Filter by preset type");
+    auto& category=presetWindowControl<ComboBox>(*window,"Filter by preset category");
+    expect(search.getText()=="Afterimage" && type.getText()=="Instrument" && category.getSelectedItemIndex()==0,
+           "A removed category falls back to all categories while restoring the search and type");
+    const auto& fallback=presetWindowControl<ListBox>(*window,"Presets");
+    expect(fallback.getViewport()->getViewPosition().isOrigin() && fallback.getSelectedRow()==0
+           && fallback.getModel()->getNameForRow(0).startsWith("Afterimage Keys"),
+           "Clamp stale scroll offsets and select the visible preset when the saved files are missing");
+    search.setText("uncategorized",true);
+    type.setText(String::fromUTF8(u8"Unspecified"),sendNotificationSync);
+    category.setText(String::fromUTF8(u8"Uncategorized"),sendNotificationSync);
+    dynamic_cast<PresetBrowser&>(*window->getContentComponent()).onClose();
+    openApplicationPresets(*editor);
+    expect(visiblePresetWindow()==window && type.getText()==String::fromUTF8(u8"Unspecified") && category.getText()==String::fromUTF8(u8"Uncategorized")
+           && presetWindowControl<ListBox>(*window,"Presets").getModel()->getNumRows()==1,
+           "Unspecified type and uncategorized presets survive reopening as distinct filter choices");
+    dynamic_cast<PresetBrowser&>(*window->getContentComponent()).onClose();
+    expect(work.getChildFile("preset-restart-passed").replaceWithText("ok"),"Record the restart result");
+}
+
 void editModeHost(const File& work) {
     const bool historyOnly=work.getChildFile("history-only").existsAsFile();
     if(!historyOnly)testHostedWindowSize(work.getChildFile("RigLoom.vst3"));
+    TransportProbe transport(work);
+    const ScopedValueSetter<bool> instrumentScope(rigLoomInstrument,(bool)JSON::parse(work.getChildFile("fixture.json"))["instrumentHost"]);
     std::unique_ptr<AudioProcessor> processor(createPluginFilter());
     {
-        Chain initial;auto doc=initial.snapshot("Portable");
+        Chain initial;
+        if(transport.handle()) {
+            auto model=initial.patch();
+            model.getDynamicObject()->setProperty("controls",parse(R"([{"id":"transport-trigger","type":"button","buttonMode":"trigger",
+                "name":"Transport Trigger","min":0,"max":100,"value":0,"maps":[],"bounds":{"x":20,"y":24,"width":132,"height":88}}])"));
+            initial.editPatch(model);
+        }
+        auto doc=initial.snapshot("Portable");
         PanelSnapshots bank;bank.rows.push_back({"qa-take","Warm",{{"level",{"knob",.38,0.}}}});bank.active="qa-take";
-        bank.write(*doc,175.);doc->setAttribute("bridgeSource",work.getChildFile("portable.vspst").getFullPathName());
+        bank.write(*doc,175.);
+        const auto file=work.getChildFile("portable.vspst");
+        const auto chainXml=doc->toString();
+        expect(PresetLibrary::writeNew(file,chainXml,{}).wasOk(),"Create the initial preset used for Save");
+        doc->setAttribute("bridgeSource",file.getFullPathName());
+        doc->setAttribute("bridgeSourceRevision",PresetLibrary::chainRevision(chainXml.toRawUTF8(),chainXml.getNumBytesAsUTF8()));
         auto xml=doc->toString();processor->setStateInformation(xml.toRawUTF8(),(int)xml.getNumBytesAsUTF8());
     }
     processor->prepareToPlay(48000,128);
     std::unique_ptr<AudioProcessorEditor> editor(processor->createEditor());
-    editor->addToDesktop(0);
+    editor->addToDesktop(0,transport.handle());
     editor->setVisible(true);
+    if(transport.handle()){
+        transport.checkHostedControls();
+        auto* trigger=dynamic_cast<Button*>(findNamedComponent(*editor,"Transport Trigger"));
+        expect(trigger!=nullptr,"Find the native Panel trigger");
+        trigger->grabKeyboardFocus();
+        const auto before=transport.down;
+        transport.pressSpace(static_cast<HWND>(editor->getWindowHandle()));
+        expect(transport.down==before+1 && transport.up==transport.down,"The native Panel trigger forwards Space to the DAW");
+        openApplicationPresets(*editor);
+        auto* window=visiblePresetWindow();
+        expect(window!=nullptr,"Open the native preset browser for the Space test");
+        presetWindowControl<Button>(*window,"Open File").grabKeyboardFocus();
+        transport.pressSpace(static_cast<HWND>(window->getWindowHandle()));
+        expect(transport.down==before+2 && transport.up==transport.down,"Preset browser buttons forward Space to the DAW");
+        auto& search=presetWindowControl<TextEditor>(*window,"Search presets");
+        search.grabKeyboardFocus();
+        transport.pressSpace(static_cast<HWND>(window->getWindowHandle()));
+        expect(search.getText()==" " && transport.down==before+2 && transport.up==transport.down,
+               "Preset search keeps Space as text");
+        dynamic_cast<PresetBrowser&>(*window->getContentComponent()).onClose();
+    }
+    const bool checkPresets=work.getChildFile("preset-window-check").existsAsFile();
+    if(checkPresets){
+        try {
+            verifyPresetWindow(*processor,*editor,work);
+            verifyPresetLayoutAcrossEditors(*processor,editor,work);
+        } catch(const std::exception& e) {
+            work.getChildFile("failure.txt").replaceWithText(String::fromUTF8(e.what()));
+            throw;
+        }
+    }
     const bool checkTheme=work.getChildFile("check-theme").existsAsFile();
     auto panelUses=[&](const char* mode) {
         const auto palettes=JSON::parse(String::fromUTF8(BinaryData::theme_json,BinaryData::theme_jsonSize));
@@ -2284,7 +3896,7 @@ void editModeHost(const File& work) {
     auto recreateEditor=[&] {
         editor.reset();
         editor.reset(processor->createEditor());
-        editor->addToDesktop(0); editor->setVisible(true);
+        editor->addToDesktop(0,transport.handle()); editor->setVisible(true);
     };
     auto workspace=[&]() -> HWNDComponent* {
         for (auto* child:editor->getChildren())
@@ -2292,25 +3904,33 @@ void editModeHost(const File& work) {
         return nullptr;
     };
     const Point<int> appSize{709,463}, editSize{1048,653};
-    RigLoomAppearance graphicsPreference;
-    expect(graphicsPreference.gpuEnabled(),"Default GPU acceleration");
-    expect(graphicsPreference.saveGpu(false).wasOk(),"Persist software rendering preference");
-    recreateEditor();
-    auto* softwarePeer=editor->getPeer();
-    expect(softwarePeer->getAvailableRenderingEngines()[softwarePeer->getCurrentRenderingEngine()]=="Software Renderer",
-           "Software preference applies on reopening the editor");
-    expect(graphicsPreference.saveGpu(true).wasOk(),"Restore hardware rendering in the private test profile");
-    editor->setSize(appSize.x,appSize.y);
-    recreateEditor();
-    expect(editor->getLocalBounds().getBottomRight()==appSize,"Application dimensions survive DAW window recreation");
-    for (int i=0;i<4;++i) {
-        press("Edit");
-        expect(workspace() && !workspace()->isVisible(),"No native placeholder during cold startup");
-        press("Back");
-        expect((!workspace() || !workspace()->isVisible()) && editor->getLocalBounds().getBottomRight()==appSize,
-               "Cancelled opening keeps the application view and its dimensions");
+    if(!transport.handle()){
+        RigLoomAppearance graphicsPreference;
+        expect(graphicsPreference.gpuEnabled(),"Default GPU acceleration");
+        expect(graphicsPreference.saveGpu(false).wasOk(),"Persist software rendering preference");
+        recreateEditor();
+        auto* softwarePeer=editor->getPeer();
+        expect(softwarePeer->getAvailableRenderingEngines()[softwarePeer->getCurrentRenderingEngine()]=="Software Renderer",
+               "Software preference applies on reopening the editor");
+        expect(graphicsPreference.saveGpu(true).wasOk(),"Restore hardware rendering in the private test profile");
+        editor->setSize(appSize.x,appSize.y);
+        recreateEditor();
+        expect(editor->getLocalBounds().getBottomRight()==appSize,"Application dimensions survive DAW window recreation");
+        for (int i=0;i<4;++i) {
+            press("Edit");
+            expect(workspace() && !workspace()->isVisible(),"No native placeholder during cold startup");
+            press("Back");
+            expect((!workspace() || !workspace()->isVisible()) && editor->getLocalBounds().getBottomRight()==appSize,
+                   "Cancelled opening keeps the application view and its dimensions");
+        }
     }
-    press("Edit");
+    if(checkPresets){
+        openApplicationPresets(*editor);
+        auto* window=visiblePresetWindow();
+        expect(window!=nullptr,"Open application Presets before starting a new draft");
+        presetWindowControl<Button>(*window,"New").onClick();
+        expect(!visiblePresetWindow() && workspace(),"New goes directly from application Presets into Edit Mode");
+    }else press("Edit");
     MemoryBlock saved;
     int stage=0;
     int bandTestSample=0;
@@ -2320,8 +3940,93 @@ void editModeHost(const File& work) {
     poll.check=[&]{
         try {
             expect(Time::getMillisecondCounterHiRes()<until,"Timed out in stage "+String(stage));
+            const auto pickerAction=work.getChildFile("preset-action.txt");
+            if(stage==0 && pickerAction.existsAsFile()){
+                if(auto* window=visiblePresetWindow()){
+                    auto* browser=dynamic_cast<PresetBrowser*>(window->getContentComponent());
+                    expect(browser && workspace() && workspace()->isVisible() && window->isOnDesktop() &&
+                           GetWindow(static_cast<HWND>(window->getWindowHandle()),GW_OWNER)==editor->getWindowHandle(),
+                           "Edit Mode remains visible behind its own Presets window");
+                    const auto action=pickerAction.loadFileAsString().trim();
+                    if(action=="new-draft"){
+                        auto& button=presetWindowControl<Button>(*window,"New");
+                        expect(button.isShowing() && button.isEnabled(),"New is available in the Edit Mode picker");
+                        pickerAction.deleteFile();
+                        button.onClick();
+                    }else if(action=="cancel-first-save" || action=="save-first-preset"){
+                        auto& name=presetWindowControl<TextEditor>(*window,"Name");
+                        expect(name.isShowing() && !presetWindowControl<TextEditor>(*window,"Search presets").isShowing(),
+                               "The first Save shows the full metadata form");
+                        if(action=="save-first-preset"){
+                            name.setText("Routing Draft QA",false);
+                            presetWindowControl<TextEditor>(*window,"Category").setText("QA Routing",false);
+                            presetWindowControl<TextEditor>(*window,"Author").setText("RigLoom QA",false);
+                            presetWindowControl<TextEditor>(*window,"Tags").setText("Routing, Draft",false);
+                            presetWindowControl<TextEditor>(*window,"Comments").setText("First save.\nKeep the routing.",false);
+                            presetWindowControl<Button>(*window,"Rate 4 stars").onClick();
+                        }
+                        pickerAction.deleteFile();
+                        presetWindowControl<Button>(*window,action=="save-first-preset"?"Save":"Cancel").onClick();
+                        if(visiblePresetWindow()){
+                            StringArray feedback;
+                            for(auto* child:browser->getChildren())
+                                if(auto* label=dynamic_cast<Label*>(child);label && label->isShowing())
+                                    feedback.add(label->getText());
+                            expect(false,"The first Save form should close: "+feedback.joinIntoString(" | "));
+                        }
+                    }else if(action=="rename"){
+                        expect(browser->keyPressed(KeyPress(KeyPress::F2Key)),"Open metadata for the current preset");
+                        presetWindowControl<TextEditor>(*window,"Name").setText("Picker Renamed",false);
+                        presetWindowControl<TextEditor>(*window,"Category").setText("QA Collection",false);
+                        presetWindowControl<TextEditor>(*window,"Author").setText("RigLoom QA",false);
+                        pickerAction.replaceWithText("after-rename");
+                        presetWindowControl<Button>(*window,"Save").onClick();
+                    }else if(action=="cancel" || (action=="after-rename" && browser->canClose())){
+                        pickerAction.deleteFile();browser->keyPressed(KeyPress(KeyPress::escapeKey));
+                    }else for(auto* control:browser->getChildren()){
+                        if(auto* rows=dynamic_cast<ListBox*>(control)){
+                            auto* model=rows->getModel();
+                            for(int i=0;i<model->getNumRows();++i)if(model->getNameForRow(i)==action){
+                                pickerAction.deleteFile();rows->selectRow(i);model->returnKeyPressed(i);break;
+                            }
+                        }
+                    }
+                }
+            }
+            if(stage==0 && work.getChildFile("arpeggio-monitor").existsAsFile()){
+                AudioBuffer<float> audio(2,128);MidiBuffer events;
+                const auto start=work.getChildFile("arpeggio-start");
+                if(start.existsAsFile()){
+                    for(int note:{60,64,67,71})events.addEvent(MidiMessage::noteOn(3,note,(uint8)94),0);
+                    start.deleteFile();
+                }
+                for(int block=0;block<12;++block){
+                    audio.clear();processor->processBlock(audio,events);events.clear();
+                }
+            }
+            if(stage==0 && work.getChildFile("midi-monitor").existsAsFile()){
+                AudioBuffer<float> audio(2,128);audio.clear();MidiBuffer events;
+                events.addEvent(MidiMessage::noteOn(1,60,(uint8)101),12);
+                events.addEvent(MidiMessage::controllerEvent(1,1,72),30);
+                events.addEvent(MidiMessage::controllerEvent(1,74,92),50);
+                events.addEvent(MidiMessage::pitchWheel(1,6144),80);
+                processor->processBlock(audio,events);
+            }
+            if(stage==0 && work.getChildFile("band-monitor").existsAsFile()){
+                AudioBuffer<float> audio(2,128); MidiBuffer midi;
+                for(int block=0;block<18;++block){
+                    for(int s=0;s<128;++s){
+                        const double t=MathConstants<double>::twoPi*(bandTestSample++)/48000.;
+                        const float v=(float)(.48*std::sin(80*t)+.14*std::sin(900*t)+.03*std::sin(9000*t));
+                        audio.setSample(0,s,v);audio.setSample(1,s,v);
+                    }
+                    processor->processBlock(audio,midi);
+                }
+            }
             if(historyOnly){
                 if(work.getChildFile("verified").existsAsFile()){MessageManager::getInstance()->stopDispatchLoop();return;}
+                const auto ready=work.getChildFile("workspace-ready");
+                if(workspace() && workspace()->isVisible() && !ready.existsAsFile()) ready.replaceWithText("ok");
                 const auto action=work.getChildFile("history-action");
                 if(!action.existsAsFile() || !workspace() || !workspace()->isVisible())return;
                 auto status=object({});const auto command=action.loadFileAsString().trim();
@@ -2337,26 +4042,6 @@ void editModeHost(const File& work) {
                 }
                 work.getChildFile("history-status").replaceWithText(JSON::toString(status));action.deleteFile();return;
             }
-            const auto pickerAction=work.getChildFile("preset-action.txt");
-            if(stage==0 && pickerAction.existsAsFile()){
-                for(auto* child:editor->getChildren()){
-                    auto* browser=dynamic_cast<PresetBrowser*>(child);
-                    if(!browser || !browser->isShowing())continue;
-                    expect(workspace() && !workspace()->isVisible() && browser->isEnabled() && browser->getWidth()>300,
-                           "The native preset library replaces the editing canvas");
-                    const auto action=pickerAction.loadFileAsString().trim();
-                    if(action=="cancel"){
-                        pickerAction.deleteFile();browser->keyPressed(KeyPress(KeyPress::escapeKey));
-                    }else for(auto* control:browser->getChildren()){
-                        if(auto* rows=dynamic_cast<ListBox*>(control)){
-                            auto* model=rows->getModel();
-                            for(int i=0;i<model->getNumRows();++i)if(model->getNameForRow(i)==action){
-                                pickerAction.deleteFile();model->returnKeyPressed(i);break;
-                            }
-                        }
-                    }
-                }
-            }
             if(stage==0 && work.getChildFile("automate-vector").existsAsFile()){
                 const auto& lanes=processor->getParameters();
                 expect(lanes[1]->getName(64)=="Vector-XY 1 X","automate the first pad");
@@ -2364,17 +4049,6 @@ void editModeHost(const File& work) {
                 AudioBuffer<float> buffer(2,128);buffer.clear();MidiBuffer midi;
                 processor->processBlock(buffer,midi);
                 work.getChildFile("automate-vector").deleteFile();
-            }
-            if(stage==0 && work.getChildFile("band-monitor").existsAsFile()){
-                AudioBuffer<float> audio(2,128); MidiBuffer midi;
-                for(int block=0;block<18;++block){
-                    for(int s=0;s<128;++s){
-                        const double t=MathConstants<double>::twoPi*(bandTestSample++)/48000.;
-                        const float v=(float)(.48*std::sin(80*t)+.14*std::sin(900*t)+.03*std::sin(9000*t));
-                        audio.setSample(0,s,v);audio.setSample(1,s,v);
-                    }
-                    processor->processBlock(audio,midi);
-                }
             }
             if(stage==0 && work.getChildFile("edited").existsAsFile() && workspace() && workspace()->isVisible()) {
                 AudioBuffer<float> audio(2,128); MidiBuffer midi;
@@ -2424,7 +4098,10 @@ void editModeHost(const File& work) {
                     }while(!painted && Time::getMillisecondCounterHiRes()<deadline);
                     expect(painted,"Resized GPU frame covers both newly exposed edges at the granted size");
                 }
-                for(auto* child:editor->getChildren())if(auto* browser=dynamic_cast<PresetBrowser*>(child)){
+                openApplicationPresets(*editor);
+                if(auto* window=visiblePresetWindow()){
+                    auto* browser=dynamic_cast<PresetBrowser*>(window->getContentComponent());
+                    expect(browser!=nullptr,"Native preset browser opened after editing");
                     browser->onLoad(work.getChildFile("portable.vspst"));MemoryBlock portable;
                     processor->getStateInformation(portable);auto doc=parseXML(portable.toString());double ms=0.;
                     auto bank=PanelSnapshots::read(*doc,ms);
@@ -2433,9 +4110,10 @@ void editModeHost(const File& work) {
                            model["texts"][1]["text"].toString()==String::fromUTF8("第一行\nMix <50% & stereo>"),"Portable file retains panel text");
                     expect(bank.rows.size()==1 && bank.active=="qa-take" && ms==175.,"portable Snapshot recalled through preset browser");
                     const auto copy=work.getChildFile("New preset.vspst");
+                    const PresetLibrary::Metadata info{"New preset", "QA", "RigLoom QA", PresetLibrary::Kind::effect};
                     String reviewed;
-                    auto created=browser->onCreate(copy,reviewed);
-                    if(created.failed()&&reviewed.isNotEmpty())created=browser->onCreate(copy,reviewed);
+                    auto created=browser->onCreate(copy,info,reviewed);
+                    if(created.failed()&&reviewed.isNotEmpty())created=browser->onCreate(copy,info,reviewed);
                     expect(created.wasOk(),"New saves the live RigLoom configuration");
                     browser->onLoad(copy);MemoryBlock recalled;processor->getStateInformation(recalled);
                     const auto restored=parseXML(recalled.toString());
@@ -2478,18 +4156,130 @@ void editModeHost(const File& work) {
 }
 
 }
+void verifyNativeEffectCard(AudioProcessor& fx,const String& name,const String& description){
+    std::unique_ptr<AudioProcessorEditor> editor(fx.createEditor());
+    auto* card=editor?findNamedComponent(*editor,name):nullptr;
+    if(editor && !card)for(auto* child:editor->getChildren()){
+        auto* button=dynamic_cast<TextButton*>(child);
+        if(button && (button->getButtonText()=="Modulators" || button->getButtonText()=="Mods") && button->onClick){
+            button->onClick();
+            card=findNamedComponent(*editor,name);
+            break;
+        }
+    }
+    if(description.isNotEmpty()){
+        const auto deadline=Time::getMillisecondCounterHiRes()+2000.;
+        while(card && card->getDescription()!=description && Time::getMillisecondCounterHiRes()<deadline){
+            dispatchEditorTestFrame();
+            card=findNamedComponent(*editor,name);
+        }
+        expect(card && card->getDescription()==description,"Native "+name+" describes the active unwired input");
+    }
+    expect(card && card->createComponentSnapshot(card->getLocalBounds()).isValid(),"Render native "+name+" card offscreen");
+}
+void verifyNativeEffectCard(AudioProcessor& fx,const String& name){verifyNativeEffectCard(fx,name,{});}
 void testPanelSnapshots();
+void testPerformanceComponents();
+void testReverb(const File&,const File&);
+void testTimeEffectMix();
+void testEQ(const File&,const File&);
+void testSaturator(const File&,const File&);
+void testScanner(const File&);
+void testAltWarper(const File&);
+void testPhaseDispersion(const File&);
+void testMacroOscillator(const File&);
+void testOscillator(const File&,const File&);
+void compareLegacyOscPulse(const File&);
+void benchmarkSaturator(const File&);
 void testAnalysisPlots();
+void testOperatorSynth(const File&);
+void testImageScanner(const File&);
+void testPatchModules(const File&);
+void renderCrystalComparison(const File&,const File&,const File&);
 void testNestedBridge(const File&, const StringArray&);
 void testVst2Insert(const File&,const File&);
 void testInstrument(const File&,const File&);
 void testPresetLibrary();
 void testCanvasEditor(const String& path,const String& name,int uid,const File& work);
+void runEmbeddedStartupChild(const String& parentHandle);
+void testEmbeddedStartup();
 int wmain(int argc, wchar_t** argv){
     try{
         ScopedJuceInitialiser_GUI init;
-        if(argc==2 && String(argv[1])=="--samplers"){
-            samplerPlayback();std::cout<<"PASS: Sampler and Tiny Sampler DSP, routing and portable snapshots.\n";return 0;
+        if(argc==3 && String(argv[1])=="--embedded"){runEmbeddedStartupChild(argv[2]);return 0;}
+        if(argc==2 && String(argv[1])=="--embedded-startup"){testEmbeddedStartup();return 0;}
+        if(argc==2 && String(argv[1])=="--panel-components"){testPerformanceComponents();return 0;}
+        if(argc==3 && String(argv[1])=="--osc-compare"){compareLegacyOscPulse(File(String(argv[2])));return 0;}
+        if(argc>=2 && argc<=4 && String(argv[1])=="--osc"){
+            testOscillator(argc>=3?File(String(argv[2])):File{},argc==4?File(String(argv[3])):File{});
+            std::cout<<"PASS: OSC timbre, MIDI, routing, parameter mappings and snapshot recall.\n";return 0;
+        }
+        if(argc>=2 && argc<=3 && String(argv[1])=="--alt-warper"){
+            testAltWarper(argc==3?File(String(argv[2])):File{});
+            std::cout<<"PASS: All 15 Alt Warper modes, neutral/bypass, PDC, mappings and DAW recall.\n";
+            return 0;
+        }
+        if(argc==3 && String(argv[1])=="--phase-dispersion"){
+            testPhaseDispersion(File(String(argv[2])));
+            std::cout<<"PASS: Phase Dispersion response, modulation, bypass, graph edits and DAW recall.\n";
+            return 0;
+        }
+        if(argc==3 && String(argv[1])=="--macro-oscillator"){
+            testMacroOscillator(File(String(argv[2])));
+            std::cout<<"PASS: Macro Oscillator factory models, tuning, routing, trigger, snapshots and Instrument state.\n";
+            return 0;
+        }
+        if(argc==3 && String(argv[1])=="--operator"){
+            testOperatorSynth(File(String(argv[2])));
+            std::cout<<"PASS: Operator SysEx, FM voices, MIDI, macros, ENV routing and Instrument state.\n";
+            return 0;
+        }
+        if(argc==3 && String(argv[1])=="--image-scanner"){
+            testImageScanner(File(String(argv[2])));
+            return 0;
+        }
+        if(argc==3 && String(argv[1])=="--patch-modules"){
+            midiSourceInHost(File(String(argv[2])));
+            testPatchModules(File(String(argv[2])));
+            std::cout<<"PASS: Patch modules, Arpeggiator, ports, assets and VST3 recall.\n";
+            return 0;
+        }
+        if(argc==5 && String(argv[1])=="--render-crystal"){
+            renderCrystalComparison(File(String(argv[2])),File(String(argv[3])),File(String(argv[4])));
+            return 0;
+        }
+        if(argc>=2 && argc<=3 && String(argv[1])=="--scanner"){
+            testScanner(argc==3?File(String(argv[2])):File{});
+            std::cout<<"PASS: Scanner port isolation, CV, transitions, bypass, sparse wiring and snapshot recall.\n";
+            return 0;
+        }
+        if(argc==3 && String(argv[1])=="--saturator-bench"){benchmarkSaturator(File(String(argv[2])));return 0;}
+        if(argc>=2 && argc<=4 && String(argv[1])=="--saturator"){
+            testSaturator(argc>=3?File(String(argv[2])):File{},argc==4?File(String(argv[3])):File{});
+            std::cout<<"PASS: Saturator Focus, loudness match, drive null, alias and delay compensation.\n";return 0;
+        }
+        if(argc>=2 && argc<=4 && String(argv[1])=="--eq"){
+            testEQ(argc>=3?File(String(argv[2])):File{},argc==4?File(String(argv[3])):File{});
+            std::cout<<"PASS: EQ, band identity, Passive Low, sweep and graph response.\n";return 0;
+        }
+        if(argc>=2 && argc<=4 && String(argv[1])=="--reverb"){
+            testReverb(argc>=3?File(String(argv[2])):File{},argc==4?File(String(argv[3])):File{});
+            std::cout<<"PASS: Reverb Bloom, decay, mono fold and offline bounce.\n";return 0;
+        }
+        if(argc==2 && String(argv[1])=="--time-effect-mix"){
+            testTimeEffectMix();
+            std::cout<<"PASS: time-effect Mix curves, legacy recall, dry gain, modulation, bypass, and parallel latency.\n";return 0;
+        }
+        if(argc>=2 && argc<=4 && String(argv[1])=="--delay"){
+            stereoDelay(argc>=3?File(String(argv[2])):File{},argc==4?File(String(argv[3])):File{});
+            std::cout<<"PASS: Delay tempo, seven heads, feedback, PCM, snapshots and WAV bounce.\n";return 0;
+        }
+        if(argc==2 && String(argv[1])=="--filter"){
+            multimodeFilter();std::cout<<"PASS: Filter responses, stability, stereo, modulation, bypass and snapshots.\n";return 0;
+        }
+        if(argc>=2 && argc<=3 && String(argv[1])=="--samplers"){
+            samplerPlayback(argc==3?File(String(argv[2])):File{});
+            std::cout<<"PASS: Sampler and Tiny Sampler playback, host Reset, fresh triggers and portable snapshots.\n";return 0;
         }
         if(argc==2 && String(argv[1])=="--text-seed"){
             textChaosSeed();std::cout<<"PASS: Chaos Seed selection, live switching, mapping and snapshot recall.\n";return 0;
@@ -2508,7 +4298,7 @@ int wmain(int argc, wchar_t** argv){
         }
         if(argc==3 && String(argv[1])=="--routing-delete"){
             routingMultiDelete(File(String(argv[2])));
-            std::cout<<"PASS: mixed routing deletion and fixed node protection.\n";return 0;
+            std::cout<<"PASS: audio reconnection, numbered ports, mixed routing deletion and fixed node protection.\n";return 0;
         }
         if(argc==2 && String(argv[1])=="--node-bypass"){
             nodeBypass();midiAndBypass();frequencyBands();builtinControlMappings();
@@ -2530,13 +4320,34 @@ int wmain(int argc, wchar_t** argv){
         if (argc==3 && String(argv[1])=="--edit-mode") {
             editModeHost(File(String(argv[2]))); return 0;
         }
+        if (argc==3 && String(argv[1])=="--preset-switch") {
+            verifyPresetSwitchSafety(File(String(argv[2]))); return 0;
+        }
+        if (argc==3 && String(argv[1])=="--application-save") {
+            const File work{String(argv[2])};
+            try { verifyApplicationSave(work); }
+            catch(const std::exception& e) {
+                work.getChildFile("application-save-failure.txt").replaceWithText(String::fromUTF8(e.what()));
+                throw;
+            }
+            return 0;
+        }
+        if (argc==3 && String(argv[1])=="--preset-layout-restart") {
+            const File work{String(argv[2])};
+            try { verifyPresetLayoutAfterRestart(work); }
+            catch(const std::exception& e) {
+                work.getChildFile("preset-restart-failure.txt").replaceWithText(String::fromUTF8(e.what()));
+                throw;
+            }
+            return 0;
+        }
         if ((argc==3 || argc==4) && String(argv[1])=="--instrument") {
             testInstrument(File(String(argv[2])),argc==4?File(String(argv[3])):File{});
             return 0;
         }
         if (argc == 2 && String(argv[1]) == "--preset-library") {
             testPresetLibrary();
-            std::cout<<"PASS: preset discovery, changes, folder selection and persistence.\n";
+            std::cout<<"PASS: preset browsing, filtering, metadata edits, archive preservation and folder persistence.\n";
             return 0;
         }
         if (argc >= 3 && String(argv[1]) == "--nested-bridge") {
@@ -2545,7 +4356,9 @@ int wmain(int argc, wchar_t** argv){
             testNestedBridge(File(String(argv[2])), archives);
             return 0;
         }
-        samplerPlayback();textTriggerSync();textSnapshotRecall();textChaos();textChaosSeed();hostedPreview();envelopes();acousticGates();clocksAndCurves();triggerModule();audioTargets();combinedSources();spectrumFollower();randomModulator();modulationInvert();mixers();audioUtilities();mixerAndSplitOutputFaders();stereoUtility();frequencyBands();graphAnimations();snapshotCompatibility();nodeBypass();builtinControlMappings();vcaAndParameterModulation();panelPercentageRanges();panelLayoutsAndMappings();panelRegions();panelColoursAndMeters();exportConnections();
+        multimodeFilter();
+        stereoDelay();testReverb({},{});testEQ({},{});testSaturator({},{});
+        samplerPlayback();textTriggerSync();textSnapshotRecall();textChaos();textChaosSeed();hostedPreview();envelopes();acousticGates();clocksAndCurves();triggerModule();triggerOutputModes();audioTargets();combinedSources();spectrumFollower();randomModulator();modulationInvert();mixers();audioUtilities();mixerAndSplitOutputFaders();stereoUtility();frequencyBands();graphAnimations();snapshotCompatibility();nodeBypass();builtinControlMappings();vcaAndParameterModulation();panelPercentageRanges();panelLayoutsAndMappings();panelRegions();panelColoursAndMeters();exportConnections();
         auxiliaryInsertChannels();midiAndBypass();knobPresetNames();recallScopeAnimation();recallPanelFaces();testPanelSnapshots();recallPresetStartup();recallEditorFit();vectorControlPads();recallHostAutomation();analyzerTaps();verticalMeterRecall();testAnalysisPlots();panelTextItems();shapers();shaperAudioRouting();
         std::cout<<"PASS: audio modulation, panel geometry, regions, cross-target ranges, naming, snapshot compatibility and export routing checks.\n";
         return 0;

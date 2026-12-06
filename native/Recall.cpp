@@ -6,14 +6,25 @@
 #include "RigLoomAppearance.h"
 #include "ResizeBackdrop.h"
 #include "PresetBrowser.h"
+#include "SnapshotSaveControl.h"
 #include "PanelAutomation.h"
 #include "PanelWindowBounds.h"
 #include "PanelSnapshots.h"
+#include "PanelTargets.h"
 #include "TextPattern.h"
 #include "VectorPad.h"
 using namespace vstools;
 
 thread_local bool rigLoomInstrument=false;
+
+static String routingWarningSignature(const var& issues) {
+    // Properties can arrive in a different order after the warnings go through the WebView.
+    Array<var> warnings;
+    if (const auto* entries=issues.getArray())
+        for (const auto& issue:*entries)
+            warnings.add(var(Array<var>{issue["node"],issue["label"],issue["port"]}));
+    return JSON::toString(var(std::move(warnings)),true);
+}
 
 class Recall final : public AudioProcessor, private Timer {
 public:
@@ -42,6 +53,7 @@ public:
         const ScopedLock g(control); renderRate=rate;blockMs=1000.*block/rate;studio->prepare(block,rate); chain.prepare(rate, block); setLatencySamples(chain.latency());
     }
     void releaseResources() override { const ScopedLock g(control); studio->release(); chain.release(); }
+    void reset() override { chain.resetTimeEffects(); }
     void processBlock(AudioBuffer<float>& audio, MidiBuffer& midi) override {
         ScopedNoDenormals noDenormals;
         if (instrument) audio.clear();
@@ -54,7 +66,7 @@ public:
     }
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return true; }
-    double getTailLengthSeconds() const override { return const_cast<Chain&>(chain).tail(); }
+    double getTailLengthSeconds() const override { return const_cast<Chain&>(chain).tail(true); }
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
     void setCurrentProgram(int) override {}
@@ -63,25 +75,33 @@ public:
     bool hasEditor() const override { return true; }
     AudioProcessorEditor* createEditor() override;
 
-    bool apply(String source, bool fromProject, File origin = {}) {
+    bool apply(String source, bool fromProject, File origin = {}, String presetName = {}, String presetRevision = {}) {
         const ScopedLock g(control);
+        const auto projectState = source;
         try {
             require(source.getNumBytesAsUTF8() <= Chain::maxState, "Chain state exceeds 64 MiB.");
             auto doc = parseXML(source);
             require(doc != nullptr, "Invalid chain XML.");
-            if (doc->hasAttribute("bridgeSource")) {
+            if (doc->hasAttribute("bridgeSource") || doc->hasAttribute("bridgeSourceRevision")) {
                 const auto path = doc->getStringAttribute("bridgeSource");
-                if (fromProject && File::isAbsolutePath(path) && path.endsWithIgnoreCase(".vspst")) origin = File(path);
+                if (fromProject && File::isAbsolutePath(path) && path.endsWithIgnoreCase(".vspst")) {
+                    origin = File(path);
+                    const auto storedRevision = doc->getStringAttribute("bridgeSourceRevision");
+                    if (storedRevision.length() == 64 && storedRevision.containsOnly("0123456789abcdefABCDEF"))
+                        presetRevision = storedRevision;
+                }
                 doc->removeAttribute("bridgeSource");
+                doc->removeAttribute("bridgeSourceRevision");
                 source = doc->toString();
             }
             const auto slotOrder = doc->getStringAttribute("bridgeAutomationSlots");
             double ms=0.;auto bank=PanelSnapshots::read(*doc,ms);
             const bool stateChanged = chain.restore(*doc);installSnapshots(std::move(bank),ms);
             if(fromProject)snapshotsOpen=doc->getBoolAttribute("snapshotSidebarOpen");
-            name = doc->getStringAttribute("name");
-            bindAutomation(chain.panelControls(), slotOrder, fromProject);
+            name = presetName.isNotEmpty() ? presetName : doc->getStringAttribute("name");
+            bindAutomation(chain.panelAutomationControls(), slotOrder, fromProject);
             sourceFile = origin;
+            sourceRevision = presetRevision;
             presetEdited=fromProject && doc->getBoolAttribute("rigLoomPresetEdited");
             clearEditHistory();
             preview=fromProject ? JSON::parse(doc->getStringAttribute("rigLoomPreview")) : var();
@@ -89,13 +109,20 @@ public:
             error.clear(); setLatencySamples(chain.latency()); ++generation; ++revision;
             updateHostDisplay(ChangeDetails().withParameterInfoChanged(true));return true;
         } catch (const std::exception& ex) {
-            if (fromProject) { saved = source; sourceFile = origin; unresolvedProject=true;controlsEdited=false;++generation; }
+            if (fromProject) {
+                saved = projectState; sourceFile = origin; sourceRevision = presetRevision;
+                unresolvedProject=true;controlsEdited=false;++generation;
+            }
             error = String::fromUTF8(ex.what()); ++revision; return false;
         }
     }
-    bool loadFile(const File& file) {
+    bool hasUnsavedChanges() const { return presetEdited || transition->get()!=savedTransition; }
+    var newPresetDraft() {
+        return editCommand(object({{"cmd","restore"},{"xml","<VSPST version=\"1\"/>"}}));
+    }
+    bool loadFile(const File& file, uint64 expectedGeneration, bool discardEdits) {
         try {
-            require(file.existsAsFile(), String::fromUTF8("找不到快照文件：") + file.getFullPathName());
+            require(file.existsAsFile(), String("Snapshot file not found: ") + file.getFullPathName());
             ZipFile zip(file);
             auto* entry = zip.getEntry("chain.xml");
             require(entry && entry->uncompressedSize > 0 && entry->uncompressedSize <= Chain::maxState, "Invalid .vspst chain entry.");
@@ -104,37 +131,75 @@ public:
             MemoryBlock data;
             auto size = input->readIntoMemoryBlock(data, (ssize_t) entry->uncompressedSize);
             require(size == (size_t) entry->uncompressedSize, "Incomplete chain state.");
-            if (apply(String::fromUTF8((const char*) data.getData(), (int) size), false, file)) {
+            const auto presetName = PresetLibrary::displayName(zip, file);
+            const auto presetRevision = PresetLibrary::chainRevision(data.getData(), size);
+            const ScopedLock guard(control);
+            flushAutomation();
+            require(generation == expectedGeneration, "The current effect chain has changed. Choose the preset to load again.");
+            require(discardEdits || !hasUnsavedChanges(), "The current effect chain has new edits. Choose the preset to load again.");
+            if (apply(String::fromUTF8((const char*) data.getData(), (int) size), false, file, presetName, presetRevision)) {
                 updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
                 return true;
             }
         } catch (const std::exception& ex) { const ScopedLock g(control); error = String::fromUTF8(ex.what()); ++revision; }
         return false;
     }
-    Result createPreset(const File& file,String& reviewedRouting){
+    bool renameLoadedPreset(const File& file, const String& title) {
+        {
+            const ScopedLock guard(control);
+            if (sourceFile != file || name == title) return false;
+            name = title;
+        }
+        updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+        return true;
+    }
+    String snapshotXml(const String& title, float transitionMs) {
+        auto doc=chain.snapshot(title);snapshots.write(*doc,transitionMs);
+        auto xml=doc->toString();require(xml.getNumBytesAsUTF8()<=Chain::maxState,"Chain state exceeds 64 MiB.");return xml;
+    }
+    Result savePreset(File file, const PresetLibrary::Metadata* metadata, String& reviewedRouting,
+                      std::optional<uint64> expectedGeneration = {}) {
         try{
-            String xml;File origin;uint64 snapshotGeneration;
+            String xml,title,expectedRevision;
+            File origin;
+            const auto stamp = [this](float transitionMs) { return std::make_tuple(generation,historyRevision,bankVersion,positionVersion,transitionMs); };
+            decltype(stamp(0.f)) captured;
             {
                 const ScopedLock guard(control);
+                if(expectedGeneration && generation!=*expectedGeneration)
+                    return Result::fail("The current effect chain has changed. Cancel and choose a preset again.");
+                flushAutomation();
                 if(unresolvedProject)return Result::fail(error);
                 const auto check=chain.exportConnections();
                 if((bool)check["blocked"])return Result::fail("Connect an audio source to OUT in Edit Mode before saving.");
                 if(check["issues"].size()>0){
-                    const auto issues=JSON::toString(check["issues"],true);
+                    const auto issues=routingWarningSignature(check["issues"]);
                     if(reviewedRouting!=issues){
                         reviewedRouting=issues;
                         const auto& first=check["issues"][0];
                         return Result::fail("Unconnected "+first["port"].toString()+" on "+first["label"].toString()+". Press Save again to continue.");
                     }
                 }
-                snapshotGeneration=generation;origin=sourceFile;
-                xml=editCommand(object({{"cmd","snapshot"},{"name",file.getFileNameWithoutExtension()}})).toString();
+                origin=sourceFile;
+                if(file==File())file=origin;
+                if(!metadata && file==origin)expectedRevision=sourceRevision;
+                title=metadata?metadata->name : file==origin?name:file.getFileNameWithoutExtension();
+                const float transitionMs=transition->get();
+                captured=stamp(transitionMs);
+                xml=snapshotXml(title,transitionMs);
             }
-            auto result=PresetLibrary::writeNew(file,xml,origin);
+            const auto writtenRevision=PresetLibrary::chainRevision(xml.toRawUTF8(),xml.getNumBytesAsUTF8());
+            auto result=metadata ? PresetLibrary::writeNew(file,xml,origin,metadata)
+                : file==origin ? PresetLibrary::replaceChain(file,xml,expectedRevision)
+                               : PresetLibrary::writeCopy(file,xml,origin);
             if(result.wasOk()){
                 const ScopedLock guard(control);
-                if(generation==snapshotGeneration)
-                    editCommand(object({{"cmd","savedFile"},{"source",file.getFullPathName()}}));
+                if(generation!=std::get<0>(captured))
+                    return Result::fail("The preset was saved, and the current effect chain has changed. Cancel and choose a preset again.");
+                flushAutomation();
+                editCommand(object({{"cmd","savedFile"},{"source",file.getFullPathName()},{"name",title},
+                                    {"sourceRevision",writtenRevision},{"keepEdits",captured!=stamp(transition->get())},
+                                    {"savedTransitionMs",std::get<4>(captured)}}));
             }
             return result;
         }catch(const std::exception& ex){return Result::fail(String::fromUTF8(ex.what()));}
@@ -202,6 +267,8 @@ public:
         double x=0,y=0;
     };
     std::vector<Motion> motions;
+    std::vector<Motion> panelMotions;
+    String panelMorphId;
     std::atomic<bool> morphing{false};
     double durationMs=0,elapsedMs=0,renderRate=44100.,lastAdvance=0,blockMs=12.;
     std::atomic<int64> renderedSamples{0};
@@ -210,6 +277,65 @@ public:
     float savedTransition=0;
     void cancelMotion(const String& id){
         if(morphing.load())for(auto& m:motions)if(m.binding.id==id)m.enabled=false;
+        for(auto& m:panelMotions)if(m.binding.id==id)m.enabled=false;
+    }
+    void stopPanelMorph(){panelMorphId.clear();panelMotions.clear();}
+    std::vector<Motion> bindSnapshotMotions(const var& controls,const SnapshotValues& from,const SnapshotValues& to,bool continuousOnly){
+        std::vector<Motion> result;
+        for(int i=0;i<controls.size();++i){
+            const auto key=controls[i]["id"].toString();
+            const auto a=from.find(key),b=to.find(key);
+            if(a==from.end() || b==to.end() || a->second.type!=b->second.type || a->second.type!=controls[i]["type"].toString() ||
+               (continuousOnly && a->second.type=="button"))continue;
+            auto binding=chain.bindRecallControl(i);
+            auto* x=parameterFor(key,binding.outputs?1:0);
+            auto* y=binding.outputs?parameterFor(key,2):nullptr;
+            result.push_back({std::move(binding),a->second,b->second,x,y});
+        }
+        return result;
+    }
+    var panelSnapshotStatus() const {
+        Array<var> rows;
+        for(const auto& row:snapshots.rows)rows.add(object({{"id",row.id},{"name",row.name}}));
+        return object({{"rows",rows},{"active",snapshots.active}});
+    }
+    void movePanelMorph(const String& id,double value,bool begin,bool end){
+        const ScopedLock guard(control);
+        if(end){if(panelMorphId==id)stopPanelMorph();return;}
+        require(std::isfinite(value) && value>=0. && value<=1.,"Invalid Snapshot Morph position.");
+        flushAutomation();
+        if(begin || panelMorphId!=id){
+            stopPanelMorph();
+            const auto patch=chain.patch();
+            if(auto* widgets=patch["panelWidgets"].getArray())for(const auto& widget:*widgets){
+                if(widget["id"].toString()!=id || widget["kind"].toString()!="snapshotMorph")continue;
+                const auto a=snapshots.find(widget["a"].toString()),b=snapshots.find(widget["b"].toString());
+                if(a<0 || b<0 || a==b)return;
+                panelMotions=bindSnapshotMotions(patch["controls"],snapshots.rows[(size_t)a].values,snapshots.rows[(size_t)b].values,true);
+                break;
+            }
+            if(panelMotions.empty())return;
+            panelMorphId=id;morphing=false;motions.clear();
+        }
+        const auto mix=[value](double a,double b){return value==1.?b:a+(b-a)*value;};
+        std::vector<Chain::RecallPosition> positions;
+        positions.reserve(panelMotions.size());
+        for(auto& m:panelMotions){
+            if(!m.enabled)continue;
+            if((m.px && m.px->hostValue()!=m.px->applied) || (m.py && m.py->hostValue()!=m.py->applied)){m.enabled=false;continue;}
+            m.x=mix(m.from.x,m.to.x);m.y=mix(m.from.y,m.to.y);
+            positions.push_back({&m.binding,m.x,m.y});
+        }
+        chain.applyRecallPositions(positions);
+        for(auto& m:panelMotions)if(m.enabled){
+            if(m.px)m.px->reflectSnapshot((float)m.x,true);
+            if(m.py)m.py->reflectSnapshot((float)m.y,true);
+        }
+        chain.setPanelMorphPosition(id,value);
+        snapshots.active.clear();++bankVersion;++positionVersion;
+        controlsEdited=presetEdited=true;unresolvedProject=false;
+        chain.refreshTiming();setLatencySamples(chain.latency());
+        updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
     }
     void advanceSnapshot(double ms){
         if(!morphing.load())return;
@@ -271,6 +397,7 @@ public:
         flushAutomation();
         auto& rows=snapshots.rows;const int index=snapshots.find(id);
         if(action!=SnapshotAction::create && index<0)return {};
+        stopPanelMorph();
         String selected=id;
         if(action==SnapshotAction::create || action==SnapshotAction::update){
             auto values=captureSnapshotValues(chain.panelControls());
@@ -282,16 +409,8 @@ public:
             const auto controls=chain.panelControls();
             const auto current=captureSnapshotValues(controls);
             const auto& savedValues=rows[(size_t)index].values;
-            morphing=false;motions.clear();
-            for(int i=0;i<controls.size();++i){
-                const auto key=controls[i]["id"].toString();
-                auto from=current.find(key),to=savedValues.find(key);
-                if(from==current.end()||to==savedValues.end()||from->second.type!=to->second.type)continue;
-                auto binding=chain.bindRecallControl(i);
-                auto* x=parameterFor(key,binding.outputs?1:0);
-                auto* y=binding.outputs?parameterFor(key,2):nullptr;
-                motions.push_back({std::move(binding),from->second,to->second,x,y});
-            }
+            morphing=false;
+            motions=bindSnapshotMotions(controls,current,savedValues,false);
             snapshots.active=id;elapsedMs=0.;durationMs=transition->get();lastAdvance=Time::getMillisecondCounterHiRes();
             nextMotionSample=renderedSamples.load();
             morphing=!motions.empty();
@@ -311,7 +430,7 @@ public:
         updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));return selected;
     }
     void installSnapshots(PanelSnapshots bank,double ms){
-        morphing=false;motions.clear();snapshots=std::move(bank);++bankVersion;
+        morphing=false;motions.clear();stopPanelMorph();snapshots=std::move(bank);++bankVersion;
         transition->setValueNotifyingHost(transition->convertTo0to1((float)ms));savedTransition=transition->get();
     }
     void flushAutomation(){
@@ -332,7 +451,8 @@ public:
                         if(next!=other->applied){(other->axis==1?x:y)=other->actual(next);other->applied=next;}
                     }
                     chain.setVector(p->id,x,y);
-                }else chain.setControl(p->id,p->actual(v));
+                }else if(p->isDiscrete() && !p->isBoolean())chain.setPanelMode(p->id,roundToInt(p->actual(v)));
+                else chain.setControl(p->id,p->actual(v));
                 controlsEdited=true;presetEdited=true;unresolvedProject=false;}
             catch(const std::exception& ex){error=String::fromUTF8(ex.what());++revision;}
             p->applied=v;
@@ -355,6 +475,47 @@ public:
             catch (const std::exception& ex) { error=String::fromUTF8(ex.what()); ++revision; return; }
         }
         updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    }
+    void changePanelMode(const String& id,int selected){
+        const ScopedLock guard(control);
+        flushAutomation();chain.setPanelMode(id,selected);
+        if(auto* p=parameterFor(id)){
+            p->beginChangeGesture();p->reflectSnapshot(p->normal(selected),true);p->endChangeGesture();
+        }
+        controlsEdited=presetEdited=true;unresolvedProject=false;++positionVersion;
+        setLatencySamples(chain.latency());updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    }
+    var panelReadings(bool includeSnapshots){
+        const ScopedLock guard(control);
+        flushAutomation();auto readings=chain.panelMeters();
+        for(auto* p:parameters)if(p->isDiscrete() && !p->isBoolean()){
+            const auto& state=readings[Identifier(p->id)];
+            if(state.hasProperty("selected"))p->reflectSnapshot(p->normal((double)state["selected"]),true);
+        }
+        if(includeSnapshots){
+            readings.getDynamicObject()->setProperty("@snapshots",panelSnapshotStatus());
+            auto positions=object({});
+            const auto models=chain.panelControls();
+            for(const auto& c:*models.getArray())if(c["type"].toString()!="vector")
+                positions.getDynamicObject()->setProperty(c["id"].toString(),c["value"]);
+            for(const auto& reading:readings.getDynamicObject()->getProperties()){
+                if(!reading.value.hasProperty("a"))continue;
+                const auto a=snapshots.find(reading.value["a"].toString()),b=snapshots.find(reading.value["b"].toString());
+                bool available=false;
+                if(a>=0 && b>=0 && a!=b){
+                    const auto& from=snapshots.rows[(size_t)a].values;const auto& to=snapshots.rows[(size_t)b].values;
+                    for(const auto& c:*models.getArray()){
+                        const auto type=c["type"].toString();if(type=="button")continue;
+                        const auto id=c["id"].toString();
+                        const auto x=from.find(id),y=to.find(id);
+                        if(x!=from.end() && y!=to.end() && x->second.type==type && y->second.type==type){available=true;break;}
+                    }
+                }
+                reading.value.getDynamicObject()->setProperty("available",available);
+            }
+            readings.getDynamicObject()->setProperty("@positions",positions);
+        }
+        return readings;
     }
     void changeVector(const String& id,double x,double y,uint64 expected,bool gesturing=false){
         const ScopedLock guard(control);
@@ -382,9 +543,10 @@ public:
         if(unresolvedProject)return saved;
         auto doc = saved.isEmpty() || controlsEdited ? chain.snapshot(name) : parseXML(saved);
         if (doc == nullptr) return saved;
+        if (name.isNotEmpty() || doc->hasAttribute("name")) doc->setAttribute("name", name);
         snapshots.write(*doc,transition->get());
         if(snapshotsOpen.load())doc->setAttribute("snapshotSidebarOpen",true);else doc->removeAttribute("snapshotSidebarOpen");
-        if (presetEdited || transition->get()!=savedTransition) doc->setAttribute("rigLoomPresetEdited",true);
+        if (hasUnsavedChanges()) doc->setAttribute("rigLoomPresetEdited",true);
         else doc->removeAttribute("rigLoomPresetEdited");
         if (!preview.isVoid()) doc->setAttribute("rigLoomPreview",JSON::toString(preview,true));
         else doc->removeAttribute("rigLoomPreview");
@@ -392,9 +554,11 @@ public:
         else doc->setAttribute("bridgeAutomationSlots",customSlotOrder);
         if (sourceFile != File()) {
             doc->setAttribute("bridgeSource", sourceFile.getFullPathName());
+            if (sourceRevision.isNotEmpty()) doc->setAttribute("bridgeSourceRevision", sourceRevision);
             auto withSource = doc->toString();
             if (withSource.getNumBytesAsUTF8() <= Chain::maxState) return withSource;
             doc->removeAttribute("bridgeSource");
+            doc->removeAttribute("bridgeSourceRevision");
         }
         return doc->toString();
     }
@@ -406,14 +570,15 @@ public:
         if (size > 0 && size <= Chain::maxState) apply(String::fromUTF8((const char*) data, size), true);
     }
     const bool instrument=rigLoomInstrument;
-    Chain chain { true };
+    Chain chain { true, instrument };
     std::unique_ptr<HostedStudio> studio=makeHostedStudio(chain);
     var preview;
     static bool sameParameterInfo(const var& oldControls,const var& newControls) {
         if (oldControls.size()!=newControls.size()) return false;
         for (int i=0;i<oldControls.size();++i)
-            for (auto key:{"id","name","type","min","max","buttonMode","vectorMode"})
-                if (oldControls[i][key]!=newControls[i][key]) return false;
+            for (auto key:{"id","name","type","min","max","buttonMode","vectorMode","choices"})
+                if (key==std::string_view("choices") ? JSON::toString(oldControls[i][key])!=JSON::toString(newControls[i][key])
+                                                     : oldControls[i][key]!=newControls[i][key]) return false;
         return true;
     }
     var editCommand(const var& request) {
@@ -425,14 +590,14 @@ public:
             if(!from.empty()){
                 flushAutomation();
                 const auto& step=from.back();
-                const auto reverse=inverseEdit(step.request);
-                executeEdit(step.request.clone());
-                pushStep(to,reverse,historyRevision);
+                auto reverse=inverseEdit(step.request);
+                executeEdit(step.request.clone(),reverse);
+                if(!reverse.isVoid())pushStep(to,reverse,historyRevision);
                 historyRevision=step.revision;from.pop_back();historyGroup.clear();
                 presetEdited=historyRevision!=cleanRevision;
             }
             return object({{"patch",chain.patch()},{"chain",chain.summary()},
-                {"dirty",presetEdited || transition->get()!=savedTransition},{"floatingEditors",studio->run(object({{"cmd","floatingEditors"}}))}});
+                {"dirty",hasUnsavedChanges()},{"floatingEditors",studio->run(object({{"cmd","floatingEditors"}}))}});
         }
         const auto token=request["historyGroup"].toString();
         const auto group=token.isNotEmpty() && (cmd=="editPatch" || cmd=="controlValue")
@@ -441,12 +606,15 @@ public:
         if(!merged && (cmd=="editPatch" || cmd=="controlValue"))flushAutomation();
         auto inverse=merged || (bool)request["momentary"]?var():inverseEdit(request);
         const bool previouslyEdited=presetEdited;
-        auto result=executeEdit(request);
+        auto result=executeEdit(request,inverse);
         if(cmd=="restore")clearEditHistory();
-        else if(cmd=="savedFile"){cleanRevision=historyRevision;historyGroup.clear();}
+        else if(cmd=="savedFile"){
+            if(!(bool)request["keepEdits"])cleanRevision=historyRevision;
+            historyGroup.clear();
+        }
         else if(!inverse.isVoid()){
             const bool unchanged=cmd=="editPatch"?JSON::toString(inverse["patch"],true)==JSON::toString(result,true)
-                :(cmd=="controlValue" || cmd=="bypass" || cmd=="parameter") && inverse["value"]==request["value"] && inverse["y"]==request["y"];
+                :(cmd=="controlValue" || cmd=="panelMode" || cmd=="bypass" || cmd=="parameter") && inverse["value"]==request["value"] && inverse["y"]==request["y"];
             if(unchanged){presetEdited=previouslyEdited;return result;}
             pushStep(undoSteps,inverse,historyRevision);redoSteps.clear();
             historyRevision=++nextHistoryRevision;historyGroup=group;
@@ -479,6 +647,13 @@ public:
     var inverseEdit(const var& request){
         const auto cmd=request["cmd"].toString();
         if(cmd=="editPatch")return object({{"cmd","editPatch"},{"patch",chain.patch()},{"changed",request["changed"]}});
+        if(cmd=="drawPatchModule")return object({{"cmd","editPatch"},{"patch",chain.patch(true)}});
+        if(cmd=="panelMode"){
+            const auto controls=chain.panelAutomationControls();
+            for(const auto& c:*controls.getArray())if(c["id"]==request["id"] && c["type"].toString()=="selector")
+                return object({{"cmd",cmd},{"id",c["id"]},{"value",c["value"]}});
+            return {};
+        }
         if(cmd=="controlValue"){
             const auto id=request["id"].toString();const auto pos=chain.panelPosition(id);
             auto inverse=object({{"cmd",cmd},{"id",id},{"value",pos.x}});
@@ -501,23 +676,42 @@ public:
             return object({{"cmd","historyChain"},{"graph",chain.captureHistoryGraph(request)}});
         return {};
     }
-    var executeEdit(const var& request) {
+    var executeEdit(const var& request,var& inverse) {
         const auto cmd=request["cmd"].toString();
-        if (cmd=="editContext") return object({{"source",sourceFile.getFullPathName()},{"name",name},{"preview",preview},{"dirty",presetEdited || transition->get()!=savedTransition}});
+        if(cmd=="panelMeters")return panelReadings(true);
+        if(cmd=="panelSnapshots")return panelSnapshotStatus();
+        if(cmd=="panelSnapshotAction"){
+            const auto action=request["action"].toString();
+            require(action=="create" || action=="recall","Invalid Panel Snapshot action.");
+            return snapshotAction(action=="create"?SnapshotAction::create:SnapshotAction::recall,request["id"].toString());
+        }
+        if(cmd=="panelMode"){
+            require(request["value"].isInt(),"Invalid Mode Selector value.");
+            changePanelMode(request["id"].toString(),(int)request["value"]);return {};
+        }
+        if(cmd=="panelMorph"){
+            movePanelMorph(request["id"].toString(),(double)request["value"],(bool)request["begin"],(bool)request["end"]);return {};
+        }
+        if (cmd=="editContext") return object({{"source",sourceFile.getFullPathName()},{"sourceRevision",sourceRevision},
+            {"name",name},{"preview",preview},{"dirty",hasUnsavedChanges()}});
         if (cmd=="controlValue") {
             if(request.hasProperty("y"))changeVector(request["id"].toString(),(double)request["value"],(double)request["y"],generation);
             else changeControl(request["id"].toString(),(double)request["value"],generation);
             return {};
         }
         if (cmd=="savedFile") {
-            presetEdited=false;savedTransition=transition->get();
-            sourceFile=File(request["source"].toString()); name=sourceFile.getFileNameWithoutExtension();
+            presetEdited=(bool)request["keepEdits"];
+            if(!presetEdited)savedTransition=(float)request.getProperty("savedTransitionMs",transition->get());
+            sourceFile=File(request["source"].toString());
+            sourceRevision=request["sourceRevision"].toString();
+            name=request.getProperty("name",sourceFile.getFileNameWithoutExtension()).toString();
         } else if (cmd=="previewState") {
             presetEdited=true; preview=request["preview"].clone();
         } else {
             flushAutomation();
             const bool structure=cmd=="editPatch" || cmd=="pasteNodes" || cmd=="duplicateNodes" || cmd=="remove" || cmd=="restore" || cmd=="historyChain";
-            const auto before=structure ? chain.panelControls() : var();
+            const bool bypassing=cmd=="bypass" || cmd=="bypassNodes";
+            const auto before=structure ? chain.panelAutomationControls() : var();
             const auto changedControl=request["changed"].toString();
             if (cmd=="editPatch") {
                 // A canvas edit can arrive after the DAW automated a knob shown in the WebView.
@@ -534,31 +728,53 @@ public:
                         if(c["type"].toString()=="vector")c.getDynamicObject()->setProperty("y",it->second["y"]);
                     }
                 }
+                if(const auto* modes=request["modeEdits"].getArray()){
+                    const auto current=chain.patch();
+                    const auto& next=request["patch"];
+                    if(const auto* widgets=current["panelWidgets"].getArray())for(const auto& widget:*widgets){
+                        if(widget["kind"].toString()=="snapshotMorph"){
+                            if(auto* pending=next["panelWidgets"].getArray())for(const auto& item:*pending)
+                                if(item["id"]==widget["id"])item.getDynamicObject()->setProperty("value",widget["value"]);
+                            continue;
+                        }
+                        if(widget["kind"].toString()!="modeSelector" || widget["key"].toString().isEmpty())continue;
+                        if(std::any_of(modes->begin(),modes->end(),[&](const var& row){return row["node"]==widget["node"] && row["key"]==widget["key"];}))continue;
+                        const Identifier key(widget["key"].toString());
+                        if(const auto* previous=current["mods"].getArray())for(const auto& source:*previous)
+                            if(source["id"]==widget["node"] && source.hasProperty(key))
+                                if(const auto* pending=next["mods"].getArray())for(const auto& node:*pending)
+                                    if(node["id"]==widget["node"])node.getDynamicObject()->setProperty(key,source[key]);
+                    }
+                }
             }
-            if(cmd=="snapshot"){
-                auto doc=chain.snapshot(request["name"].toString());snapshots.write(*doc,transition->get());
-                auto xml=doc->toString();require(xml.getNumBytesAsUTF8()<=Chain::maxState,"Chain state exceeds 64 MiB.");return xml;
-            }
+            if(cmd=="snapshot")return snapshotXml(request["name"].toString(),transition->get());
             double ms=0.;std::optional<PanelSnapshots> incoming;
+            String restoredName;
             if(cmd=="restore"){
                 const auto doc=parseXML(request["xml"].toString());require(doc!=nullptr,"Invalid chain XML.");
                 incoming=PanelSnapshots::read(*doc,ms);
+                restoredName=request.getProperty("displayName",doc->getStringAttribute("name")).toString();
             }
-            if(structure||cmd=="add"||cmd=="move"||cmd=="bypass"){morphing=false;motions.clear();}
+            if(structure||cmd=="add"||cmd=="move"||bypassing){morphing=false;motions.clear();stopPanelMorph();}
             var result=studio->run(request);
+            if (cmd=="bypassNodes") {
+                const auto& previous=result["previous"];
+                if (previous.size()==0) return result;
+                inverse=object({{"cmd",cmd},{"changes",previous}});
+            }
             if(incoming)installSnapshots(std::move(*incoming),ms);
             if (cmd=="restore") {
-                const auto doc=parseXML(request["xml"].toString());
                 const String path=request["source"].toString();
                 sourceFile=File::isAbsolutePath(path)?File(path):File();
-                name=doc->getStringAttribute("name"); saved.clear(); preview=var(); error.clear();
+                sourceRevision=sourceFile!=File()?request["sourceRevision"].toString():String{};
+                name=restoredName; saved.clear(); preview=var(); error.clear();
                 ++generation;
             }
-            const bool changed=structure || cmd=="move" || cmd=="add" || cmd=="bypass" || cmd=="parameter";
+            const bool changed=structure || cmd=="move" || cmd=="add" || bypassing || cmd=="parameter" || cmd=="drawPatchModule";
             const bool nativeChanged=(cmd=="canvasEditors" || cmd=="canvasEditorStatus") && result["changed"].size()>0;
             if (cmd=="canvasEditorStatus") setLatencySamples(chain.latency());
             if (!changed && !nativeChanged) return result;
-            const auto after=structure ? (cmd=="editPatch"?result["controls"]:chain.panelControls()) : var();
+            const auto after=structure ? chain.panelAutomationControls() : var();
             const bool newParameters=structure && (cmd=="restore" || !sameParameterInfo(before,after));
             if (newParameters) bindAutomation(after,{},false);
             else if (changedControl.isNotEmpty())
@@ -579,6 +795,7 @@ public:
     }
     AudioParameterBool* bypass = nullptr;
     File sourceFile;
+    String sourceRevision;
     void audition(const String& id,bool high,uint64 ownerGeneration) {
         const ScopedLock g(control);
         if(generation==ownerGeneration)chain.audition(id,high);
@@ -590,6 +807,15 @@ public:
 };
 
 #include "SnapshotPanel.h"
+
+static void addPanelNameLabel(Component& owner,Label& label,PanelArtwork& art,const var& model) {
+    art.styleLabel(label,13,art.colour("ink"),true);
+    label.setText(model["name"].toString(),dontSendNotification);
+    owner.addChildComponent(label);
+    label.setVisible((bool)model["showName"]);
+}
+
+#include "SurfacePanelWidget.h"
 
 class SurfaceButton : public TextButton {
 public:
@@ -606,7 +832,7 @@ private:
     int heldKey = 0;
     bool keyPressed(const KeyPress& key) override {
         int code=key.getKeyCode();
-        if (!momentary || (code!=KeyPress::spaceKey && code!=KeyPress::returnKey)) return TextButton::keyPressed(key);
+        if (!momentary || code!=KeyPress::returnKey) return TextButton::keyPressed(key);
         heldKey=code; setState(buttonDown); return true;
     }
     bool keyStateChanged(bool down) override {
@@ -675,19 +901,20 @@ public:
     SurfaceAnalyzer(PanelArtwork& skin, const var& model, Colour accent)
         : art(skin), id(model["id"].toString()), kind(model["kind"].toString()), peak(kind=="peak" || kind=="monoPeak"),
           connected(model["source"].toString().isNotEmpty()), vertical(model["orientation"].toString()=="vertical"), bar(accent) {
-        setName(model["name"].toString()); setInterceptsMouseClicks(false,false);
+        setName(model["name"].toString());setTitle(getName());setInterceptsMouseClicks(false,false);
         if(kind=="spectrum")for(int hz:{100,1000,10000})
             frequencyTicks.emplace_back(hz,art.call("frequencyText",{hz}).toString());
         if(kind=="peak")rows=StringArray{"l","r"};
         else if(kind=="monoPeak")rows.add("mono");
+        else if(kind=="correlation")rows.add("correlation");
         else if(kind=="loudness"){
             for(const String key:{"m","s","i"})
                 if((bool)model.getProperty("show"+key.toUpperCase(),true))rows.add(key);
         }
         if(!isPlot())setDescription(rows.joinIntoString(", ").toUpperCase());
-        art.styleLabel(title,13,art.colour("ink"),true); title.setText(getName(),dontSendNotification); addAndMakeVisible(title);
+        addPanelNameLabel(*this,title,art,model);
     }
-    void resized() override { title.setBounds(12,6,getWidth()-24,22); }
+    void resized() override { if(title.isVisible())title.setBounds(12,6,getWidth()-24,22); }
     void update(const var& readings) {
         const auto& frame=readings[Identifier(id)];
         if(isPlot()){
@@ -696,18 +923,43 @@ public:
         }
         std::array<var,3> next{};
         for(int i=0;i<rows.size();++i)next[i]=frame[Identifier(rows[i])];
-        if (next!=values) { values=next; repaint(); }
+        if (next!=values) {
+            values=next;
+            if(kind=="correlation")setDescription(values[0].isVoid()?"Stereo Correlation unavailable":"Stereo Correlation "+panelDecimal((double)values[0]));
+            repaint();
+        }
     }
     void paint(Graphics& g) override {
         const bool sculpted=art.theme.hasProperty("surfaceBase");
         const auto ink=art.colour("ink"),muted=art.colour(sculpted?"surfaceLabel":"muted"),edge=art.colour("edge");
         art.surfaceCard(g,getLocalBounds().toFloat());
-        auto area=getLocalBounds().reduced(9,6); area.removeFromTop(23);
+        auto area=getLocalBounds().reduced(9,6);
+        if(title.isVisible())area.removeFromTop(23);
         auto unit=area.removeFromBottom(16); unit.removeFromRight(5);
         g.setColour(muted); g.setFont(art.fonts->font(11));
-        const auto scale=kind=="oscilloscope"?"L / R · 20 ms":kind=="spectrum"?"Hz · dBFS":peak?"dBFS":"LUFS";
+        const auto scale=kind=="oscilloscope"?"L / R · 20 ms":kind=="spectrum"?"Hz · dBFS":kind=="correlation"?"L/R · 300 ms":peak?"dBFS":"LUFS";
         g.drawText((connected?String():String::fromUTF8("Disconnected · "))+String::fromUTF8(scale),unit,Justification::centredRight);
         if(isPlot()){drawPlot(g,area.toFloat(),muted);return;}
+        if(kind=="correlation"){
+            const auto valid=!values[0].isVoid();
+            auto text=area.removeFromTop(16),ticks=area.removeFromBottom(12);
+            auto rail=area.toFloat().reduced(4.f,0.f);
+            rail=rail.withSizeKeepingCentre(rail.getWidth(),jmin(10.f,rail.getHeight()));
+            if(sculpted)art.well(g,rail,3.f);
+            else{g.setColour(edge);g.fillRoundedRectangle(rail,3.f);}
+            if(valid){
+                const auto value=(float)values[0],middle=rail.getCentreX();
+                g.setColour(value<0.f?art.colour("danger"):bar);
+                g.fillRect(Rectangle<float>(middle+jmin(0.f,value)*rail.getWidth()*.5f,rail.getY()+1.f,
+                    std::abs(value)*rail.getWidth()*.5f,jmax(0.f,rail.getHeight()-2.f)));
+            }
+            g.setColour(muted);g.drawVerticalLine(roundToInt(rail.getCentreX()),rail.getY(),rail.getBottom());
+            g.setFont(art.fonts->font(10));g.drawText(String::fromUTF8("−1"),ticks,Justification::centredLeft);
+            g.drawText("0",ticks,Justification::centred);g.drawText("+1",ticks,Justification::centredRight);
+            g.setColour(ink);g.setFont(art.fonts->font(13));
+            g.drawText(valid?panelDecimal((double)values[0]):String::fromUTF8("—"),text,Justification::centred);
+            return;
+        }
         if(rows.isEmpty())return;
         area.removeFromBottom(1); auto meter=area.toFloat().reduced(5.f,2.f);
         const float gap=vertical?2.f:3.f;
@@ -829,7 +1081,7 @@ public:
     void paintOverChildren(Graphics& g) override {
         Base::paintOverChildren(g);
         if(keyboardCue){
-            g.setColour(art.colour("link"));
+            g.setColour(art.colour("muted"));
             g.drawRoundedRectangle(this->getLocalBounds().toFloat().reduced(1.f),5.f,1.5f);
         }
     }
@@ -855,7 +1107,7 @@ public:
           outputs(vectorOutputs(c["vectorMode"].toString())),x(c["value"]),y(c["y"]) {
         const auto name=c["name"].toString();setName(name);setTitle(name);
         accent=c.hasProperty("color")?Colour::fromString("ff"+c["color"].toString().substring(1)):art.colour("wireAudio");
-        art.styleLabel(title,13,art.colour("ink"),true);title.setText(name,dontSendNotification);addAndMakeVisible(title);
+        addPanelNameLabel(*this,title,art,c);
         setWantsKeyboardFocus(true);
         for(int i=0;i<2;++i){
             auto& field=fields[i];field.setFont(art.fonts->font(12));field.setJustificationType(Justification::centred);
@@ -882,7 +1134,8 @@ public:
         if(x!=nx||y!=ny){x=nx;y=ny;refresh();}
     }
     void resized() override {
-        auto area=getLocalBounds().reduced(9,6);title.setBounds(area.removeFromTop(21));
+        auto area=getLocalBounds().reduced(9,6);
+        if(title.isVisible())title.setBounds(area.removeFromTop(21));
         auto foot=area.removeFromBottom(18);const auto half=foot.getWidth()/2;
         fields[0].setBounds(foot.removeFromLeft(half).withTrimmedLeft(13).reduced(1,0));
         fields[1].setBounds(foot.withTrimmedLeft(13).reduced(1,0));
@@ -905,7 +1158,7 @@ public:
             dot(g,a.x*100.,a.y*100.,2.6f);
         }
         g.setColour(accent);dot(g,x,y,4.5f);
-        if(hasKeyboardFocus(false)){g.setColour(art.colour("link"));g.drawRoundedRectangle(grid,4.f,1.5f);}
+        if(hasKeyboardFocus(false)){g.setColour(art.colour("muted"));g.drawRoundedRectangle(grid,4.f,1.5f);}
         g.setColour(art.colour("muted"));g.setFont(art.fonts->font(11));
         for(int i=0;i<2;++i)g.drawText(i?"Y":"X",fields[i].getBounds().translated(-13,0).withWidth(13),Justification::centred);
     }
@@ -992,11 +1245,13 @@ public:
         const auto name=model["name"].toString(); const double value=model["value"];
         const auto ink=art.colour("ink"),readout=model.hasProperty("color")?ink:art.colour("link");
         grouped=groupName.isNotEmpty();
-        const auto prefix=groupName+String::fromUTF8(" · ");
-        art.styleLabel(label,grouped?11:13,grouped?art.colour("muted"):ink,!grouped);
-        if(grouped)label.setJustificationType(Justification::centred);
-        label.setText(grouped && name.startsWith(prefix)?name.substring(prefix.length()):name,dontSendNotification);
-        addAndMakeVisible(label);
+        if(grouped){
+            const auto prefix=groupName+String::fromUTF8(" · ");
+            art.styleLabel(label,11,art.colour("muted"));
+            label.setJustificationType(Justification::centred);
+            label.setText(name.startsWith(prefix)?name.substring(prefix.length()):name,dontSendNotification);
+            addAndMakeVisible(label);
+        }else addPanelNameLabel(*this,label,art,model);
         if (model["type"].toString()=="button") {
             button.momentary=model["buttonMode"].toString()=="trigger";
             button.setClickingTogglesState(!button.momentary); button.setTriggeredOnMouseDown(button.momentary);
@@ -1061,7 +1316,9 @@ public:
     void paint(Graphics& g) override { if(!grouped)art.surfaceCard(g,getLocalBounds().toFloat()); }
     void resized() override {
         auto body=grouped?getLocalBounds():getLocalBounds().reduced(9,6);
-        label.setBounds(body.removeFromTop(grouped?16:22).reduced(3,0)); body.removeFromTop(1);
+        if(label.isVisible()){
+            label.setBounds(body.removeFromTop(grouped?16:22).reduced(3,0));body.removeFromTop(1);
+        }
         slider.setBounds(body); output.setBounds(body.removeFromBottom(16)); body.removeFromBottom(1); button.setBounds(body);
     }
 private:
@@ -1101,8 +1358,7 @@ class SurfaceControlGroup final : public Component {
 public:
     SurfaceControlGroup(Recall& owner,PanelArtwork& skin,const var& group,const std::map<String,var>& models):art(skin){
         const auto name=group["name"].toString();
-        setName(name);art.styleLabel(title,13,art.colour("ink"),true);title.setText(name,dontSendNotification);
-        addAndMakeVisible(title);
+        setName(name);setTitle(name);addPanelNameLabel(*this,title,art,group);
         for(const auto& member:*group["members"].getArray()){
             auto channel=std::make_unique<SurfaceControl>(owner,art,models.at(member.toString()),name);
             addAndMakeVisible(*channel);channels.push_back(std::move(channel));
@@ -1113,7 +1369,9 @@ public:
     void paint(Graphics& g) override {art.surfaceCard(g,getLocalBounds().toFloat());}
     void resized() override {
         auto body=getLocalBounds().reduced(8,5);
-        title.setBounds(body.removeFromTop(22));body.removeFromTop(1);
+        if(title.isVisible()){
+            title.setBounds(body.removeFromTop(22));body.removeFromTop(1);
+        }
         const int rows=(int)channels.size()/2,gap=4;
         for(int i=0;i<(int)channels.size();++i){
             const auto col=i%2,row=i/2;
@@ -1135,6 +1393,39 @@ public:
         art.styleLabel(title,13,art.colour("ink"),true); addAndMakeVisible(title);
         const auto kind=model["kind"].toString();
         sampler=isSamplerKind(kind);
+        scanner=kind=="scanner";
+        if(scanner){
+            setTitle(getName());
+            scannerPosition=(double)model["scan"];
+            scannerBypassed=(bool)model["bypass"];
+        }
+        if(kind=="altWarper")warpPlot=owner.chain.altWarperPlot(id);
+        if(kind=="phaseDispersion"){
+            dispersionCurve=owner.chain.phaseDispersionPlot(id);
+            dispersionBypassed=(bool)model["bypass"];
+        }
+        if(kind=="osc")oscPlot=owner.chain.oscPlot(id);
+        if(kind=="macroOscillator")macroStatus=owner.chain.macroOscStatus(id);
+        if(kind=="saturator"){satCurve=owner.chain.saturatorPlot(id);satBypassed=(bool)model["bypass"];}
+        if(kind=="eq"){eqCurve=owner.chain.eqPlot(id);eqBypassed=(bool)model["bypass"];}
+        if(kind=="reverb"){
+            reverbCurve=owner.chain.reverbPlot(id);reverbBypassed=(bool)model["bypass"];
+        }
+        if(kind=="delay"){
+            const auto mode=model.getProperty("mode","clean").toString();
+            delayName=mode=="tape"?"Tape":mode=="digital"?"Digital":"Clean";
+            delayHeads=mode=="tape"?(int)model.getProperty("heads",1):1;
+            const double bpm=owner.chain.previewTempo();
+            delayMs=model.getProperty("timeBase","sync").toString()=="free"?(double)model.getProperty("timeMs",250.):
+                jlimit(1.,3000.,60000.*(double)model.getProperty("division",.5)/bpm);
+        }
+        if(kind=="filter"){
+            const auto style=model.getProperty("style","ladder").toString();
+            const auto name=style=="ms20"?"MS-20":style=="ripples"?"Ripples":"Ladder";
+            filterStatus=String(name)+"  /  "+model.getProperty("mode","lp").toString().toUpperCase()+"  /  "+model["slope"].toString()+" dB/oct";
+            filterBypassed=(bool)model["bypass"];
+            setFilterPlot(owner.chain.filterPlot(id));
+        }
         if(sampler)sampleName=model["sample"]["name"].toString();
         if(kind=="textModulator"){
             auto preview=model.clone();
@@ -1145,13 +1436,13 @@ public:
             preview.getDynamicObject()->setProperty("textRests",rests);
             preview.getDynamicObject()->setProperty("textValues",values);
             trace=art.drawing(art.call("bridgeModTrace",{preview,art.theme}));
-        }else if(!isAudioUtility(kind) && kind!="audioMixer" && kind!="modMixer")trace=art.drawing(art.call("bridgeModTrace",{model,art.theme}));
+        }else if(!scanner && !oscPlot.isObject() && !macroStatus.isObject() && !warpPlot.isObject() && !dispersionCurve.isObject() && !satCurve.isObject() && !eqCurve.isObject() && !reverbCurve.isObject() && delayName.isEmpty() && filterStatus.isEmpty() && !isAudioUtility(kind) && kind!="audioMixer" && kind!="modMixer")trace=art.drawing(art.call("bridgeModTrace",{model,art.theme}));
         const bool envelope=kind=="adsr" || kind=="ad" || kind=="ar" || kind=="segments";
-        bipolar=!sampler && !isAudioUtility(kind) && !envelope && kind!="trigger" && kind!="textModulator" && kind!="follower" && kind!="spectrumFollower" && kind!="audioMixer" && (bool)model.getProperty("bipolar",kind!="random");
+        bipolar=filterStatus.isEmpty() && !sampler && !isAudioUtility(kind) && !envelope && kind!="trigger" && kind!="textModulator" && kind!="follower" && kind!="spectrumFollower" && kind!="audioMixer" && (bool)model.getProperty("bipolar",kind!="random");
         oscillator=kind=="lfo" || kind=="curves" || kind=="wavetable" || kind=="sh" || kind=="random";
         if(sampler || (kind=="trigger" && model.getProperty("mode","free").toString()!="free")){
             button.momentary=true;button.setTriggeredOnMouseDown(true);button.setWantsKeyboardFocus(true);
-            button.setButtonText(sampler?String::fromUTF8("试听"):String("Trigger"));button.setTitle(model["name"].toString()+" · Note On");
+            button.setButtonText(sampler?"Audition":"Trigger");button.setTitle(model["name"].toString()+" · Note On");
             if(sampler)button.setEnabled(sampleName.isNotEmpty() && !(bool)model["bypass"]);
             button.setLookAndFeel(&art);
             button.setColour(TextButton::buttonColourId,art.colour("card")); button.setColour(TextButton::buttonOnColourId,art.colour("accent"));
@@ -1163,6 +1454,67 @@ public:
     ~ModReadout() override {button.onStateChange=nullptr;if(held)owner.audition(id,false,generation);}
     void update(const var& levels,bool rendered){
         const auto& reading=levels[Identifier(id)];
+        if(macroStatus.isObject()){
+            const auto& next=reading["macroOsc"];
+            if(next.isObject()){macroStatus=next;repaint();}
+            return;
+        }
+        if(oscPlot.isObject()){
+            const auto& next=reading["oscPlot"];
+            if(next.isObject() && next.getDynamicObject()!=oscPlot.getDynamicObject()){oscPlot=next;repaint();}
+            return;
+        }
+        if(scanner){
+            const auto& scan=reading["scanner"];
+            if(!scan.isObject())return;
+            const double now=Time::getMillisecondCounterHiRes();
+            if(rendered){
+                lastRender=now;
+                scannerPosition=(double)scan["position"];
+            }else if(now-lastRender>160.){
+                scannerPosition=(double)scan["manualPosition"];
+            }
+            scannerInputs=rendered?scan["inputs"]:var{};
+            const int missing=scannerSelection(scannerBypassed?0.:scannerPosition)&~(int)scan["connectedInputs"];
+            if(missing!=scannerMissingInputs){
+                scannerMissingInputs=missing;
+                StringArray descriptions;
+                for(int i=0;i<Scanner::inputCount;++i)if(missing&(1<<i))
+                    descriptions.add("Input "+String(i+1)+" "+scannerWiringHint);
+                setDescription(descriptions.joinIntoString(", "));
+            }
+            repaint();return;
+        }
+        if(filterStatus.isNotEmpty())setFilterPlot(reading["filterPlot"]);
+        if(warpPlot.isObject()){
+            const auto& next=reading["altWarperPlot"];
+            if(next.isObject()){warpPlot=next;repaint();}
+            return;
+        }
+        if(dispersionCurve.isObject()){
+            const auto& next=reading["phaseDispersionPlot"];
+            if(next.isObject() && next.getDynamicObject()!=dispersionCurve.getDynamicObject()){dispersionCurve=next;repaint();}
+            return;
+        }
+        if(satCurve.isObject()){
+            const auto& next=reading["saturatorPlot"];
+            if(next.isObject() && next.getDynamicObject()!=satCurve.getDynamicObject()){satCurve=next;repaint();}
+            return;
+        }
+        if(eqCurve.isObject()){
+            const auto& next=reading["eqPlot"];
+            if(next.isObject() && next.getDynamicObject()!=eqCurve.getDynamicObject()){eqCurve=next;repaint();}
+            return;
+        }
+        if(reverbCurve.isObject()){
+            const auto& next=reading["reverbPlot"];
+            if(next.isObject() && next.getDynamicObject()!=reverbCurve.getDynamicObject()){reverbCurve=next;repaint();}
+            return;
+        }
+        if(delayName.isNotEmpty()){
+            const double next=reading.getProperty("delayMs",delayMs);
+            if(next!=delayMs){delayMs=next;repaint();}return;
+        }
         if(sampler){
             const double next=rendered?(double)reading.getProperty("position",-1.):-1.;
             if(playhead!=next){playhead=next;repaint();}
@@ -1195,9 +1547,155 @@ public:
             g.setColour(art.colour("canvas"));g.fillRoundedRectangle(box,6.5f);
             g.setColour(art.colour("edge"));g.drawRoundedRectangle(box,6.5f,1.f);
         }
+        if(scanner){drawScanner(g,box);return;}
         auto inner=scope.reduced(11,0); inner.removeFromTop(9);
         auto reading=scope.reduced(9,3).removeFromBottom(15);
         const auto wave=inner.removeFromTop(jlimit(0,38,scope.getHeight()-29));
+        if(macroStatus.isObject()){
+            auto rows=wave;
+            g.setFont(art.fonts->font(10));
+            for(const auto* key:{"out","aux"}){
+                auto row=rows.removeFromTop(wave.getHeight()/2);
+                auto name=row.removeFromLeft(28);
+                g.setColour(art.colour("muted"));g.drawText(String(key).toUpperCase(),name,Justification::centredLeft);
+                auto track=row.withSizeKeepingCentre(row.getWidth(),5).toFloat();
+                g.setColour(art.colour("edge"));g.fillRoundedRectangle(track,2.f);
+                const float level=(float)macroStatus[key];
+                const float strength=jlimit(0.f,1.f,1.f+Decibels::gainToDecibels(level,-72.f)/72.f);
+                g.setColour(art.colour("wireAudio"));g.fillRoundedRectangle(track.withWidth(track.getWidth()*strength),2.f);
+            }
+            auto pitch=macroStatus["note"].toString()+"  "+panelUnitText((double)macroStatus["hz"],"Hz");
+            auto pitchArea=reading.removeFromRight(jmin(95,reading.getWidth()/2));
+            g.setColour(art.colour("muted"));g.drawFittedText(macroStatus["modelName"].toString(),reading,Justification::centredLeft,1);
+            g.drawFittedText(pitch,pitchArea,Justification::centredRight,1);
+            return;
+        }
+        if(oscPlot.isObject()){
+            const auto bounds=wave.toFloat();
+            g.setColour(art.colour("edge"));g.drawHorizontalLine(roundToInt(bounds.getCentreY()),bounds.getX(),bounds.getRight());
+            const auto& points=oscPlot["points"];Path path;
+            for(int i=0;i<points.size();++i){
+                const float x=bounds.getX()+bounds.getWidth()*i/(points.size()-1);
+                const float y=bounds.getCentreY()-.48f*bounds.getHeight()*(float)points[i];
+                if(i==0)path.startNewSubPath(x,y);else path.lineTo(x,y);
+            }
+            g.setColour(art.colour("wireAudio"));g.strokePath(path,PathStrokeType(1.5f));
+            g.setFont(art.fonts->font(11));g.setColour(art.colour("muted"));
+            g.drawText(oscPlot["wave"].toString(),reading,Justification::centredLeft);
+            const double hz=oscPlot["hz"];
+            const String pitch=hz>0?oscPlot["note"].toString()+"  "+panelValueText(hz>=1000?hz/1000.:hz)+(hz>=1000?" kHz":" Hz"):"MIDI";
+            g.drawText(pitch,reading,Justification::centredRight);return;
+        }
+        if(warpPlot.isObject()){
+            const auto bounds=wave.toFloat();
+            g.setColour(art.colour("edge"));g.drawHorizontalLine(roundToInt(bounds.getCentreY()),bounds.getX(),bounds.getRight());
+            for(const auto* key:{"input","output"}){
+                const auto& values=warpPlot[key];
+                Path path;
+                for(int i=0;i<values.size();++i){
+                    const float x=bounds.getX()+bounds.getWidth()*i/(values.size()-1);
+                    const float y=bounds.getCentreY()-.48f*bounds.getHeight()*(float)values[i];
+                    if(i==0)path.startNewSubPath(x,y);else path.lineTo(x,y);
+                }
+                g.setColour(art.colour(std::string_view(key)=="input"?"muted":"wireAudio"));
+                g.strokePath(path,PathStrokeType(1.3f));
+            }
+            g.setFont(art.fonts->font(11));g.setColour(art.colour("muted"));
+            g.drawText(warpPlot["mode"].toString(),reading,Justification::centredLeft);
+            g.drawText(panelValueText((double)warpPlot["amount"]*100.)+"%",reading,Justification::centredRight);
+            return;
+        }
+        if(dispersionCurve.isObject()){
+            const auto bounds=wave.toFloat();
+            const double span=std::log((double)dispersionCurve["maxHz"]/PhaseDispersion::minHz);
+            const double hz=dispersionCurve["frequency"];
+            const double marker=jlimit(0.,1.,std::log(hz/PhaseDispersion::minHz)/span);
+            const auto& values=dispersionCurve["values"];
+            const int middle=dispersionCurve["centerIndex"];
+            g.setColour(art.colour("edge"));
+            g.drawHorizontalLine(roundToInt(bounds.getBottom()),bounds.getX(),bounds.getRight());
+            g.drawVerticalLine(roundToInt(bounds.getX()+bounds.getWidth()*marker),bounds.getY(),bounds.getBottom());
+            Path path;
+            for(int i=0;i<values.size();++i){
+                const float x=bounds.getX()+bounds.getWidth()*(float)(i==middle?marker:double(i)/(values.size()-1));
+                const float y=bounds.getBottom()-bounds.getHeight()*(dispersionBypassed?0.f:(float)PhaseDispersion::delayHeight((double)values[i]));
+                if(i==0)path.startNewSubPath(x,y);else path.lineTo(x,y);
+            }
+            g.setColour(art.colour(dispersionBypassed?"disabled":"wireAudio"));g.strokePath(path,PathStrokeType(1.5f));
+            g.setColour(art.colour("muted"));g.setFont(art.fonts->font(11));
+            g.drawText("Group Delay",reading,Justification::centredLeft);
+            g.drawText(panelUnitText(hz,"Hz"),reading,Justification::centredRight);
+            return;
+        }
+        if(satCurve.isObject()){
+            const auto bounds=wave.toFloat();const auto& db=satCurve["db"];Path path;
+            for(int i=0;i<db.size();++i){
+                const float x=bounds.getX()+bounds.getWidth()*i/(db.size()-1);
+                const float y=bounds.getBottom()-bounds.getHeight()*(satBypassed?0.f:jlimit(0.f,1.f,(float)db[i]/24.f));
+                if(i==0)path.startNewSubPath(x,y);else path.lineTo(x,y);
+            }
+            g.setColour(art.colour("wireAudio"));g.strokePath(path,PathStrokeType(1.5f));
+            g.setFont(art.fonts->font(11));g.setColour(art.colour("muted"));g.drawText("Focus",reading,Justification::centredLeft);
+            g.drawText(panelValueText((double)satCurve["driveDb"])+" dB",reading,Justification::centredRight);return;
+        }
+        if(eqCurve.isObject()){
+            const auto bounds=wave.toFloat();const auto& hz=eqCurve["hz"];const auto& db=eqCurve["total"];
+            const auto span=std::log((double)eqCurve["maxHz"]/20.);
+            g.setColour(art.colour("edge"));g.drawHorizontalLine(roundToInt(bounds.getCentreY()),bounds.getX(),bounds.getRight());
+            Path path;
+            for(int i=0;i<hz.size();++i){
+                const auto x=bounds.getX()+bounds.getWidth()*(float)(std::log((double)hz[i]/20.)/span);
+                const auto y=bounds.getCentreY()-bounds.getHeight()*(float)(eqBypassed?0.:jlimit(-18.,18.,(double)db[i]))/36.f;
+                if(i==0)path.startNewSubPath(x,y);else path.lineTo(x,y);
+            }
+            g.setColour(art.colour("wireAudio"));g.strokePath(path,PathStrokeType(1.5f));
+            g.setFont(art.fonts->font(11));g.setColour(art.colour("muted"));g.drawText("20 Hz",reading,Justification::centredLeft);
+            g.drawText(panelValueText((double)eqCurve["maxHz"]/1000)+" kHz",reading,Justification::centredRight);return;
+        }
+        if(reverbCurve.isObject()){
+            const auto bounds=wave.toFloat();const auto& curve=reverbCurve["curve"];
+            g.setColour(art.colour("edge"));g.drawLine(bounds.getX(),bounds.getBottom(),bounds.getRight(),bounds.getBottom());
+            Path path;
+            for(int i=0;i<curve.size();++i){
+                const float x=bounds.getX()+bounds.getWidth()*i/(curve.size()-1);
+                const float y=bounds.getBottom()-bounds.getHeight()*(reverbBypassed?0.f:std::sqrt((float)curve[i]));
+                if(i==0)path.startNewSubPath(x,y);else path.lineTo(x,y);
+            }
+            g.setColour(art.colour("wireAudio"));g.strokePath(path,PathStrokeType(1.5f));
+            g.setColour(art.colour("link"));const auto& taps=reverbCurve["taps"];
+            for(int i=0;!reverbBypassed && i<taps.size();++i){
+                const float x=bounds.getX()+bounds.getWidth()*(float)taps[i];
+                g.drawLine(x,bounds.getBottom(),x,bounds.getY()+bounds.getHeight()*.19f*i,1.5f);
+            }
+            g.setColour(art.colour("muted"));g.setFont(art.fonts->font(11));g.drawText("Early / Tail",reading,Justification::centredLeft);
+            const double endSec=reverbCurve["endSec"];
+            g.drawText(endSec>=1?panelValueText(endSec)+" s":panelValueText(endSec*1000)+" ms",reading,Justification::centredRight);return;
+        }
+        if(delayName.isNotEmpty()){
+            const int heads=delayName=="Tape"?3:1;
+            const auto base=(float)wave.getBottom()-2.f;
+            g.setColour(art.colour("edge"));g.drawHorizontalLine(roundToInt(base),(float)wave.getX(),(float)wave.getRight());
+            for(int i=0;i<heads;++i){
+                const bool on=(delayHeads&(1<<i))!=0;
+                const float x=wave.getX()+(i+1)*wave.getWidth()/(heads+.25f);
+                g.setColour(art.colour(on?"wireAudio":"edge"));g.drawLine(x,base,x,on?(float)wave.getY()+2:base-4,1.8f);
+            }
+            g.setColour(art.colour("muted"));g.setFont(art.fonts->font(11));
+            g.drawText(delayName,reading,Justification::centredLeft);
+            const String time=delayMs>=1000?panelValueText(delayMs/1000)+" s":panelValueText(delayMs)+" ms";
+            g.drawText(time,reading,Justification::centredRight);return;
+        }
+        if(filterStatus.isNotEmpty()){
+            const auto bounds=wave.toFloat();
+            const float zeroY=bounds.getY()+(filterPhase?0.f:36.f/84.f)*bounds.getHeight();
+            g.setColour(art.colour("edge"));g.drawHorizontalLine(roundToInt(zeroY),bounds.getX(),bounds.getRight());
+            g.setColour(art.colour("wireAudio"));
+            g.strokePath(filterCurve,PathStrokeType(1.5f),AffineTransform::scale(bounds.getWidth(),bounds.getHeight()).translated(bounds.getX(),bounds.getY()));
+            g.setFont(art.fonts->font(11));g.setColour(art.colour("muted"));
+            g.drawText(filterStatus,reading,Justification::centredLeft);
+            g.drawText(filterPhase?String::fromUTF8("°"):"dB",reading,Justification::centredRight);
+            return;
+        }
         if(trace && !wave.isEmpty()) trace->draw(g,showTrace?.2f:1.f,RectanglePlacement(RectanglePlacement::stretchToFit)
                                       .getTransformToFit(Rectangle<float>(106,32),wave.toFloat()));
         if(sampler){
@@ -1205,7 +1703,7 @@ public:
                 g.setColour(art.colour("ink"));g.drawVerticalLine(wave.getX()+roundToInt(playhead*wave.getWidth()),(float)wave.getY(),(float)wave.getBottom());
             }
             g.setFont(art.fonts->font(11));g.setColour(art.colour("muted"));
-            g.drawText(sampleName.isEmpty()?String::fromUTF8("未加载采样"):sampleName,reading,Justification::centredLeft);
+            g.drawText(sampleName.isEmpty()?String("No sample loaded"):sampleName,reading,Justification::centredLeft);
             return;
         }
         if(showTrace && filled && !wave.isEmpty()){
@@ -1233,13 +1731,138 @@ public:
     }
     void resized() override {auto r=getLocalBounds().reduced(9,6);title.setBounds(r.removeFromTop(22).reduced(3,0));button.setBounds(r.removeFromBottom(30));}
 private:
+    static int scannerSelection(double position){
+        const auto channel=position*(Scanner::inputCount-1);
+        int selection=0;
+        for(int i=0;i<Scanner::inputCount;++i)if(std::abs(i-channel)<1.-1.e-6)selection|=1<<i;
+        return selection;
+    }
+    void drawScanner(Graphics& g,Rectangle<float> bounds) const {
+        auto lanes=bounds.reduced(7.f,5.f);
+        auto track=lanes.removeFromRight(9.f);
+        lanes.removeFromRight(4.f);
+        const float height=lanes.getHeight()/Scanner::inputCount;
+        const auto live=scannerBypassed?0.:scannerPosition;
+        const int selection=scannerSelection(live);
+        const auto* inputs=scannerInputs.getArray();
+        g.setFont(art.fonts->font(10));
+        for(int i=Scanner::inputCount-1;i>=0;--i){
+            auto row=lanes.removeFromTop(height);
+            const bool active=(selection&(1<<i))!=0,missing=(scannerMissingInputs&(1<<i))!=0;
+            g.setColour(art.colour(missing?"warning":active?"wireAudio":"muted"));
+            g.drawText(String(i+1),row.removeFromLeft(13.f),Justification::centredLeft);
+            if(missing){g.drawText(scannerWiringHint,row,Justification::centredLeft);continue;}
+            row=row.reduced(0.f,2.f);
+            g.setColour(art.colour("border"));g.drawLine(row.getX(),row.getCentreY(),row.getRight(),row.getCentreY(),.5f);
+            if(!inputs || i>=inputs->size())continue;
+            const auto& trace=inputs->getReference(i);
+            const int bins=trace.size()/2;
+            Path peaks;
+            for(int bin=0;bin<bins;++bin){
+                const float x=row.getX()+row.getWidth()*bin/jmax(1,bins-1);
+                const auto y=[&](float value){return row.getCentreY()-jlimit(-1.f,1.f,value)*row.getHeight()*.5f;};
+                peaks.startNewSubPath(x,y((float)trace[2*bin]));
+                peaks.lineTo(x,y((float)trace[2*bin+1]));
+            }
+            g.setColour(art.colour("wireAudio").withAlpha(active?1.f:.6f));
+            g.strokePath(peaks,PathStrokeType(.8f));
+        }
+        const auto rail=track.reduced(0.f,height*.5f);
+        const float x=rail.getCentreX(),y=rail.getBottom()-(float)live*rail.getHeight();
+        g.setColour(art.colour("border"));g.drawLine(x,rail.getY(),x,rail.getBottom(),1.f);
+        g.setColour(art.colour("wireMod"));g.fillEllipse(x-2.5f,y-2.5f,5.f,5.f);
+    }
+    void setFilterPlot(const var& data){
+        if(!data.isObject() || data.getDynamicObject()==displayedFilter.getDynamicObject())return;
+        displayedFilter=data;
+        filterPhase=(bool)data["phase"];
+        const double top=filterPhase?0:36,bottom=filterPhase?-360*(int)data["slope"]/12:-48;
+        const auto& values=data["values"];
+        const double cutX=jlimit(0.,1.,std::log(jmax(20.,double(data["cutoff"]))/20)/std::log(jmax(20.001,double(data["maxHz"]))/20));
+        filterCurve.clear();
+        for(int i=0;i<values.size();++i){
+            const float x=(float)(i==(int)data["cutIndex"]?cutX:double(i)/(values.size()-1));
+            const float y=(float)jlimit(0.,1.,(top-(filterBypassed?0.:double(values[i])))/(top-bottom));
+            if(i==0)filterCurve.startNewSubPath(x,y);else filterCurve.lineTo(x,y);
+        }
+        repaint();
+    }
     Recall& owner;PanelArtwork& art;uint64 generation;String id;std::unique_ptr<Drawable> trace;
+    Path filterCurve;var displayedFilter;bool filterPhase=false,filterBypassed=false;
+    inline static const auto scannerWiringHint=String("Not connected");
+    var scannerInputs;double scannerPosition=0.;int scannerMissingInputs=0;bool scanner=false,scannerBypassed=false;
+    var warpPlot;
+    var dispersionCurve;bool dispersionBypassed=false;
+    var oscPlot;
+    var macroStatus;
+    String delayName;int delayHeads=1;double delayMs=0;
+    var satCurve;bool satBypassed=false;
+    var eqCurve;bool eqBypassed=false;
+    var reverbCurve;bool reverbBypassed=false;
     std::array<ScopeWindow::Column,ScopeWindow::capacity> trail{};
     int head=0,filled=0;
     double lastRender=-1.e10,lastSignal=-1.e10;
     bool oscillator=false,showTrace=false;
-    bool sampler=false;String sampleName;double playhead=-1.;
+    bool sampler=false;String sampleName,filterStatus;double playhead=-1.;
     Label title;SurfaceButton button;bool held=false,bipolar=false,gate=false;double value=0;
+};
+
+class PresetsButton final : public TextButton {
+public:
+    static constexpr int iconOnlyWidth = 32;
+
+    explicit PresetsButton(PanelArtwork& skin) : TextButton("Presets"), artwork(skin) {}
+
+    int labelledWidth(int padding) const {
+        return iconSize + iconGap + textWidth() + 2 * padding;
+    }
+
+    void updateIcons() {
+        const auto ink = findColour(textColourOffId);
+        const auto selectedInk = findColour(textColourOnId);
+        if (!icon || iconInk != ink) {
+            icon = drawIcon(ink);
+            iconInk = ink;
+        }
+        if (!selectedIcon || selectedIconInk != selectedInk) {
+            selectedIcon = drawIcon(selectedInk);
+            selectedIconInk = selectedInk;
+        }
+    }
+
+private:
+    int textWidth() const {
+        return (int) std::ceil(GlyphArrangement::getStringWidth(artwork.fonts->font(14.f), getButtonText()));
+    }
+
+    std::unique_ptr<Drawable> drawIcon(Colour ink) const {
+        const auto svg = String::fromUTF8(BinaryData::library_svg, BinaryData::library_svgSize);
+        return artwork.drawing(svg.replace("currentColor", "#" + ink.toDisplayString(false)));
+    }
+
+    void paintButton(Graphics& g, bool over, bool down) override {
+        const bool selected = getToggleState();
+        getLookAndFeel().drawButtonBackground(g, *this, findColour(selected ? buttonOnColourId : buttonColourId), over, down);
+        const int label = textWidth();
+        const bool showLabel = getWidth() >= iconSize + iconGap + label + 12;
+        const auto bounds = getLocalBounds().toFloat();
+        auto row = bounds.withSizeKeepingCentre((float)(showLabel ? iconSize + iconGap + label : iconSize), bounds.getHeight());
+        const auto iconBounds = row.removeFromLeft((float) iconSize).withSizeKeepingCentre((float) iconSize, (float) iconSize);
+        const float opacity = isEnabled() ? 1.f : .48f;
+        if (auto* image = selected ? selectedIcon.get() : icon.get())
+            image->draw(g, opacity, AffineTransform::scale(iconSize / 24.f).translated(iconBounds.getX(), iconBounds.getY()));
+        if (showLabel) {
+            row.removeFromLeft((float) iconGap);
+            g.setColour(findColour(selected ? textColourOnId : textColourOffId).withMultipliedAlpha(opacity));
+            g.setFont(artwork.fonts->font(14.f));
+            g.drawText(getButtonText(), row, Justification::centredLeft, false);
+        }
+    }
+
+    static constexpr int iconSize = 17, iconGap = 7;
+    PanelArtwork& artwork;
+    std::unique_ptr<Drawable> icon, selectedIcon;
+    Colour iconInk, selectedIconInk;
 };
 
 class RecallEditor final : public AudioProcessorEditor, private Timer {
@@ -1248,14 +1871,17 @@ public:
         setOpaque(true);
         dark=usesDarkPalette();
         theme = JSON::parse(String::fromUTF8(BinaryData::theme_json, BinaryData::theme_jsonSize));
-        presets.setButtonText(String::fromUTF8("Presets")); presets.setTitle(String::fromUTF8("Preset Library"));
+        presets.setTitle("Preset Library");
         presets.setTooltip(String::fromUTF8("Browse snapshots in the preset folder")); presets.setWantsKeyboardFocus(true);
         presets.setClickingTogglesState(true);
-        presets.onClick = [this] { showPresetBrowser(presets.getToggleState()); };
-        addAndMakeVisible(presets); addChildComponent(presetBrowser);
-        load.setButtonText("Load");load.setTitle("Load");load.setTooltip("Open a .vspst file");
-        load.onClick=[this]{presetBrowser.choosePresetFile();};
-        addChildComponent(load);
+        presets.onClick = [this] {
+            if (presetBrowser.canClose()) showPresetBrowser(presets.getToggleState());
+            else presets.setToggleState(true,dontSendNotification);
+        };
+        addAndMakeVisible(presets);
+        saveControl.onSave = [this](bool saveAs) { startApplicationSave(saveAs); };
+        saveControl.onOverlayChange = [this] { clipSharingan(); };
+        addAndMakeVisible(saveControl);
         snapshotToggle.setTitle("Snapshot");snapshotToggle.setEdgeIndent(6);
         snapshotToggle.setTooltip("Show or hide panel Snapshots");snapshotToggle.setClickingTogglesState(true);
         snapshotToggle.onClick=[this]{
@@ -1275,23 +1901,34 @@ public:
             b->onClick=[this,forward]{if(workspace)workspace->requestHistory(forward);};
             addChildComponent(*b);
         }
-        presetBrowser.onLoad = [this](const File& file) {
-            if (browsingInEditMode()) finishPresetSelection(file);
-            else loadSnapshot(file);
-        };
-        presetBrowser.onCreate=[this](const File& file,String& reviewed){
-            auto result=processor.createPreset(file,reviewed);
-            if (result.wasOk() && browsingInEditMode()) createdPreset=file;
+        presetBrowser.onNew = [this] { choosePreset({}, true); };
+        presetBrowser.onLoad = [this](const File& file) { choosePreset(file, false); };
+        presetBrowser.onEditContent = [this](const File& file) { choosePreset(file, true); };
+        presetBrowser.newPresetKind = processor.instrument ? PresetLibrary::Kind::instrument : PresetLibrary::Kind::effect;
+        presetBrowser.onCreate=[this](const File& file,const PresetLibrary::Metadata& metadata,String& reviewed){
+            const auto expected=pendingPresetSwitch ? pendingPresetSwitch->generation
+                : applicationSave ? applicationSave->generation : editGeneration;
+            auto result=processor.savePreset(file,&metadata,reviewed,expected);
+            if (result.wasOk() && browsingInEditMode()) { createdPreset=file; renamedPreset.clear(); }
+            if (result.wasOk() && applicationSave) showSavedPreset(metadata.name);
             return result;
+        };
+        presetBrowser.onSwitchAction=[this](PresetBrowser::SwitchAction action){ reviewPresetSwitch(action); };
+        presetBrowser.onMetadataSaved = [this](const File& file, const String& name) {
+            if (processor.renameLoadedPreset(file, name) && browsingInEditMode()) renamedPreset = name;
         };
         presetBrowser.onClose = [this] {
             if (browsingInEditMode()) finishPresetSelection({});
-            else showPresetBrowser(false);
+            else {
+                showPresetBrowser(false);
+                if (applicationSave && applicationSave->firstForm) finishApplicationSave();
+            }
         };
         addAndMakeVisible(list);
         edit.setTitle("Edit");
         edit.setTooltip("Edit");
         edit.onClick = [this] {
+            if (applicationSave || !presetBrowser.canClose()) return;
             if (browsingInEditMode()) { finishPresetSelection({}); return; }
             if (exitPending) return;
             if (!processor.editorView.editing) {
@@ -1337,7 +1974,12 @@ public:
         } else refresh();
     }
     ~RecallEditor() override {
-        stopTimer();stopSharingan();
+        stopTimer();cancelPresetMirror();stopSharingan();
+        if (applicationSave) finishApplicationSave();
+        saveRoutingDialog = {};
+        savePathChooser.reset();
+        warmMirror.reset();
+        dismissPresetWindow(false);
         setConstrainer(freeWindowBounds);
         auto& view=processor.editorView;
         if (workspaceVisible || restoring) view.workspace=getLocalBounds().getBottomRight();
@@ -1350,6 +1992,18 @@ public:
         }
     }
     void parentSizeChanged() override { resized(); }
+    void visibilityChanged() override {
+        if (isShowing()) return;
+        if (isPresetWindowOpen()) {
+            if (browsingInEditMode()) finishPresetSelection({},false);
+            else dismissPresetWindow(false);
+        }
+        if (applicationSave) {
+            finishApplicationSave();
+            saveRoutingDialog = {};
+            savePathChooser.reset();
+        }
+    }
     void parentHierarchyChanged() override {
         AudioProcessorEditor::parentHierarchyChanged();
         auto* peer=getPeer();
@@ -1370,38 +2024,42 @@ public:
             visible=visible.getIntersection(getLocalArea(parent,parent->getLocalBounds()));
         auto bounds = visible.reduced(margin);
         auto bar = bounds.removeFromTop(barHeight);
-        const int loadWidth=54;
         const int snapshotWidth=32;
-        const bool compact = bar.getWidth() < 230+(mode.isVisible()?102:0)+(snapshotToggle.isVisible()?snapshotWidth+6:0)+(load.isVisible()?loadWidth+6:0);
+        const int snapshotSpace=snapshotToggle.isVisible()?snapshotWidth+6:0;
+        const int saveWidth=saveControl.isVisible()?SnapshotSaveControl::buttonWidth+6:0;
+        const int editWidth=116;
+        const int fullPresetsWidth=presets.isVisible()?presets.labelledWidth(11):0;
+        const bool compact = bar.getWidth() < 32+6+editWidth+6+fullPresetsWidth+saveWidth+snapshotSpace+(mode.isVisible()?102:0);
+        const int modeWidth=compact?56:96;
         bypass.setBounds(bar.removeFromLeft(32));
         bar.removeFromLeft(6);
         const bool editing=processor.editorView.editing;
-        edit.setButtonText(browsingInEditMode() ? "Back to Edit Mode" : editing ? "Back" : "Edit");
-        edit.setBounds(bar.removeFromLeft(editing ? 130 : compact ? 80 : 116));
+        edit.setButtonText(editing ? "Back" : "Edit");
+        edit.setBounds(bar.removeFromLeft(editing ? 130 : compact ? 80 : editWidth));
         bar.removeFromLeft(6);
         for(auto* b:{&undo,&redo}){
-            b->setVisible(workspaceVisible && editing && !browsingInEditMode());
+            b->setVisible(workspaceVisible && editing);
             if(b->isVisible()){b->setBounds(bar.removeFromLeft(32));bar.removeFromLeft(4);}
         }
-        if (presets.isVisible()) presets.setBounds(bar.removeFromRight(compact ? 54 : 70));
-        if (load.isVisible()) {
-            if (presets.isVisible()) bar.removeFromRight(6);
-            load.setBounds(bar.removeFromRight(loadWidth));
+        if (saveControl.isVisible()) {
+            saveControl.placeAt(bar.removeFromRight(SnapshotSaveControl::buttonWidth));
+            bar.removeFromRight(6);
+        }
+        if (presets.isVisible()) {
+            const int labelled=compact?presets.labelledWidth(6):fullPresetsWidth;
+            const int available=bar.getWidth()-snapshotSpace-(mode.isVisible()?modeWidth+6:0);
+            presets.setBounds(bar.removeFromRight(available>=labelled?labelled:PresetsButton::iconOnlyWidth));
         }
         if(snapshotToggle.isVisible()){bar.removeFromRight(6);snapshotToggle.setBounds(bar.removeFromRight(snapshotWidth));}
         if (mode.isVisible()) {
             bar.removeFromRight(6);
             mode.setButtonText(showMods ? "Panel" : compact ? "Mods" : "Modulators");
-            mode.setBounds(bar.removeFromRight(compact ? 56 : 96));
+            mode.setBounds(bar.removeFromRight(modeWidth));
         }
         bounds.removeFromTop(barGap);
         if (workspace) workspace->setBounds(bounds);
-        if (workspaceVisible) {
-            if (browsingInEditMode()) presetBrowser.setBounds(bounds);
-            return;
-        }
+        if (workspaceVisible) return;
         errorMessage.setBounds(bounds.removeFromTop(errorRowHeight()));
-        presetBrowser.setBounds(bounds);
         if(snapshotPanel.isVisible()){
             auto drawer=visible.reduced(panelEdge);drawer.removeFromTop(panelChrome().getTop()-panelEdge);
             snapshotPanel.setBounds(drawer.removeFromLeft(drawerSpace-panelEdge));
@@ -1425,59 +2083,284 @@ public:
         if (dark) {
             const auto bar = getLocalBounds().withHeight(margin+barHeight+barGap).reduced(5,4);
             artwork.relief(g,bar.toFloat(),9.f,colour("surfaceBase"),colour("chrome"),false);
-            if (!workspaceVisible && !restoring && !presetBrowser.isVisible()) artwork.well(g,performanceBackground().toFloat());
+            if (!workspaceVisible && !restoring) artwork.well(g,performanceBackground().toFloat());
         } else if (panel.isVisible()) {
             g.setColour(colour("canvas")); g.fillRect(performanceBackground());
         }
     }
+    bool keyPressed(const KeyPress& key) override {
+        const auto mods = key.getModifiers().getRawFlags();
+        const auto code = key.getKeyCode();
+        constexpr int saveModifiers=ModifierKeys::ctrlModifier, copyModifiers=ModifierKeys::ctrlModifier|ModifierKeys::shiftModifier;
+        if (processor.editorView.editing || (mods!=saveModifiers && mods!=copyModifiers)
+            || (code != 'S' && code != 's'))
+            return AudioProcessorEditor::keyPressed(key);
+        if (!saveKeyHeld) {
+            saveKeyHeld = KeyPress::isKeyCurrentlyDown('S');
+            startApplicationSave(mods==copyModifiers);
+        }
+        return true;
+    }
+    bool keyStateChanged(bool isKeyDown) override {
+        if (!isKeyDown && !KeyPress::isKeyCurrentlyDown('S')) saveKeyHeld = false;
+        return AudioProcessorEditor::keyStateChanged(isKeyDown);
+    }
+    void focusOfChildComponentChanged(FocusChangeType cause) override {
+        if (!hasKeyboardFocus(true)) saveKeyHeld = false;
+        AudioProcessorEditor::focusOfChildComponentChanged(cause);
+    }
 private:
-    bool browsingInEditMode() const { return workspaceVisible && presetBrowser.isVisible(); }
-    void beginPresetSelection() {
+    struct ApplicationSave {
+        uint64 generation;
+        bool saveAs;
+        File target{};
+        String reviewedRouting{};
+        bool firstForm=false;
+    };
+    void startApplicationSave(bool saveAs) {
+        if (processor.editorView.editing || applicationSave || presetMirror || pendingPresetSwitch || !presetBrowser.canClose())
+            return;
+        {
+            const ScopedLock guard(processor.control);
+            applicationSave.emplace(ApplicationSave{processor.generation,saveAs});
+        }
+        showPresetBrowser(false,false);
+        saveControl.setEnabled(false);
+        presets.setEnabled(false);
+        continueApplicationSave();
+    }
+    void finishApplicationSave() {
+        if (applicationSave->firstForm) presetBrowser.endNewPresetForm();
+        applicationSave.reset();
+        saveControl.setEnabled(true);
+        presets.setEnabled(true);
+    }
+    void applicationSaveFailed(const String& message) {
+        finishApplicationSave();
+        saveControl.showFeedback(message,true);
+    }
+    void showSavedPreset(const String& name) {
+        saveControl.showFeedback(String::fromUTF8(u8"Saved “") + name + String::fromUTF8(u8"”."));
+    }
+    void continueApplicationSave() {
+        auto& request = *applicationSave;
+        File source;
+        String title, failure;
+        var check;
+        {
+            const ScopedLock guard(processor.control);
+            if (request.generation!=processor.generation) failure="The current effect chain has changed. Choose Save again.";
+            else if (processor.unresolvedProject) failure=processor.error;
+            else {
+                source=processor.sourceFile;
+                title=processor.name;
+                check=processor.chain.exportConnections();
+            }
+        }
+        if (failure.isNotEmpty()) { applicationSaveFailed(failure); return; }
+        const auto issues = routingWarningSignature(check["issues"]);
+        if ((bool)check["blocked"] || (check["issues"].size()>0 && request.reviewedRouting!=issues)) {
+            reviewApplicationSave(check, issues);
+            return;
+        }
+        if (source==File()) {
+            request.firstForm=true;
+            presetBrowser.setCurrentFile(source);
+            if (presentPresetWindow(true)) presetBrowser.openNewPresetForm(request.reviewedRouting);
+            else finishApplicationSave();
+            return;
+        }
+        if (request.saveAs && request.target==File()) {
+            chooseApplicationSavePath(source, title);
+            return;
+        }
+        const auto target=request.target==File()?source:request.target;
+        const auto savedTitle=target==source?title:target.getFileNameWithoutExtension();
+        const auto result=processor.savePreset(target,nullptr,request.reviewedRouting,request.generation);
+        if (result.failed()) { applicationSaveFailed(result.getErrorMessage()); return; }
+        presetLibrary->refresh();
+        finishApplicationSave();
+        showSavedPreset(savedTitle);
+    }
+    void chooseApplicationSavePath(const File& source, const String& title) {
+        const auto suggested=File::createLegalFileName(title).trim();
+        const auto start=source.getSiblingFile((suggested.isNotEmpty()?suggested:source.getFileNameWithoutExtension())+".vspst");
+        savePathChooser=std::make_unique<FileChooser>("Save Snapshot As", start, "*.vspst", true, false, this);
+        Component::SafePointer<RecallEditor> safe(this);
+        savePathChooser->launchAsync(FileBrowserComponent::saveMode | FileBrowserComponent::canSelectFiles | FileBrowserComponent::warnAboutOverwriting,
+            [safe](const FileChooser& chooser) {
+                if (!safe || !safe->applicationSave) return;
+                const auto picked=chooser.getResult();
+                if (picked==File()) { safe->finishApplicationSave(); return; }
+                if (!picked.hasFileExtension(".vspst")) { safe->applicationSaveFailed("Choose a .vspst file."); return; }
+                safe->applicationSave->target=picked;
+                safe->continueApplicationSave();
+            });
+    }
+    void reviewApplicationSave(const var& check, const String& signature) {
+        const bool blocked=check["blocked"];
+        String message=blocked?"No audio source is connected to OUT.":"OUT is connected. Check the unconnected ports before saving.";
+        const auto& issues=check["issues"];
+        for (int i=0;i<jmin(issues.size(),4);++i) {
+            const auto port=issues[i]["port"].toString();
+            const auto label=port=="midi"?"MIDI Input":port=="input"?"Audio Input":"Audio Output";
+            message += "\n" + issues[i]["label"].toString() + "  ·  " + label;
+        }
+        if (issues.size()>4) message += "\nOpen Routing to review the remaining ports.";
+        auto options=MessageBoxOptions().withIconType(blocked?MessageBoxIconType::WarningIcon:MessageBoxIconType::InfoIcon)
+            .withTitle(blocked?"Could Not Save Snapshot":"Check Routing Before Saving").withMessage(message)
+            .withAssociatedComponent(&saveControl).withButton("Review Connections");
+        if (!blocked) options=options.withButton("Save Anyway");
+        Component::SafePointer<RecallEditor> safe(this);
+        saveRoutingDialog=AlertWindow::showScopedAsync(options.withButton("Cancel"), [safe,blocked,issue=issues[0],signature](int result) {
+            if (!safe || !safe->applicationSave) return;
+            if (result==2 && !blocked) {
+                safe->applicationSave->reviewedRouting=signature;
+                safe->continueApplicationSave();
+                return;
+            }
+            safe->finishApplicationSave();
+            if (result==1) {
+                safe->pendingRoutingReview=object({{"issue",issue},{"blocked",blocked}});
+                safe->enterEditMode();
+            }
+        });
+    }
+    bool browsingInEditMode() const { return selectingPreset; }
+    bool isPresetWindowOpen() const { return presetWindow && presetWindow->isVisible(); }
+    bool presentPresetWindow(bool activate) {
+        if (!getPeer() || !isShowing()) return false;
+        if (!presetWindow) presetWindow=std::make_unique<PresetBrowserWindow>(presetBrowser,artwork);
+        const bool shown=presetWindow->showFor(*this,activate);
+        if(shown && !processor.editorView.editing && !applicationSave) warmSharingan();
+        return shown;
+    }
+    void dismissPresetWindow(bool returnFocus) {
+        if (isPresetWindowOpen()) presetWindow->dismiss(returnFocus);
+    }
+    void beginPresetSelection(std::optional<String> acceptedRoutingWarnings = {}) {
         require(workspaceVisible && !exitPending && !browsingInEditMode(), "The editing workspace is unavailable.");
-        chosenPreset=File(); createdPreset=File();
-        workspace->setVisible(false);
+        chosenPreset=File(); createdPreset=File(); newPresetRequested=false; renamedPreset.clear();
         presetBrowser.setCurrentFile(processor.sourceFile);
-        presetBrowser.setEnabled(true); presetBrowser.setVisible(true);
-        load.setEnabled(true); load.setVisible(true);
-        edit.setTitle("Back to Edit Mode"); edit.setTooltip("Back to Edit Mode");
-        resized(); presetBrowser.opened();
+        selectingPreset=true;
+        // Return the bridge's synchronous IPC reply before creating or activating another HWND.
+        const auto session=sessionNumber;
+        Component::SafePointer<RecallEditor> safe(this);
+        MessageManager::callAsync([safe,session,acceptedRoutingWarnings=std::move(acceptedRoutingWarnings)] {
+            if (!safe || safe->sessionNumber!=session || !safe->selectingPreset) return;
+            if (!safe->presentPresetWindow(true)) safe->finishPresetSelection({});
+            else if (acceptedRoutingWarnings) safe->presetBrowser.openNewPresetForm(*acceptedRoutingWarnings);
+        });
     }
-    void finishPresetSelection(const File& file) {
+    void finishPresetSelection(const File& file, bool returnFocus=true) {
         chosenPreset=file;
-        presetBrowser.setVisible(false); presetBrowser.setEnabled(false);
-        load.setVisible(false); load.setEnabled(false);
-        edit.setTitle("Back"); edit.setTooltip("Back");
-        resized(); workspace->setVisible(true);
-        workspace->presetBrowserClosed();
+        selectingPreset=false;
+        dismissPresetWindow(returnFocus);
+        if (workspace) workspace->presetBrowserClosed();
     }
-    void showPresetBrowser(bool show) {
+    void showPresetBrowser(bool show, bool activate=true) {
         processor.editorView.presetBrowserOpen=show;
-        presetBrowser.setVisible(show); presets.setToggleState(show,dontSendNotification);
-        updatePageVisibility(); updateWindowFit(); resized();
-        if (show) presetBrowser.opened();
+        presets.setToggleState(show,dontSendNotification);
+        if (show) presentPresetWindow(activate);
         else {
-            if (isShowing()) presets.grabKeyboardFocus();
+            pendingPresetSwitch.reset();
+            presetBrowser.endSwitchReview();
+            dismissPresetWindow(activate);
         }
     }
-    void loadSnapshot(const File& file) {
+    struct PresetSwitch {
+        File target;
+        uint64 generation;
+        bool edit;
+        String reviewedRouting;
+    };
+    struct PresetMirror {
+        std::unique_ptr<EmbeddedEditor> view;
+        uint64 generation=0,session=0;
+        double deadline=0.;
+    };
+    void choosePreset(const File& file, bool editContent) {
+        const bool startingNew=file==File();
+        bool isCurrent, dirty, canSave;
+        uint64 generation;
+        String title;
+        File source;
+        {
+            const ScopedLock guard(processor.control);
+            processor.flushAutomation();
+            source=processor.sourceFile;
+            isCurrent=!startingNew && source==file;
+            dirty=processor.hasUnsavedChanges();
+            canSave=source!=File() && processor.sourceRevision.isNotEmpty();
+            generation=processor.generation;
+            title=processor.name;
+        }
+        if (browsingInEditMode()) {
+            newPresetRequested=startingNew;
+            finishPresetSelection(editContent && isCurrent ? File{} : file);
+        } else if (editContent && isCurrent) {
+            enterEditMode();
+        } else if (dirty) {
+            pendingPresetSwitch=PresetSwitch{file,generation,editContent,{}};
+            presetBrowser.reviewSwitch(title,source,file,canSave);
+        } else openPresetTarget(file,generation,false,editContent);
+    }
+    void reviewPresetSwitch(PresetBrowser::SwitchAction action) {
+        using Action = PresetBrowser::SwitchAction;
+        if (!pendingPresetSwitch) return;
+        if (action==Action::cancel) { pendingPresetSwitch.reset(); return; }
+        if (action==Action::save) {
+            auto result=processor.savePreset({},nullptr,pendingPresetSwitch->reviewedRouting,pendingPresetSwitch->generation);
+            if (result.failed()) { presetBrowser.showError(result.getErrorMessage()); return; }
+        }
+        const auto request=std::exchange(pendingPresetSwitch,std::nullopt);
+        if (!request) return;
+        presetBrowser.endSwitchReview();
+        openPresetTarget(request->target,request->generation,action==Action::discard,request->edit);
+    }
+    void openPresetTarget(const File& file, uint64 generation, bool discardEdits, bool editContent) {
+        if (file != File()) {
+            if (loadSnapshot(file,generation,discardEdits,editContent) && editContent) enterEditMode();
+            return;
+        }
+        try {
+            const ScopedLock guard(processor.control);
+            processor.flushAutomation();
+            require(processor.generation==generation,"The current effect chain has changed. Choose New again.");
+            require(discardEdits || !processor.hasUnsavedChanges(),"The current effect chain has new edits. Choose New again.");
+            processor.newPresetDraft();
+        } catch (const std::exception& ex) {
+            presetBrowser.showError(String::fromUTF8(ex.what()));
+            return;
+        }
+        enterEditMode();
+    }
+    bool loadSnapshot(const File& file, uint64 generation, bool discardEdits, bool editContent) {
         editorError.clear();
-        const bool wasBrowsing=presetBrowser.isVisible();
-        const bool loaded = processor.loadFile(file);
+        const bool wasBrowsing=isPresetWindowOpen();
+        const bool loaded = processor.loadFile(file,generation,discardEdits);
+        if (loaded) {
+            if(wasBrowsing && !editContent && preparePresetMirror())return true;
+            cancelPresetMirror();
+            if(wasBrowsing)showPresetBrowser(false);
+        }
         refresh();
-        if (loaded && wasBrowsing) showPresetBrowser(false);
+        if (!loaded && wasBrowsing) {
+            const ScopedLock guard(processor.control);
+            presetBrowser.showError(processor.error);
+        }
+        return loaded;
     }
     enum class ContentPage { empty, panel, modulators };
     void updatePageVisibility() {
-        const bool browsing = presetBrowser.isVisible();
-        load.setVisible(browsing&&!processor.editorView.editing);
-        mode.setVisible(hasBothPages && !browsing);
-        snapshotToggle.setVisible(!browsing && !processor.editorView.editing);
+        mode.setVisible(hasBothPages);
+        snapshotToggle.setVisible(!processor.editorView.editing);
         snapshotToggle.setToggleState(processor.snapshotsOpen.load(),dontSendNotification);
         snapshotPanel.setVisible(snapshotToggle.isVisible() && snapshotToggle.getToggleState());
         if(snapshotPanel.isVisible())snapshotPanel.sync();
-        panel.setVisible(!browsing && contentPage == ContentPage::panel);
-        viewport.setVisible(!browsing && contentPage == ContentPage::modulators);
-        list.setVisible(!browsing && contentPage == ContentPage::empty);
+        panel.setVisible(contentPage == ContentPage::panel);
+        viewport.setVisible(contentPage == ContentPage::modulators);
+        list.setVisible(contentPage == ContentPage::empty);
         startTimerHz(panel.isVisible() || viewport.isVisible() ? 25 : 4);
     }
     Point<int> defaultEditSize() const {
@@ -1486,39 +2369,172 @@ private:
         const auto available=display ? getLocalArea(nullptr,display->userArea.reduced(16,32)) : Rectangle<int>(1240,820);
         return {jlimit(430,1240,available.getWidth()),jlimit(280,820,available.getHeight())};
     }
-    void stopSharingan(){
-        if(!sharingan)return;
-        sharingan->disconnect();sharingan.reset();
+    void clearSharinganEditors(){
         const ScopedLock lock(processor.control);
         processor.studio->run(object({{"cmd","canvasEditors"},{"enabled",false}}));
     }
+    void stopSharingan(){
+        if(!sharingan)return;
+        sharingan->disconnect();sharingan.reset();
+        mirrorDeadline=0.;
+        clearSharinganEditors();
+    }
+    bool isCurrentMirror(uint64 session) const {
+        if(processor.editorView.editing)return false;
+        if(presetMirror && session==presetMirror->session)return presetMirror->generation==processor.generation;
+        return sharingan && session==mirrorSession && mirrorGeneration==processor.generation;
+    }
+    std::unique_ptr<EmbeddedEditor> createSharingan(uint64 session){
+        auto view=std::make_unique<EmbeddedEditor>([this,session](const var& req)->var{
+            const auto cmd=req["cmd"].toString();
+            if(cmd=="appearance")return object({{"mode",appearance->current()},{"dark",usesDarkPalette()},{"gpu",appearance->gpuEnabled()}});
+            const ScopedLock guard(processor.control);
+            if(cmd=="editorBoot")return object({{"active",isCurrentMirror(session)},{"sharingan",true},{"dark",usesDarkPalette()}});
+            if(cmd=="editorPresented" || cmd=="editorError"){
+                Component::SafePointer<RecallEditor> safe(this);
+                const auto failed=cmd=="editorError";
+                const auto message=req["message"].toString();
+                MessageManager::callAsync([safe,session,failed,message]{
+                    if(!safe)return;
+                    const ScopedLock lock(safe->processor.control);
+                    if(safe->isCurrentMirror(session)){
+                        if(safe->presetMirror && session==safe->presetMirror->session)safe->finishPresetMirror(!failed,message);
+                        else if(failed)safe->failSharingan(message);
+                        else safe->presentSharingan();
+                    }else if(failed && safe->warmMirror && session==safe->warmMirrorSession){
+                        safe->warmMirror.reset();
+                    }
+                });
+                return {};
+            }
+            // Requests already queued by the displayed frame must leave its picture and the new graph alone.
+            if(presetMirror && sharingan && session==mirrorSession)return {};
+            require(isCurrentMirror(session),"Sharingan source changed.");
+            static const StringArray allowed{"chain","patch","parameters","editContext","floatingEditors","editPatch","bypass","modGate","importSample","importImage","imagePreview","importOperatorBank","importStrataWave","strikePatchModule","drawPatchModule","snapSample","stopSample","graphStatus","canvasEditors","canvasEditorStatus"};
+            require(allowed.contains(cmd),"Unavailable Sharingan command.");
+            return processor.editCommand(req);
+        });
+        panel.addChildComponent(*view);
+        view->setBounds(mirrorBounds.isEmpty()?panel.getLocalBounds():mirrorBounds);
+        view->start(Chain::bridgeModule().getChildFile("Contents/Resources/Editor/RigLoom Editor.exe"),colour("canvas"));
+        return view;
+    }
+    void warmSharingan(){
+        if(presetMirror || (warmMirror && warmMirror->running()))return;
+        warmMirror.reset();
+        warmMirrorSession=++mirrorSequence;
+        try{warmMirror=createSharingan(warmMirrorSession);}
+        catch(const std::exception&){ /* Retry on actual preset load. */ }
+    }
+    std::unique_ptr<EmbeddedEditor> takeSharingan(uint64& session) {
+        if(warmMirror && warmMirror->running()){
+            session=warmMirrorSession;
+            return std::move(warmMirror);
+        }
+        warmMirror.reset();
+        session=++mirrorSequence;
+        return createSharingan(session);
+    }
+    static Rectangle<int> mirrorCardBounds(const var& mirror) {
+        const auto& r=mirror["bounds"];
+        return {(int)r["x"],(int)r["y"],(int)r["width"],(int)r["height"]};
+    }
+    bool preparePresetMirror() {
+        if(!isShowing() || !getPeer() || processor.editorView.editing)return false;
+        const ScopedLock lock(processor.control);
+        const auto patch=processor.chain.patch();
+        Rectangle<int> extent;
+        if(const auto* mirrors=patch["mirrors"].getArray())
+            for(const auto& mirror:*mirrors)extent=extent.getUnion(mirrorCardBounds(mirror));
+        if(extent.isEmpty())return false;
+
+        if(sharingan)sharingan->suspendInput();
+        if(sharingan || presetMirror)clearSharinganEditors();
+        auto& next=presetMirror.emplace();
+        next.generation=processor.generation;
+        try {
+            next.view=takeSharingan(next.session);
+            next.view->setBounds(extent.withZeroOrigin());
+            next.view->activate({extent.getWidth(),extent.getHeight()});
+            next.deadline=Time::getMillisecondCounterHiRes()+editorStartupTimeout;
+            startTimerHz(25);
+        }catch(const std::exception& e){finishPresetMirror(false,String::fromUTF8(e.what()));}
+        return true;
+    }
+    void cancelPresetMirror() {
+        if(!presetMirror)return;
+        presetMirror.reset();
+        clearSharinganEditors();
+    }
+    void finishPresetMirror(bool ready,const String& message={}) {
+        auto next=std::move(*presetMirror);
+        presetMirror.reset();
+        auto previous=std::move(sharingan);
+        if(previous)previous->disconnect();
+        mirrorGeneration=next.generation;
+        mirrorSession=next.session;
+        mirrorFailed=!ready;
+        mirrorError=ready?String():sharinganError(message);
+        mirrorDeadline=0.;
+        if(ready)sharingan=std::move(next.view);
+        else{
+            next.view.reset();
+            clearSharinganEditors();
+        }
+        // Rebuild and reveal in one message-loop turn while the previous frame can still cover the panel.
+        refresh(std::nullopt, false);
+        if(sharingan)presentSharingan();
+        previous.reset();
+        if(isPresetWindowOpen() && presetBrowser.canClose())showPresetBrowser(false);
+    }
+    void presentSharingan(){
+        if(!panel.isShowing() || mirrorCards.empty())return;
+        sharingan->setVisible(true);
+        sharingan->updateHWNDBounds();
+        clipSharingan();
+        mirrorDeadline=0.;
+    }
+    void clipSharingan() {
+        if (!sharingan) return;
+        const auto bounds=saveControl.overlayBounds();
+        if (bounds.isEmpty()) { sharingan->clipToCards(mirrorCards); return; }
+        RectangleList<int> visible;
+        for (const auto& card:mirrorCards) visible.addWithoutMerging(card);
+        visible.subtract(sharingan->getLocalArea(&saveControl,bounds));
+        sharingan->clipToCards(std::vector<Rectangle<int>>(visible.begin(),visible.end()));
+    }
+    static String sharinganError(const String& message) {
+        return message.isNotEmpty()?message:String("Sharingan could not open. Reload the preset to try again.");
+    }
+    void failSharingan(const String& message){
+        mirrorFailed=true;
+        mirrorError=sharinganError(message);
+        stopSharingan();
+        refresh();
+    }
     void syncSharingan(){
         if(mirrorCards.empty() || !panel.isShowing() || processor.editorView.editing || !getPeer()){
-            stopSharingan();return;
+            stopSharingan();
+            if(!isPresetWindowOpen())warmMirror.reset();
+            return;
         }
-        if(sharingan && mirrorGeneration!=processor.generation)stopSharingan();
-        if(!sharingan){
-            if(mirrorFailed)return;
-            mirrorGeneration=processor.generation;
-            sharingan=std::make_unique<EmbeddedEditor>([this](const var& req)->var{
-                const auto cmd=req["cmd"].toString();
-                if(cmd=="appearance")return object({{"mode",appearance->current()},{"dark",usesDarkPalette()},{"gpu",appearance->gpuEnabled()}});
-                if(cmd=="editorBoot")return object({{"active",true},{"sharingan",true},{"dark",usesDarkPalette()}});
-                if(cmd=="editorPresented")return {};
-                if(cmd=="editorError"){editorError=req["message"].toString();mirrorFailed=true;return {};}
-                const ScopedLock guard(processor.control);
-                require(!processor.editorView.editing && mirrorGeneration==processor.generation,"Sharingan source changed.");
-                static const StringArray allowed{"chain","patch","parameters","editContext","floatingEditors","editPatch","bypass","modGate","importSample","snapSample","stopSample","graphStatus","canvasEditors","canvasEditorStatus"};
-                require(allowed.contains(cmd),"Unavailable Sharingan command.");
-                return processor.editCommand(req);
-            });
-            panel.addAndMakeVisible(*sharingan);
-            sharingan->setBounds(mirrorBounds);
-            try{sharingan->start(Chain::bridgeModule().getChildFile("Contents/Resources/Editor/RigLoom Editor.exe"),colour("canvas"));}
-            catch(const std::exception& e){editorError=String::fromUTF8(e.what());mirrorFailed=true;stopSharingan();refresh();return;}
+        if(sharingan && mirrorGeneration!=viewGeneration)stopSharingan();
+        if(!sharingan && !mirrorFailed){
+            mirrorGeneration=viewGeneration;
+            try {
+                sharingan=takeSharingan(mirrorSession);
+                sharingan->setBounds(mirrorBounds);
+                sharingan->activate({mirrorBounds.getWidth(),mirrorBounds.getHeight()});
+                mirrorDeadline=Time::getMillisecondCounterHiRes()+editorStartupTimeout;
+            }catch(const std::exception& e){failSharingan(String::fromUTF8(e.what()));return;}
         }
-        if(!sharingan->running()||mirrorFailed){mirrorFailed=true;stopSharingan();return;}
-        sharingan->setBounds(mirrorBounds);sharingan->clipToCards(mirrorCards);
+        if(!isPresetWindowOpen())warmMirror.reset();
+        if(!sharingan)return;
+        if(!sharingan->running() || (mirrorDeadline>0. && Time::getMillisecondCounterHiRes()>=mirrorDeadline)){
+            failSharingan({});return;
+        }
+        sharingan->setBounds(mirrorBounds);
+        clipSharingan();
     }
     void ensureWorkspace() {
         if (workspace) return;
@@ -1544,6 +2560,10 @@ private:
                 return object({{"active",processor.editorView.editing},{"dark",usesDarkPalette()}});
             }
             if (cmd=="editorPresented" || cmd=="exitEdit" || cmd=="editorError") {
+                if (cmd=="exitEdit" && (bool)request["editorStateChanged"] && processor.generation==editGeneration) {
+                    processor.presetEdited=processor.controlsEdited=true;
+                    processor.updateHostDisplay(AudioProcessor::ChangeDetails().withNonParameterStateChanged(true));
+                }
                 const auto message=request["message"].toString();
                 Component::SafePointer<RecallEditor> safe(this);
                 MessageManager::callAsync([safe,session,cmd,message] {
@@ -1558,8 +2578,17 @@ private:
             }
             require(processor.editorView.editing && processor.generation==editGeneration,"The edit session has closed.");
             if (cmd=="browsePresets") { beginPresetSelection(); return {}; }
-            if (cmd=="presetChoice") return object({{"selected",chosenPreset.getFullPathName()},{"created",createdPreset.getFullPathName()}});
-            auto result=processor.editCommand(request);
+            if (cmd=="saveNewPreset") {
+                require(processor.sourceFile==File(),"The current preset has already been saved.");
+                beginPresetSelection(routingWarningSignature(request["acceptedWarnings"]));
+                return {};
+            }
+            if (cmd=="presetChoice") return object({{"selected",chosenPreset.getFullPathName()},{"created",createdPreset.getFullPathName()},
+                {"createdRevision",createdPreset==processor.sourceFile?processor.sourceRevision:String{}},
+                {"createdDirty",processor.hasUnsavedChanges()},{"renamed",renamedPreset},{"newDraft",newPresetRequested}});
+            auto result=cmd=="newPresetDraft"?processor.newPresetDraft():processor.editCommand(request);
+            if (cmd=="editContext" && pendingRoutingReview.isObject())
+                result.getDynamicObject()->setProperty("routingReview",std::exchange(pendingRoutingReview,var{}));
             undo.setEnabled(!processor.undoSteps.empty());redo.setEnabled(!processor.redoSteps.empty());
             editGeneration=processor.generation;
             return result;
@@ -1573,7 +2602,8 @@ private:
         auto& view=processor.editorView;
         if (!view.editing) view.application=suspendedPanelSize.value_or(getLocalBounds().getBottomRight());
         suspendedPanelSize.reset();setConstrainer(freeWindowBounds);
-        stopSharingan();mirrorFailed=false;
+        showPresetBrowser(false,false);
+        cancelPresetMirror();stopSharingan();warmMirror.reset();mirrorFailed=false;mirrorError.clear();
         view.editing=true;
         processor.morphing=false;
         snapshotToggle.setEnabled(false);snapshotPanel.setEnabled(false);
@@ -1586,9 +2616,11 @@ private:
             openingSize=getLocalBounds().getBottomRight();
             const auto size=restoring ? openingSize : view.workspace.value_or(defaultEditSize());
             workspace->activate({size.x-2*margin,size.y-2*margin-barHeight-barGap});
+            workspaceDeadline=Time::getMillisecondCounterHiRes()+editorStartupTimeout;
             edit.setTitle("Back"); edit.setTooltip("Back");
-            presets.setEnabled(false); load.setEnabled(false); mode.setEnabled(false);
-            panel.setEnabled(false); viewport.setEnabled(false); presetBrowser.setEnabled(false);
+            presets.setEnabled(false); mode.setEnabled(false);
+            saveControl.setEnabled(false);
+            panel.setEnabled(false); viewport.setEnabled(false);
             resized(); startTimerHz(25);
         } catch(const std::exception& e) {
             editorError=String::fromUTF8(e.what());
@@ -1596,10 +2628,10 @@ private:
         }
     }
     void hideApplication() {
-        for(Component* c : std::initializer_list<Component*>{&panel,&viewport,&list,&mode,&presets,&load,&presetBrowser,&errorMessage,&snapshotToggle,&snapshotPanel}) c->setVisible(false);
+        for(Component* c : std::initializer_list<Component*>{&panel,&viewport,&list,&mode,&presets,&saveControl,&errorMessage,&snapshotToggle,&snapshotPanel}) c->setVisible(false);
     }
     void presentWorkspace() {
-        if (!processor.editorView.editing || workspaceVisible || exitPending) return;
+        if (!processor.editorView.editing || workspaceVisible || exitPending || editGeneration!=processor.generation) return;
         workspaceVisible=true;
         const auto current=getLocalBounds().getBottomRight();
         const auto size=restoring || current!=openingSize ? current : processor.editorView.workspace.value_or(defaultEditSize());
@@ -1609,6 +2641,8 @@ private:
         setSize(size.x,size.y);
         resized();
         workspace->setVisible(true);
+        workspace->updateHWNDBounds();
+        workspaceDeadline=0.;
         { const ScopedLock lock(processor.control); processor.controlsEdited=true; }
         startTimerHz(4);
     }
@@ -1622,7 +2656,10 @@ private:
         const bool keepStartingShell=workspace && !shellReady && workspace->running() && editorError.isEmpty();
         warmAttempted=editorError.isNotEmpty();
         view.editing=false; restoring=false; exitPending=false; workspaceVisible=false;
-        view.presetBrowserOpen=false;
+        workspaceDeadline=0.;
+        selectingPreset=false;
+        pendingRoutingReview=var{};
+        showPresetBrowser(false,false);
         if (workspace && !keepStartingShell) {
             ++sessionNumber;
             workspace->disconnect();
@@ -1630,13 +2667,14 @@ private:
             processor.studio->closeViews();
             workspace.reset();
         }
-        presets.setEnabled(true); load.setEnabled(true); mode.setEnabled(true);
+        presets.setEnabled(true); mode.setEnabled(true);
         snapshotToggle.setEnabled(true);snapshotPanel.setEnabled(true);
-        panel.setEnabled(true); viewport.setEnabled(true); presetBrowser.setEnabled(true);
+        panel.setEnabled(true); viewport.setEnabled(true);
         edit.setEnabled(true);
         edit.setTitle("Edit"); edit.setTooltip("Edit");
-        presets.setToggleState(false,dontSendNotification); presetBrowser.setVisible(false);
         presets.setVisible(true);
+        saveControl.setEnabled(true);
+        saveControl.setVisible(true);
         if (view.application) fittedGeneration=processor.generation;
         refresh(restoreApp?view.application:std::nullopt);
     }
@@ -1671,7 +2709,7 @@ private:
         return {jmax(limits->getMinimumWidth(),available.getWidth()),jmax(limits->getMinimumHeight(),available.getHeight())};
     }
     void configurePanelBounds() {
-        const int toolbarWidth=2*margin+248+(hasBothPages?62:0);
+        const int toolbarWidth=2*margin+248+SnapshotSaveControl::buttonWidth+6+(hasBothPages?62:0);
         panelBounds.configure(panel.getLocalBounds().getBottomRight(),panelChrome(),toolbarWidth,availableWindowSize(),snapshotPanel.isVisible()?128:1);
         setConstrainer(&panelBounds);
     }
@@ -1697,16 +2735,28 @@ private:
         return RigLoomAppearance::usesDarkPalette(appearance->current(),Desktop::getInstance().isDarkModeActive());
     }
     void timerCallback() override {
-        syncSharingan();
         const bool nextDark=usesDarkPalette();
         if (nextDark!=dark) {
             dark=nextDark;
-            if (workspaceVisible || restoring) {
+            if (workspaceVisible || restoring || presetMirror) {
                 artwork.theme=theme[dark ? "dark" : "light"];
                 applyChromeColours();
             } else refresh();
             if(sharingan)sharingan->applyTheme(dark,colour("canvas"));
+            if(warmMirror)warmMirror->applyTheme(dark,colour("canvas"));
+            if(presetMirror && presetMirror->view)presetMirror->view->applyTheme(dark,colour("canvas"));
             if (workspace) workspace->applyTheme(dark,colour("canvas"));
+        }
+        if(presetMirror){
+            const ScopedLock lock(processor.control);
+            if(!isShowing() || presetMirror->generation!=processor.generation){
+                cancelPresetMirror();
+                refresh();
+            }else if(presetMirror->view && (!presetMirror->view->running()
+                    || Time::getMillisecondCounterHiRes()>=presetMirror->deadline)){
+                finishPresetMirror(false);
+            }
+            return;
         }
         if (!workspace && getPeer() && isShowing()) {
             if (processor.editorView.editing) { enterEditMode(); return; }
@@ -1720,20 +2770,25 @@ private:
         }
         if (workspace && processor.editorView.editing) {
             const ScopedLock g(processor.control);
-            if (!workspace->running() || editGeneration!=processor.generation) {
-                if (!workspace->running()) editorError="The embedded editor stopped. Click Edit to retry.";
+            const bool stopped=!workspace->running();
+            const bool expired=workspaceDeadline>0. && Time::getMillisecondCounterHiRes()>=workspaceDeadline;
+            if (stopped || expired || editGeneration!=processor.generation) {
+                if(stopped)editorError="The editor has closed. Click Edit to reopen it.";
+                else if(expired)editorError="The editor took too long to start. Click Edit to try again.";
                 leaveEditMode();
             }
             return;
         }
         if(restoring)return;
         if (seen != processor.revision.load()) refresh();
+        else syncSharingan();
         if(provisionalSize && getPeer()!=nullptr){
             // The editor may be created before the host places it on its final display.
             const auto initial=*provisionalSize;
             provisionalSize.reset();
             if(getLocalBounds().getBottomRight()==initial && isPreferredPage())fitWindowToContent();
         }
+        if (presets.getToggleState() && !isPresetWindowOpen()) presentPresetWindow(false);
         if(panel.isVisible()){
             const ScopedTryLock lock(processor.control);
             if(lock.isLocked() && viewGeneration==processor.generation){
@@ -1747,11 +2802,12 @@ private:
         }
         if(snapshotPanel.isVisible())snapshotPanel.sync();
         if(metered && panel.isVisible()){
-            const auto readings=processor.chain.panelMeters();
+            const auto readings=hasPanelComponents?processor.panelReadings(true):processor.chain.panelMeters();
             for(const auto& w:widgets){
                 if(auto* c=dynamic_cast<SurfaceControl*>(w.get()))c->updateMeter(readings);
                 else if(auto* group=dynamic_cast<SurfaceControlGroup*>(w.get()))group->updateMeter(readings);
                 else if(auto* a=dynamic_cast<SurfaceAnalyzer*>(w.get()))a->update(readings);
+                else if(auto* item=dynamic_cast<SurfacePanelWidget*>(w.get()))item->update(readings);
             }
         }
         if(viewport.isVisible()){
@@ -1764,8 +2820,8 @@ private:
         fittedGeneration=viewGeneration;
         fitWindowToContent();
     }
-    void refresh(std::optional<Point<int>> restoreSize=std::nullopt) {
-        const bool wasBrowsing=presetBrowser.isVisible();
+    void refresh(std::optional<Point<int>> restoreSize=std::nullopt, bool dismissBrowser=true) {
+        if(presetMirror)return;
         {
             const ScopedLock lock(processor.control);
             rebuildContent();
@@ -1774,7 +2830,8 @@ private:
         if(snapshotPanel.isVisible())snapshotPanel.sync(true);
         updateWindowFit(restoreSize);
         resized();
-        if (!wasBrowsing && presetBrowser.isVisible()) presetBrowser.opened();
+        syncSharingan();
+        if (dismissBrowser && !presets.getToggleState() && !selectingPreset && !applicationSave) dismissPresetWindow(false);
     }
     void updateWindowFit(std::optional<Point<int>> restoreSize=std::nullopt) {
         if(processor.editorView.editing)return;
@@ -1800,11 +2857,14 @@ private:
     void rebuildContent() {
         const bool openingProject=seen<0 || viewGeneration!=processor.generation;
         seen = processor.revision.load();
-        mirrorCards.clear();mirrorBounds={};if(openingProject)mirrorFailed=false;
+        mirrorCards.clear();mirrorBounds={};
+        if(openingProject && mirrorGeneration!=processor.generation){mirrorFailed=false;mirrorError.clear();}
         widgets.clear(); artwork.theme=theme[dark ? "dark" : "light"];
         auto model=processor.chain.patch();
         const bool hasMods=model["mods"].size()>0;
-        const bool hasPanel=model["controls"].size()>0 || model["regions"].size()>0 || model["analyzers"].size()>0 || model["texts"].size()>0 || model["mirrors"].size()>0;
+        const bool hasMirrors=model["mirrors"].size()>0;
+        hasPanelComponents=model["panelWidgets"].size()>0;
+        const bool hasPanel=hasPanelComponents || model["controls"].size()>0 || model["regions"].size()>0 || model["analyzers"].size()>0 || model["texts"].size()>0 || hasMirrors;
         bool emptyProject=false;
         if(!hasMods && !hasPanel){
             const auto rows=processor.chain.summary();
@@ -1817,6 +2877,7 @@ private:
             }
             list.setText(lines.isEmpty()?"Click Edit to build a chain, or choose a snapshot from Presets.":lines.joinIntoString("\n\n"),false);
         }
+        if(openingProject && hasMirrors)showMods=false;
         bool displayMods=hasMods && (showMods || !hasPanel);
         hasBothPages=hasMods && hasPanel;
         contentPage=displayMods ? ContentPage::modulators : hasPanel ? ContentPage::panel : ContentPage::empty;
@@ -1847,9 +2908,15 @@ private:
                 addItem(std::make_unique<SurfaceAnalyzer>(artwork,m,itemColour(m,"wireMod")),m["bounds"]);
             if(const auto* texts=model["texts"].getArray())for(const auto& item:*texts)
                 addItem(std::make_unique<SurfaceText>(artwork,item,itemColour(item,"ink")),item["bounds"]);
+            if(const auto* components=model["panelWidgets"].getArray();components && !components->isEmpty()){
+                const auto readings=processor.panelReadings(true);
+                for(const auto& m:*components){
+                    auto item=std::make_unique<SurfacePanelWidget>(processor,artwork,m,itemColour(m,m["kind"].toString()=="modulationScope"?"wireMod":"link"));
+                    item->update(readings);addItem(std::move(item),m["bounds"]);
+                }
+            }
             if(const auto* mirrors=model["mirrors"].getArray())for(const auto& m:*mirrors){
-                const auto& r=m["bounds"];
-                Rectangle<int> bounds((int)r["x"],(int)r["y"],(int)r["width"],(int)r["height"]);
+                const auto bounds=mirrorCardBounds(m);
                 mirrorCards.push_back(bounds);mirrorBounds=mirrorBounds.getUnion(bounds);extent=extent.getUnion(bounds);
             }
             for(auto& r:mirrorCards)r-=mirrorBounds.getPosition();
@@ -1862,14 +2929,10 @@ private:
             }
         }
         metered=!displayMods && processor.chain.hasPanelMeters();
-        if (openingProject) {
-            const bool browse=processor.editorView.presetBrowserOpen.value_or(emptyProject);
-            presetBrowser.setVisible(browse);
-            presets.setToggleState(browse,dontSendNotification);
-        }
+        if (openingProject) presets.setToggleState(processor.editorView.presetBrowserOpen.value_or(emptyProject),dontSendNotification);
         updatePageVisibility();
         presetBrowser.setCurrentFile(processor.sourceFile);
-        const auto message = editorError.isNotEmpty() ? editorError : processor.error;
+        const auto message = editorError.isNotEmpty() ? editorError : mirrorError.isNotEmpty() ? mirrorError : processor.error;
         errorMessage.setVisible(message.isNotEmpty());
         errorMessage.setText(message,false);
         applyChromeColours();
@@ -1883,12 +2946,13 @@ private:
         list.setOpaque(!dark);
         bypass.setLookAndFeel(dark ? &artwork : nullptr);
         list.applyColourToAllText(colour("ink"));
-        for (auto* button : {&edit, &mode, &load, &presets}) {
+        for (auto* button : std::initializer_list<TextButton*>{&edit, &mode, &presets}) {
             button->setLookAndFeel(dark ? &artwork : nullptr);
             button->setColour(TextButton::buttonColourId, colour("card"));
             button->setColour(TextButton::textColourOffId, colour("ink"));
         }
         snapshotPanel.applyTheme();
+        saveControl.applyTheme(dark);
         for(auto* b:{&undo,&redo}){
             b->setLookAndFeel(dark?&artwork:nullptr);b->setColour(TextButton::buttonColourId,colour("card"));
             const auto svg=b==&undo?String::fromUTF8(BinaryData::undo2_svg,BinaryData::undo2_svgSize)
@@ -1905,7 +2969,9 @@ private:
         snapshotToggle.setImages(cameraOff.get(),nullptr,nullptr,nullptr,cameraOn.get());
         presets.setColour(TextButton::buttonOnColourId,colour("accent"));
         presets.setColour(TextButton::textColourOnId,Colours::black);
+        presets.updateIcons();
         presetBrowser.applyTheme();
+        if (presetWindow) presetWindow->applyTheme();
         bypass.setColour(TextButton::buttonColourId, colour("accent"));
         bypass.setColour(TextButton::buttonOnColourId, colour("danger"));
         const auto svg = String::fromUTF8(BinaryData::power_svg, BinaryData::power_svgSize);
@@ -1919,7 +2985,14 @@ private:
         return item.hasProperty("color")?Colour::fromString("ff"+item["color"].toString().substring(1)):colour(fallback);
     }
     PanelArtwork artwork;
-    TextButton mode,edit,presets,load;
+    SnapshotSaveControl saveControl{*this,artwork};
+    std::optional<ApplicationSave> applicationSave;
+    ScopedMessageBox saveRoutingDialog;
+    std::unique_ptr<FileChooser> savePathChooser;
+    var pendingRoutingReview;
+    bool saveKeyHeld=false;
+    TextButton mode,edit;
+    PresetsButton presets{artwork};
     DrawableButton snapshotToggle{"Snapshot",DrawableButton::ImageOnButtonBackground};
     DrawableButton undo{"Undo",DrawableButton::ImageOnButtonBackground},redo{"Redo",DrawableButton::ImageOnButtonBackground};
     SnapshotPanel snapshotPanel{processor,artwork};
@@ -1927,18 +3000,26 @@ private:
     DrawableButton bypass{"Bypass", DrawableButton::ImageOnButtonBackground};
     std::unique_ptr<ButtonParameterAttachment> bypassAttachment;
     TooltipWindow tooltips{this, 850};
-    std::unique_ptr<EmbeddedEditor> sharingan,workspace;
+    std::unique_ptr<EmbeddedEditor> sharingan,warmMirror,workspace;
+    std::optional<PresetMirror> presetMirror;
     Rectangle<int> mirrorBounds;
     std::vector<Rectangle<int>> mirrorCards;
     uint64 mirrorGeneration=0;
+    uint64 mirrorSequence=0,mirrorSession=0,warmMirrorSession=0;
+    double mirrorDeadline=0.;
     bool mirrorFailed=false;
     Point<int> openingSize;
-    bool workspaceVisible=false,exitPending=false,warmAttempted=false,shellReady=false;
+    static constexpr double editorStartupTimeout=30000.;
+    double workspaceDeadline=0.;
+    bool workspaceVisible=false,selectingPreset=false,exitPending=false,warmAttempted=false,shellReady=false;
+    bool newPresetRequested=false;
     File chosenPreset,createdPreset;
+    std::optional<PresetSwitch> pendingPresetSwitch;
+    String renamedPreset;
     bool restoring=processor.editorView.editing;
     uint64 sessionNumber=0;
     uint64 editGeneration=0;
-    String editorError;
+    String editorError,mirrorError;
     TextEditor list,errorMessage;
     static constexpr int margin=12,barHeight=30,barGap=6,panelEdge=4;
     PanelWindowBounds panelBounds;
@@ -1951,13 +3032,14 @@ private:
     ResizeBackdrop backdrop;
     SharedResourcePointer<PresetLibrary> presetLibrary;
     PresetBrowser presetBrowser{*presetLibrary,artwork};
+    std::unique_ptr<PresetBrowserWindow> presetWindow;
     std::vector<std::unique_ptr<Component>> widgets;
     std::optional<uint64> fittedGeneration;
     uint64 viewGeneration = 0;
     std::optional<Point<int>> provisionalSize;
     var theme; int seen = -1; bool dark = true;
     ContentPage contentPage=ContentPage::empty;
-    bool showMods=false,metered=false,hasBothPages=false;
+    bool showMods=false,metered=false,hasBothPages=false,hasPanelComponents=false;
 };
 AudioProcessorEditor* Recall::createEditor() { return new RecallEditor(*this); }
 AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new Recall; }

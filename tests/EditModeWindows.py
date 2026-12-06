@@ -31,6 +31,14 @@ def wait_until(probe, timeout=35):
     raise TimeoutError(probe.__name__)
 
 
+def start_preset_draft(page, work):
+    button = page.get_by_role("button", name="Presets", exact=True)
+    button.evaluate("button => button.click()")
+    marker = work / "preset-action.txt"
+    marker.write_text("new-draft", encoding="utf-8")
+    wait_until(lambda: not marker.exists() and button.is_enabled())
+
+
 def check_favorite_star(page, gold):
     page.evaluate("""() => { $('search').value='QA Format Compressor'; $('search').oninput(); }""")
     star = page.locator('.moduleRow .moduleStar')
@@ -63,11 +71,23 @@ def check_module_shelf_art(page, theme):
         cdp.send('Emulation.setDeviceMetricsOverride', dict(width=1360,height=1050,deviceScaleFactor=1,mobile=False))
         search.fill('Built-in Modules')
         tiles = page.locator('.modTile:has(.shelfPreview)')
-        assert tiles.count() == 14
+        sprite_kinds, shaper_kinds = page.evaluate("""()=>{
+            const entries=Object.entries(modKinds);
+            return [entries.filter(([,spec])=>spec.audio||spec.mixer).map(([kind])=>kind).sort(),
+                    entries.filter(([,spec])=>spec.group==='Shaper').map(([kind])=>kind).sort()];
+        }""")
+        kinds = tiles.evaluate_all("items=>items.map(tile=>tile.dataset.kind).sort()")
+        assert kinds == sorted(sprite_kinds + shaper_kinds), kinds
+        symbols = tiles.locator('.shelfPreview use')
+        references = symbols.evaluate_all("""nodes=>nodes.map(n=>[
+            n.closest('.modTile').dataset.kind,n.getAttribute('href')]).sort()""")
+        assert references == [[kind, f'icons/module-previews.svg#{kind}'] for kind in sprite_kinds], references
         # External symbols only acquire bounds after the packaged sprite loads.
-        wait_until(lambda: tiles.locator('use').evaluate_all(
-            "nodes => nodes.length===7 && nodes.every(n => n.getBBox().width>60 && n.getBBox().height>12)"))
-        shapes = tiles.locator('.traceLine').evaluate_all("""lines => lines.map(line => {
+        wait_until(lambda: symbols.evaluate_all(
+            "nodes => nodes.every(n => n.getBBox().width>60 && n.getBBox().height>12)"))
+        shapers = tiles.locator('.shaperPreview')
+        assert shapers.evaluate_all("nodes=>nodes.map(n=>n.closest('.modTile').dataset.kind).sort()") == shaper_kinds
+        shapes = shapers.locator('.traceLine').evaluate_all("""lines => lines.map(line => {
             const length=line.getTotalLength();
             return Array.from({length:17},(_,i)=>{
                 const p=line.getPointAtLength(i*length/16);
@@ -83,7 +103,8 @@ def check_module_shelf_art(page, theme):
                 return {x:b.left,y:a.top-2,width:b.width,height:b.bottom-a.top+2};
             }""")
             page.screenshot(path=preview,clip=clip)
-        assert len(set(map(tuple, shapes))) == 7 and all(max(map(abs,s)) >= 2 for s in shapes), shapes
+        assert len(shapes) == len(shaper_kinds) == len(set(map(tuple, shapes))), shapes
+        assert all(max(map(abs,s)) >= 2 for s in shapes), shapes
         assert tiles.evaluate_all("""items => items.every(b=>{
             const drag=new DataTransfer();b.dispatchEvent(new DragEvent('dragstart',{dataTransfer:drag}));
             b.dispatchEvent(new DragEvent('dragend'));
@@ -93,6 +114,7 @@ def check_module_shelf_art(page, theme):
         search.fill(previous)
         cdp.send('Emulation.clearDeviceMetricsOverride')
         cdp.detach()
+    print(f'PASS: {theme} shelf, {len(sprite_kinds)} sprite icons and {len(shaper_kinds)} distinct Shaper previews.', flush=True)
 
 
 def check_panel_shelf_previews(page, theme):
@@ -126,6 +148,12 @@ def check_settings_theme(page, work, desktop, startup, job, env):
         materials = page.evaluate("""() => ['header','.search','.viewTabs','.modTile'].map(selector =>
             getComputedStyle(document.querySelector(selector)).backgroundImage)""")
         assert all(('linear-gradient' in fill) == (mode == 'dark') for fill in materials), (mode, materials)
+    def check_english_workspace():
+        assert page.locator('html').get_attribute('lang') == 'en'
+        assert page.get_by_role('button', name='Settings', exact=True).count() == 1
+        assert page.locator('#libraryGrouping option').all_text_contents() == ['By Type', 'By Vendor']
+        assert page.locator('#save').inner_text().split('Ctrl+S')[0].strip() == 'Save'
+        assert page.locator('#modules [data-section="category:Modulation"] .groupHeading span').text_content() == 'Modulation'
     def choose(expected, choice, action, gpu_from=None, prefer_from=None):
         page.evaluate("() => { window.settingsClosed = request('settings'); }")
         def settings_window():
@@ -133,7 +161,7 @@ def check_settings_theme(page, work, desktop, startup, job, env):
             callback_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_ssize_t)
             @callback_type
             def visit(hwnd, _):
-                if win32gui.IsWindowVisible(hwnd) and win32gui.GetWindowText(hwnd) == "设置":
+                if win32gui.IsWindowVisible(hwnd) and win32gui.GetWindowText(hwnd) == "Settings":
                     found.append(hwnd)
                 return True
             ctypes.windll.user32.EnumDesktopWindows(ctypes.c_void_p(int(desktop)), visit, 0)
@@ -153,6 +181,11 @@ def check_settings_theme(page, work, desktop, startup, job, env):
         assert win32process.GetExitCodeProcess(proc) == 0, error_file.read_text(errors="replace") if error_file.exists() else "Settings automation failed"
         page.evaluate("window.settingsClosed")
     assert not preference.exists() and scheme() == "dark"
+    library = work / 'local' / 'Snapshot Tool' / 'library-index-v1.json'
+    original_index = library.read_bytes()
+    legacy_language = work / 'roaming' / 'Snapshot Tool' / 'category-language.txt'
+    assert legacy_language.read_text(encoding='utf-8') == 'zh'
+    check_english_workspace()
     check_library_formats(page, work, choose)
     check_materials("dark")
     check_module_shelf_art(page, "dark")
@@ -168,6 +201,7 @@ def check_settings_theme(page, work, desktop, startup, job, env):
     assert not preference.exists() and scheme() == "dark"
     choose("DarkTheme", "LightTheme", "SaveSettings")
     wait_until(lambda: scheme() == "light")
+    check_english_workspace()
     check_materials("light")
     check_module_shelf_art(page, "light")
     check_panel_shelf_previews(page, "light")
@@ -185,6 +219,9 @@ def check_settings_theme(page, work, desktop, startup, job, env):
     staged.write_text("light", encoding="utf-8")
     staged.replace(preference)
     wait_until(lambda: scheme() == "light")
+    assert library.read_bytes() == original_index and not library.with_name('CategoryCache-v2').exists()
+    assert legacy_language.read_text(encoding='utf-8') == 'zh'
+    print('PASS: English editor and Settings in both themes, no language selector, and legacy plugin categories read without a scan.', flush=True)
 
 
 def check_library_formats(page, work, choose):
@@ -200,6 +237,9 @@ def check_library_formats(page, work, choose):
                        "QA Format Delay VST3","QA Format Delay 2 VST2","QA Format Legacy VST3"])
     both = sorted(expected + ["QA Format Chorus VST2","QA Format Legacy VST2"])
     assert not setting.exists() and formats("category") == expected
+    assert page.locator('#modules [data-section="category:Modulation"] .groupHeading small').text_content() == '6'
+    assert page.evaluate("""() => state.modules.some(m=>m.Category==='音响空间'
+        && m.Vendor==='未桥 音讯' && m.Declaration==='厂商标签')""")
     assert page.evaluate("""() => !state.modules.some(m=>m.Vendor==='QA A' && m.Path.endsWith('Chorus.dll'))
         && state.modules.some(m=>m.Vendor==='QA B' && m.Path.endsWith('Chorus.dll'))""")
     choose("DarkTheme","DarkTheme","CancelSettings",prefer_from="On")
@@ -470,13 +510,13 @@ def check_stereo_utility(page):
         preview=os.environ.get('RIGLOOM_UTILITY_PREVIEW')
         if preview:
             bass=panel.locator('button[data-param="bassMono"]')
-            bass.press('Space');wait_until(lambda:panel.locator('[data-param="bassHz"]').is_visible())
+            bass.press('Enter');wait_until(lambda:panel.locator('[data-param="bassHz"]').is_visible())
             page.evaluate("document.activeElement.blur()")
             page.locator('.patchNode:has(.modPanel[data-kind="utility"])').screenshot(path=preview)
-            bass.press('Space');wait_until(lambda:not panel.locator('[data-param="bassHz"]').is_visible())
+            bass.press('Enter');wait_until(lambda:not panel.locator('[data-param="bassHz"]').is_visible())
         for key in ('invertL','invertR','swapLR','mono','bassMono'):
             switch=panel.locator(f'button[data-param="{key}"]')
-            switch.press('Space');wait_until(lambda:switch.get_attribute('aria-pressed')=='true')
+            switch.press('Enter');wait_until(lambda:switch.get_attribute('aria-pressed')=='true')
         for key,value in [('volumeDb',-3.2),('gainDb',7.1),('pan',-14.8),('stereoWidth',145.6),('bassHz',187.5)]:
             field=panel.locator(f'input[data-param="{key}"]')
             field.fill(str(value));field.press('Tab')
@@ -487,9 +527,9 @@ def check_stereo_utility(page):
         field=panel.locator('input[data-param="stereoWidth"]')
         field.evaluate("""input=>input.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,ctrlKey:true,isPrimary:true,pointerId:7}))""")
         wait_until(lambda:field.input_value()=='100.0')
-        panel.locator('button[data-param="bassMono"]').press('Space')
+        panel.locator('button[data-param="bassMono"]').press('Enter')
         wait_until(lambda:not panel.locator('[data-param="bassHz"]').is_visible())
-        panel.locator('button[data-param="bassMono"]').press('Space')
+        panel.locator('button[data-param="bassMono"]').press('Enter')
         wait_until(lambda:panel.locator('[data-param="bassHz"]').is_visible())
         assert panel.locator('[data-param="bassHz"]').input_value()=='187.5'
     finally:
@@ -517,7 +557,7 @@ def check_trigger_module(page):
         source.locator('select[data-param=beats]').select_option(str(4/256));page.evaluate('edits')
         source.locator('[data-port=gate]').evaluate('p=>p.click()')
         target.locator('[data-port=reset]').evaluate('p=>p.click()')
-        page.wait_for_function("modById('test-lfo').gates.includes(state.patch.mods.find(m=>m.kind==='trigger').id)")
+        wait_until(lambda: page.evaluate("modById('test-lfo').gates.includes(state.patch.mods.find(m=>m.kind==='trigger').id)"))
         assert not target.locator('[data-param=unit]').is_visible()
         unit.get_by_role('button',name='Hz').evaluate('b=>b.click()');page.evaluate('edits')
         rate=source.locator('input[data-param=rate]');rate.fill('2.5');rate.press('Tab');page.evaluate('edits')
@@ -587,6 +627,12 @@ def check_mixer_split_faders(page):
         assert float(slider.input_value()) < -25
         page.evaluate("""async()=>{await commit(p=>p.links.push({from:'IN',to:'fader-audioMixer'}));selectNodes([]);document.activeElement.blur();}""")
         assert page.locator('[data-node="fader-audioMixer"] .mixerChannel').get_by_role('slider',name='IN (dB)').is_visible()
+        page.evaluate("""async()=>{await commit(p=>{
+            p.mods.push({...modDefaults('lfo'),id:'qa-output-mod-source'});
+            (p.modRoutes??=[]).push({from:'qa-output-mod-source',to:'fader-modMixer',key:'outputDepth',depth:.25});
+        });}""")
+        range = page.locator('[data-node="fader-modMixer"] .mixerOutput .modBand')
+        wait_until(lambda: range.count() and range.evaluate('path=>path.getTotalLength()') > 30)
         preview=os.environ.get('RIGLOOM_NODE_FADER_PREVIEW')
         if preview:
             page.evaluate("""async()=>{await commit(p=>{p.links=p.links.filter(l=>l.to!=='fader-audioMixer');});await waitForCanvasPaint();}""")
@@ -648,17 +694,17 @@ def check_band_split(page, work):
             cdp.send('Input.dispatchTouchEvent',{'type':kind,'touchPoints':points})
         wait_until(lambda: 495<cuts()[0]<503)
         selector.select_option('1')
-        field=node.locator('input[data-cut="1"]')
-        field.fill('3200.7');field.press('Tab')
-        wait_until(lambda: cuts()[1]==3200.7)
+        field=node.get_by_role('spinbutton',name='Crossover 2 (kHz)',exact=True)
+        field.fill('3.2007');field.press('Tab')
+        wait_until(lambda: cuts()[1]==3200.7 and field.input_value()=='3.2')
         handle.press('End')
         wait_until(lambda: cuts()[0]==3200.6)
-        node.get_by_role('button',name='Remove highest band').press('Space')
+        node.get_by_role('button',name='Remove highest band').press('Enter')
         wait_until(lambda: ports.count()==2)
         assert node.get_by_role('button',name='Remove highest band').is_disabled()
         assert page.evaluate("""!state.patch.links.some(l=>l.from==='qa-bands') &&
             !state.patch.analyzers.find(a=>a.id==='high-meter').source""")
-        node.get_by_role('button',name='Add band').press('Space')
+        node.get_by_role('button',name='Add band').press('Enter')
         wait_until(lambda: ports.count()==3)
         count.select_option('16')
         wait_until(lambda: ports.count()==16)
@@ -774,16 +820,16 @@ def check_shapers(page):
             target.locator('.port.input[data-port=audio]').dispatch_event('click')
             ids=[source.get_attribute('data-node'),target.get_attribute('data-node')]
             wait_until(lambda:page.evaluate("([from,to])=>state.patch.links.some(l=>l.from===from && l.to===to)",ids))
-        assert node('hardClip').get_by_label('Output Peak').count()==1
         frame('hardClip')
         hard=node('hardClip')
-        drive=hard.locator('input[data-param=driveDb]')
-        trace=hard.locator('.modWave .traceLine').first
+        drive=hard.get_by_role('spinbutton',name='Drive (dB)',exact=True)
+        trace=hard.locator('.modWave .traceLine')
+        assert trace.is_visible() and trace.evaluate('line=>line.getTotalLength()>0')
         before=trace.get_attribute('d')
         drive.fill('17.3');drive.press('Tab')
         wait_until(lambda: trace.get_attribute('d')!=before)
         aa=hard.get_by_role('button',name='Anti-aliasing')
-        aa.press('Space')
+        aa.press('Enter')
         wait_until(lambda: aa.get_attribute('aria-pressed')=='false')
         for kind in ('segments','curves','transfer','curve'):
             graph_gestures(kind)
@@ -952,6 +998,14 @@ def check_vector_controls(page,work):
 
 
 def check_workspace_toolbar(page):
+    assert page.locator('header #new').count()==0
+    presets=page.get_by_role('button',name='Presets',exact=True)
+    assert presets.evaluate("""async button=>{
+        const icon=button.querySelector('i'), image=new Image();
+        image.src='icons/library.svg';
+        await image.decode();
+        return button.textContent.trim()==='Presets' && getComputedStyle(icon).maskImage.includes('library.svg');
+    }""")
     session=page.context.new_cdp_session(page)
     try:
         for width in (1480,1101,1024,821,768,430,406):
@@ -968,6 +1022,7 @@ def check_workspace_toolbar(page):
                 if(width<=820&&nav.bottom>row[0].top)return false;
                 return width<=1100||(Math.abs(rect('.viewTabs').left-canvas.left)<=1&&Math.abs(row.at(-1).right-canvas.right)<=1);
             }""",width),f'Toolbar alignment at {width}px'
+            assert presets.locator('span').is_visible()==(width>495)
             if width==1480 and (preview:=os.environ.get('RIGLOOM_TOOLBAR_PREVIEW')):
                 page.screenshot(path=preview,clip={'x':0,'y':0,'width':width,'height':245})
         shelf=page.locator('#libraryToggle')
@@ -991,7 +1046,7 @@ def check_workspace_toolbar(page):
 
 def check_grid_snap(page):
     snap = page.locator('#gridSnap')
-    dual = page.get_by_role('button', name='双视图', exact=True)
+    dual = page.get_by_role('button', name='Split View', exact=True)
     assert dual.evaluate("""async button => {
         const icon = button.querySelector('i'), image = new Image();
         image.src = 'icons/columns-2.svg';
@@ -1154,7 +1209,7 @@ def check_panel_text(page):
     try:
         shelf=page.locator('#controlPresets')
         canvas=page.locator('#surfaceCanvas')
-        shelf.get_by_role('button',name='添加 Label',exact=True).dispatch_event('click')
+        shelf.get_by_role('button',name='Add Label',exact=True).dispatch_event('click')
         line=canvas.locator('input.panelTextInput')
         line.fill('Drum <A&B>')
         line.press('Enter')
@@ -1162,7 +1217,7 @@ def check_panel_text(page):
         canvas.locator('.panelLabel .widgetTitle').dispatch_event('dblclick')
         line.fill('Drum Bus')
         line.press('Enter')
-        shelf.get_by_role('button',name='添加 Comment',exact=True).dispatch_event('click')
+        shelf.get_by_role('button',name='Add Comment',exact=True).dispatch_event('click')
         body=canvas.locator('textarea.panelTextInput')
         body.fill('第一行')
         body.press('End')
@@ -1198,6 +1253,11 @@ def check_analysis_plots(page,work):
         await activateView('panel');
         for(const kind of ['oscilloscope','spectrum','peak','peak-vertical','monoPeak','monoPeak-vertical','loudness-vertical','loudness']){
             const tile=document.querySelector('[data-preset="analyzer-'+kind+'"]');
+            if(analyzerTypes[kind]?.plot){
+                const svg=tile.querySelector('.analysisPlot svg');
+                if(!svg || svg.getBoundingClientRect().width<tile.clientWidth/2 || !svg.querySelector('.plotLeft').getTotalLength())
+                    throw Error(kind+' thumbnail has no visible trace');
+            }
             tile.click();await edits;
         }
         await commit(p=>{for(const a of p.analyzers)a.source='IN';});
@@ -1264,16 +1324,22 @@ def check_analysis_plots(page,work):
 def check_panel_percentages(page):
     page.evaluate("""async()=>{
         window.beforePercent=structuredClone(state.patch);await activateView('panel');
-        await addSurfacePreset(surfacePresets.find(p=>p.key==='knob-vertical-bi'));
+        await addSurfacePreset(surfacePresets.find(p=>p.key==='knob-vertical-uni'));
     }""")
     form=page.locator('#params')
+    polarity=form.get_by_label('Polarity',exact=True)
     low=form.get_by_label('Minimum (%)',exact=True)
     high=form.get_by_label('Maximum (%)',exact=True)
     current=form.get_by_label('Current Value (%)',exact=True)
     def enter(field,text):
         field.fill(text);field.press('Tab');page.evaluate('edits')
     try:
+        assert not page.locator('.presetTile[data-preset$="-bi"]').count()
+        assert polarity.input_value()=='unipolar' and low.input_value()=='0.0'
+        enter(current,'37.4')
+        polarity.select_option('bipolar');page.evaluate('edits')
         assert low.input_value()=='-100.0' and high.input_value()=='100.0'
+        assert current.input_value()=='-25.2'
         enter(low,'-31173518.9');enter(high,'68623261.7')
         assert low.input_value()=='-100.0' and high.input_value()=='100.0'
         enter(low,'21.5');enter(high,'53.7');enter(current,'9955')
@@ -1281,6 +1347,10 @@ def check_panel_percentages(page):
         enter(low,'-82.4');enter(current,'-90')
         assert low.input_value()=='-82.4' and current.input_value()=='-82.4'
         enter(high,'-99');assert high.input_value()=='-82.3'
+        polarity.select_option('unipolar');page.evaluate('edits')
+        assert float(low.input_value())>=0 and low.get_attribute('min')=='0'
+        assert page.evaluate("""()=>{const c=panelItem(state.patch,controlId);
+            return !c.bipolar&&Math.abs(c.min-8.8)<1e-10&&Math.abs(c.max-8.85)<1e-10&&c.value===c.min;}""")
         page.evaluate("""async()=>{await addSurfacePreset(surfacePresets.find(p=>p.key==='slider-horizontal-uni'));}""")
         enter(low,'-999');assert low.input_value()=='0.0'
         high.fill('65.3');high.press('Tab');page.evaluate('edits')
@@ -1412,8 +1482,9 @@ def check_panel_labels(page):
                 if(tile.innerText.includes(preset.title)||!tile.title.includes(preset.title)||!tile.getAttribute('aria-label')?.includes(preset.title))
                     throw Error('Meter preview captions and accessible names');
             }
-            if(canvas.querySelectorAll('.analyzerWidget .widgetTitle').length!==8 ||
-               ![...canvas.querySelectorAll('.widget output')].every(e=>e.textContent.trim()!==''))throw Error('Missing panel readouts');
+            const analyzerTitles=canvas.querySelectorAll('.analyzerWidget .widgetTitle').length;
+            if(analyzerTitles!==9)throw Error('Expected 9 Analyzer titles, found '+analyzerTitles);
+            if(![...canvas.querySelectorAll('.widget output')].every(e=>e.textContent.trim()!==''))throw Error('Missing panel readouts');
         } finally {
             await commit(p=>{for(const key of Object.keys(p))delete p[key];Object.assign(p,before);});
             $('library').classList.remove('open');await activateView('map');
@@ -1434,15 +1505,15 @@ def check_routing_menus(page, ids):
         function allSelected(){return nodeSelection.size===chain.querySelectorAll('.patchNode').length
             && nodeSelection.size===chain.querySelectorAll('.patchNode.selected').length;}
         const canvas=chain.querySelector('.graphWorld');
-        selectNodes([]);menu(canvas).get('全选').click();check(allSelected(),'Select every routing node');
+        selectNodes([]);menu(canvas).get('Select All').click();check(allSelected(),'Select every routing node');
         selectNodes([]);chain.dispatchEvent(new KeyboardEvent('keydown',{key:'a',ctrlKey:true,bubbles:true,cancelable:true}));
         check(allSelected(),'Ctrl+A on routing canvas');
-        check(menu(canvas).has('删除'),'Multiple editable nodes can be deleted from the canvas menu');
+        check(menu(canvas).has('Delete'),'Multiple editable nodes can be deleted from the canvas menu');
         selectNodes(['IN','OUT',systemId('controller'),systemId('analyzer')]);
-        check(!menu(node('IN')).has('删除'),'Fixed endpoints cannot be removed');
+        check(!menu(node('IN')).has('Delete'),'Fixed endpoints cannot be removed');
         await activateView('panel');
         const panel=menu($('surfaceCanvas').querySelector('.surfaceWorld'));
-        check([...panel.keys()].join(',')==='复制,粘贴,创建副本,删除,全选','Panel context menu');
+        check([...panel.keys()].join(',')==='Copy,Paste,Duplicate,Delete,Select All','Panel context menu');
         closeGraphMenu();await activateView('map');
         await commit(p=>{
             p.controls[0].maps.push({...p.controls[0].maps[0],node:peer});
@@ -1451,21 +1522,21 @@ def check_routing_menus(page, ids):
         });
         selectNodes([original]);
         const pluginMenu=menu(node(peer));
-        check([...pluginMenu.keys()].join(',')==='复制,粘贴,创建副本,删除,全选','Plug-in context menu');
+        check([...pluginMenu.keys()].join(',')==='Add to Panel,Copy,Paste,Duplicate,Delete,Select All','Plug-in context menu');
         check(nodeSelection.has(peer)&&!nodeSelection.has(original),'Context menu targets the clicked plug-in');
-        pluginMenu.get('删除').click();await edits;
+        pluginMenu.get('Delete').click();await edits;
         const p=await request('patch'),slots=state.chain;
         check(slots.some(s=>s.id===original)&&!slots.some(s=>s.id===peer),'Only the clicked plug-in is removed');
         check(![...p.links,...p.midiLinks,...p.modRoutes].some(r=>r.from===peer||r.to===peer)
             && !p.controls.some(c=>c.maps.some(m=>m.node===peer)),'Remove dead connections and mappings');
-        const modMenu=menu(node('lfo'));modMenu.get('复制').click();await edits;
-        menu(node('lfo')).get('创建副本').click();await edits;
+        const modMenu=menu(node('lfo'));modMenu.get('Copy').click();await edits;
+        menu(node('lfo')).get('Duplicate').click();await edits;
         const [clone]=nodeSelection;check(clone!=='lfo'&&modById(clone)?.kind==='lfo','Duplicate the module');
-        menu(node(clone)).get('创建副本').click();await edits;
+        menu(node(clone)).get('Duplicate').click();await edits;
         const [secondClone]=nodeSelection;selectNodes([clone,secondClone,'IN']);
-        menu(node(clone)).get('删除').click();await edits;
+        menu(node(clone)).get('Delete').click();await edits;
         check(!modById(clone)&&!modById(secondClone)&&node('IN'),'Remove the selected modules and retain IN');
-        menu(canvas).get('粘贴').click();await edits;
+        menu(canvas).get('Paste').click();await edits;
         check(!modById(clone)&&modById('lfo')&&modById([...nodeSelection][0])?.kind==='lfo','Paste copied module after deleting duplicate');
     }""", ids)
     print('PASS: routing and panel menus, Select All, plug-in deletion with mappings, module copy, duplicate, delete and paste.', flush=True)
@@ -1760,7 +1831,7 @@ def check_plugin_zoom(page):
 
 def check_canvas_split(page, hwnd, touch):
     toggle = page.locator('#dualView')
-    split = page.get_by_role('separator', name='Routing 画布宽度')
+    split = page.get_by_role('separator', name='Routing canvas width')
     before = page.evaluate('() => ({...camera})')
     toggle.dispatch_event('click')
     deck = page.locator('#canvasDeck').bounding_box()
@@ -1915,13 +1986,13 @@ def check_plugin_drop(page, desktop):
     wait_until(lambda:page.evaluate("!canvasFrame && !canvasBusy && !canvasQueued && !canvasMotion"))
     disclosure=page.locator('.editorDisclosure').first
     wait_until(live_editor)
-    disclosure.press('Space')
+    disclosure.press('Enter')
     wait_until(lambda:disclosure.get_attribute('aria-expanded')=='false' and not live_editor())
-    page.locator('#nodePanels').press('Space')
+    page.locator('#nodePanels').press('Enter')
     disclosure.press('Enter')
     wait_until(live_editor)
     assert disclosure.get_attribute('aria-expanded')=='true' and page.locator('#nodePanels').get_attribute('aria-pressed')=='false'
-    page.locator('#nodePanels').press('Space')
+    page.locator('#nodePanels').press('Enter')
     hwnd=wait_until(live_editor)
     node=page.locator(".expandedFx").first
     wait_until(lambda:node.evaluate("n=>editorFrames.has(n.dataset.node)"))
@@ -1987,6 +2058,8 @@ def check_plugin_drop(page, desktop):
     finally:
         page.evaluate("() => {clearInterval(motionInterval);Object.assign(camera,motionView);mapRenderer.viewport.fit(motionView,true);scheduleCanvasEditors();}")
     wait_until(lambda:win32gui.IsWindowVisible(hwnd) and win32gui.GetWindowRect(hwnd)==start_rect)
+    left,top,right,bottom=start_rect
+    print(f'PASS: embedded editor restored the same origin and {right-left} × {bottom-top} px size.',flush=True)
     session=page.context.new_cdp_session(page)
     session.send("Emulation.setTouchEmulationEnabled",{"enabled":True})
     def touch(event,xy=None):
@@ -1998,6 +2071,7 @@ def check_plugin_drop(page, desktop):
     try:
         check_canvas_split(page, hwnd, touch)
         for kind in ("control","value"):
+            wait_until(lambda:page.evaluate("!canvasFrame && !canvasBusy && !canvasQueued && !canvasMotion"))
             port=page.locator('.port.output[data-port="'+kind+'"]').first
             start=port.evaluate("e=>{const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]}")
             dest=node.evaluate("e=>{const r=e.querySelector('.nodeEditorSlot').getBoundingClientRect();return [r.x+80,r.y+65]}")
@@ -2008,15 +2082,18 @@ def check_plugin_drop(page, desktop):
             assert hint.text_content()=="Drag it here !"
             assert page.evaluate("getComputedStyle(document.querySelector('.pluginDropMask')).backdropFilter")=="blur(2.5px)"
             if kind=="control":
-                assert node.evaluate("""async n=>{
-                    const before={...camera};
+                assert node.evaluate("""n=>{
+                    const left=n.style.left,box=$('chain'),slot=n.querySelector('.nodeEditorSlot').getBoundingClientRect();
+                    const viewportLeft=box.getBoundingClientRect().left+box.clientLeft;
                     try{
-                        mapRenderer.viewport.fit({x:n.offsetLeft+n.offsetWidth/2,y:before.y},true);
-                        await new Promise(resolve=>requestAnimationFrame(resolve));
-                        const {bounds,clip}=canvasEditorLayout().find(item=>item.id===n.dataset.node);
+                        // Clip the target while keeping the canvas stationary during the captured cable gesture.
+                        n.style.left=(parseFloat(left)+(viewportLeft-slot.left-slot.width/2)/camera.scale)+'px';
+                        const item=canvasEditorLayout().find(item=>item.id===n.dataset.node);
+                        if(!item)throw Error('Clipped editor layout missing. Canvas moving: '+!!canvasMotion);
+                        const {bounds,clip}=item;
                         const r=n.querySelector('.pluginDropHint').getBoundingClientRect();
                         return clip[0]>bounds[0] && Math.abs((r.left+r.right)*devicePixelRatio-clip[0]-clip[2])<3;
-                    }finally{mapRenderer.viewport.fit(before,true);scheduleCanvasEditors();}
+                    }finally{n.style.left=left;scheduleCanvasEditors();}
                 }""")
             touch("touchMove",start)
             wait_until(lambda:not hint.is_visible() and win32gui.IsWindowVisible(hwnd))
@@ -2090,11 +2167,571 @@ def check_edit_preset_browser(page, work, desktop):
     print("PASS: Edit Mode opens the native preset browser, cancels, protects edits and loads back into the canvas.",flush=True)
 
 
+def check_preset_metadata_workspace(page, work):
+    wait_until(lambda: (work / "workspace-ready").exists())
+    preset = work / "presets" / "Picker QA.vspst"
+    with zipfile.ZipFile(preset, "w") as archive:
+        archive.writestr("chain.xml", '<VSPST version="1" name="Legacy"/>')
+    marker = work / "preset-action.txt"
+    def preset_action(action, control="open", review_warnings=False):
+        page.evaluate("id => $(id).click()", control)
+        waiting = "open" if control == "open" else "saveMenuButton"
+        if review_warnings:
+            wait_until(lambda: page.evaluate("$('exportReview').open && !$('ignoreWarnings').hidden"))
+            page.evaluate("() => $('ignoreWarnings').click()")
+        marker.write_text(action, encoding="utf-8")
+        try:
+            wait_until(lambda: not marker.exists() and page.evaluate("id => !$(id).disabled", waiting))
+        except (TimeoutError, Error) as exc:
+            failure = work / "failure.txt"
+            if isinstance(exc, Error):
+                try:
+                    wait_until(failure.exists, timeout=3)
+                except TimeoutError:
+                    pass
+                ui = str(exc)
+            else:
+                ui = page.evaluate("(id) => ({name:state.name,dirty:state.dirty,waiting:$(id).disabled,notice:$('notice').textContent})", waiting)
+            native = failure.read_text(encoding="utf-8-sig") if failure.exists() else ""
+            raise RuntimeError(f"Preset action {action!r}, marker={marker.exists()}, state={ui}, host={native}") from exc
+
+    created = work / "presets" / "Routing Draft QA.vspst"
+    fresh_routing = "view==='map' && state.name==='Untitled Snapshot' && !state.dirty && !state.patch.mods?.length"
+    assert page.evaluate(fresh_routing) and not created.exists()
+    page.evaluate("async()=>await activateView('panel')")
+    preset_action("new-draft")
+    assert page.evaluate(fresh_routing)
+    page.evaluate("""async()=>await commit(p=>{
+        p.mods=[{...modDefaults('gain'),id:'draft-gain',name:'New routing',gainDb:-7}];
+        p.links=[{from:'IN',to:'draft-gain'},{from:'draft-gain',to:'OUT'}];
+    })""")
+    preset_action("cancel-first-save", "save")
+    assert page.evaluate("view==='map' && state.dirty && state.patch.mods[0].gainDb===-7") and not created.exists()
+    page.evaluate("""async()=>await commit(p=>{
+        p.mods.push({...modDefaults('gain'),id:'loose-gain',name:'Unwired gain'});
+    })""")
+    preset_action("save-first-preset", "save", review_warnings=True)
+    assert page.evaluate("view==='map' && state.name==='Routing Draft QA' && !state.dirty")
+    with zipfile.ZipFile(created) as archive:
+        chain = archive.read("chain.xml")
+        metadata = archive.read("preset.json")
+        info = json.loads(metadata)
+        assert b"New routing" in chain and info["name"] == "Routing Draft QA" and info["category"] == "QA Routing"
+        assert info["rating"] == 4 and info["tags"] == ["Routing", "Draft"] and info["comments"] == "First save.\nKeep the routing."
+    page.evaluate("""async()=>await commit(p=>{
+        p.mods=p.mods.filter(mod=>mod.id!=='loose-gain');
+        p.mods[0].gainDb=-11;
+    })""")
+    page.evaluate("() => $('save').click()")
+    wait_until(lambda: page.evaluate("!$('saveMenuButton').disabled && !state.dirty"))
+    with zipfile.ZipFile(created) as archive:
+        assert archive.read("chain.xml") != chain and archive.read("preset.json") == metadata
+    page.evaluate("async()=>await activateView('panel')")
+    preset_action("new-draft")
+    assert page.evaluate(fresh_routing)
+    print("PASS: New opens Routing, Cancel retains the draft, and first Save writes metadata before subsequent in-place saves.", flush=True)
+
+    preset_action("Picker QA")
+    assert page.evaluate("state.name==='Picker QA' && !state.dirty")
+    page.evaluate("""async()=>await commit(p=>{
+        p.regions=[{id:'qa-region',name:'Unsaved panel',bounds:{x:0,y:0,width:320,height:200}}];
+    })""")
+    preset_action("cancel")
+    assert page.evaluate("state.dirty && state.patch.regions[0].name==='Unsaved panel'")
+    preset_action("rename")
+    assert page.evaluate("state.name==='Picker Renamed' && state.dirty && state.patch.regions[0].name==='Unsaved panel'")
+    with zipfile.ZipFile(preset) as archive:
+        assert archive.read("chain.xml") == b'<VSPST version="1" name="Legacy"/>'
+        assert json.loads(archive.read("preset.json"))["name"] == "Picker Renamed"
+    page.evaluate("() => { $('save').click(); }")
+    wait_until(lambda: page.evaluate("!$('save').disabled && !state.dirty"))
+    with zipfile.ZipFile(preset) as archive:
+        info = json.loads(archive.read("preset.json"))
+        assert info["name"] == "Picker Renamed" and info["category"] == "QA Collection" and info["author"] == "RigLoom QA"
+        assert b"Unsaved panel" in archive.read("chain.xml")
+        original = {entry: archive.read(entry) for entry in archive.namelist()}
+    page.evaluate("""async()=>await commit(p=>{p.regions[0].name='My unsaved changes';})""")
+    updated = dict(original)
+    updated["chain.xml"] = original["chain.xml"].replace(b"Unsaved panel", b"Changes from a second editor")
+    replacement = preset.with_suffix(".tmp")
+    with zipfile.ZipFile(replacement, "w") as archive:
+        for entry, data in updated.items():
+            archive.writestr(entry, data)
+    replacement.replace(preset)
+    current_file = preset.read_bytes()
+    page.evaluate("() => { $('save').click(); }")
+    wait_until(lambda: page.evaluate("state.dirty && $('notice').classList.contains('error') && $('notice').textContent.includes('Save a copy')"))
+    assert page.evaluate("state.patch.regions[0].name==='My unsaved changes'") and preset.read_bytes() == current_file
+    print("PASS: Preset rename can coexist with Save, and Save preserves the draft and a newer chain on disk.", flush=True)
+
+
+def seed_preset_window(work):
+    presets = work / "presets"
+    names = (
+        "Afterimage Keys", "Air Tape", "Amber Room", "Analog Drift", "Arcade Dust", "Bowed Glass",
+        "Brass Ember", "Cascade Delay", "Chroma Plucks", "Cloud Hall", "Copper Pulse", "Dawn Pad",
+        "Deep Frame", "Dry Room", "Felt Piano", "Field Texture", "Fog Chamber", "Grain Echo",
+        "Halo Strings", "Hushed Choir", "Ivory Motion", "Linen Tape", "Low Horizon",
+        "Nearfield Space", "Night Orbit", "Open Plate"
+    )
+    for i, name in enumerate(names):
+        category = ("Keys", "Texture", "Space", "Synth", "Sound Design", "Strings 采样")[i % 6]
+        data = dict(name=name, type="effect" if i % 3 else "instrument",
+                    category=category, author=("RigLoom QA", "Studio QA")[i % 2])
+        if name == "Grain Echo":
+            data["author"] += " 颗粒"
+        if name == "Afterimage Keys":
+            data.update(rating=3, tags=["Analog", "Keys"], comments="Soft attack with a long release.")
+        if name == "Halo Strings":
+            data.update(rating=4, tags=["Bright", "Strings"])
+        with zipfile.ZipFile(presets / f"library-{i+1:02}.vspst", "w") as archive:
+            archive.writestr("chain.xml", '<VSPST version="1" name="Library QA"/>')
+            archive.writestr("preset.json", json.dumps(data))
+    (work / "preset-window-check").touch()
+
+
+def check_scanner_workspace(page, work):
+    wait_until(lambda: (work / "workspace-ready").exists())
+    scanner = page.evaluate("""async()=>{
+        await addMod('scanner',{x:352,y:96});
+        const scan=state.patch.mods.find(m=>m.kind==='scanner');
+        await commit(p=>{
+            p.mods.push({...modDefaults('gain'),id:'qa-low',gainDb:-9},
+                        {...modDefaults('gain'),id:'qa-quiet',gainDb:-18},
+                        {...modDefaults('lfo'),id:'qa-lfo',rate:.7,bipolar:true});
+            p.positions['qa-low']={x:104,y:176};p.positions['qa-quiet']={x:104,y:284};
+            p.positions['qa-lfo']={x:104,y:416};p.positions.IN={x:0,y:96};p.positions.OUT={x:676,y:96};
+            p.links=[{from:'IN',to:'qa-low'},{from:'IN',to:'qa-quiet'},{from:scan.id,to:'OUT'}];
+        });
+        mapRenderer.viewport.fit();return scan.id;
+    }""")
+    node = page.locator('[data-node="' + scanner + '"]')
+    assert node.locator('.port.input[data-port=audio]').count() == 4
+    assert node.locator('.port.input[data-port=target]').count() == 1
+    assert node.locator('.port.output[data-port=audio]').count() == 1
+    assert not node.locator('.port.input[data-port=mapping]').is_visible()
+    link_audio = """async([source,scanner,input])=>{
+        const port=(id,selector)=>document.querySelector('[data-node="'+id+'"] '+selector);
+        port(source,'.port.output[data-port=audio]').click();
+        port(scanner,'.port.input[data-port=audio][data-channel="'+input+'"]').click();
+        await edits;
+    }"""
+    for input, source in enumerate(('IN', 'IN', 'qa-low', 'qa-quiet')):
+        page.evaluate(link_audio, [source, scanner, input])
+    assert page.evaluate("id=>state.patch.links.filter(x=>x.to===id).map(x=>x.toPort??0)", scanner) == [0, 1, 2, 3]
+    page.evaluate("""async id=>{
+        const edges=graphEdges().filter(e=>e.to===id&&e.from==='IN');
+        if(edges.length!==2||edgeKey(edges[0])===edgeKey(edges[1]))throw Error('Scanner jacks share a cable identity');
+        await commit(p=>removeGraphEdge(p,edges[1]));
+    }""", scanner)
+    assert page.evaluate("id=>state.patch.links.filter(e=>e.to===id&&e.from==='IN').map(e=>e.toPort??0)", scanner) == [0]
+    page.evaluate(link_audio, ['IN', scanner, 1])
+
+    fader = node.locator('.scannerFader input')
+    set_scan = """async (input,value)=>{input.value=value;input.dispatchEvent(new Event('input',{bubbles:true}));await edits;}"""
+    drop_input_one = """async id=>{
+        const edge=graphEdges().find(e=>!e.type&&e.to===id&&(e.toPort??0)===0);
+        await commit(p=>removeGraphEdge(p,edge));
+    }"""
+    input_one = node.locator('.scannerLane[data-input="0"]')
+    advisory = input_one.locator('.scannerInputHint')
+    bypass = node.get_by_role('button', name='Bypass', exact=True)
+    assert node.locator('.scannerInputHint:visible').count() == 0
+    page.evaluate(drop_input_one, scanner)
+    assert advisory.is_visible()
+    assert node.get_by_role('group', name='Input 1 Not connected', exact=True).count() == 1
+    assert node.locator('.scannerInputHint:visible').count() == 1
+    fader.evaluate(set_scan, 33.333)
+    assert node.locator('.scannerLane[data-active=true]').get_attribute('data-input') == '1'
+    assert node.locator('.scannerInputHint:visible').count() == 0
+    fader.evaluate(set_scan, 16.667)
+    assert node.locator('.scannerLane[data-active=true]').count() == 2
+    assert advisory.is_visible()
+    fader.evaluate(set_scan, 33.333)
+    bypass.evaluate("button=>button.click()")
+    wait_until(lambda: advisory.is_visible())
+    assert node.locator('.scannerLane[data-active=true]').get_attribute('data-input') == '0'
+    bypass.evaluate("button=>button.click()")
+    wait_until(lambda: not advisory.is_visible())
+    fader.evaluate(set_scan, 0)
+    assert advisory.is_visible()
+    page.evaluate(link_audio, ['IN', scanner, 0])
+    assert not advisory.is_visible()
+    page.evaluate(drop_input_one, scanner)
+
+    page.evaluate("""async id=>{
+        mapRenderer.viewport.fit();
+        const from=document.querySelector('[data-node=qa-lfo] .port.output[data-port=value]');
+        const to=document.querySelector('[data-node="'+id+'"] .port.input[data-port=target]');
+        const a=from.getBoundingClientRect(),b=to.getBoundingClientRect();
+        const send=(type,r)=>from.dispatchEvent(new PointerEvent(type,{pointerId:42,isPrimary:true,bubbles:true,
+            buttons:type==='pointerup'?0:1,button:0,clientX:r.left+r.width/2,clientY:r.top+r.height/2}));
+        const capture=from.setPointerCapture;
+        try{from.setPointerCapture=()=>{};send('pointerdown',a);send('pointermove',b);send('pointerup',b);}
+        finally{from.setPointerCapture=capture;}
+        await edits;
+    }""", scanner)
+    assert page.evaluate("id=>state.patch.modRoutes.some(r=>r.to===id&&r.from==='qa-lfo'&&r.key==='scanCv')", scanner)
+
+    fader.evaluate(set_scan, 66.666)
+    readback = page.evaluate("id=>({scan:modById(id).scan,notice:$('notice').textContent})", scanner)
+    assert abs(readback['scan'] - 2/3) < 1e-10, readback
+    node.get_by_role('button', name='Invert Scan CV').evaluate("button=>button.click()")
+    wait_until(lambda: page.evaluate("id=>modById(id).scanInverted", scanner))
+    page.evaluate("async id=>{selectNodes([id],id);await renderParams();}", scanner)
+    depth = page.get_by_label('Depth (%)', exact=True)
+    depth.fill('50'); depth.press('Enter')
+    wait_until(lambda: page.evaluate("id=>state.patch.modRoutes.find(r=>r.to===id).depth===.5", scanner))
+    exact = page.locator('#params [data-param=scan]')
+    exact.fill('41.234567'); exact.press('Enter')
+    wait_until(lambda: page.evaluate("id=>Math.abs(modById(id).scan-.41234567)<1e-10", scanner))
+    assert node.locator('.scannerReadout').inner_text() == '41.2%'
+    assert not advisory.is_visible()
+    scan_range = node.locator('.scannerFader .modBand')
+    wait_until(lambda: scan_range.count() and scan_range.evaluate('path=>path.getTotalLength()') > 30)
+    (work / 'band-monitor').touch()
+    wait_until(lambda: node.locator('.scannerTrace[d^=M]').count() == 4)
+    wait_until(lambda: advisory.is_visible())
+    (work / 'band-monitor').unlink()
+    wait_until(lambda: node.locator('.scannerTrace[d=""]').count() == 4)
+    assert not advisory.is_visible()
+    fader.evaluate(set_scan, 0)
+
+    for theme in ('dark','light'):
+        await_theme = """async mode=>{
+            const palette=(await (await fetch('./theme.json')).json())[mode];
+            for(const [key,value] of Object.entries(palette))document.body.style.setProperty('--'+key,value);
+            document.body.dataset.theme=mode;document.body.style.colorScheme=mode;
+        }"""
+        page.evaluate(await_theme, theme)
+        assert node.locator('.scannerLane').evaluate_all("lanes=>lanes.every(lane=>lane.clientHeight>=20 && lane.clientWidth>=80)")
+        assert advisory.is_visible()
+        if output := os.environ.get('RIGLOOM_SCANNER_PREVIEW_DIR'):
+            rect = node.bounding_box()
+            page.screenshot(path=str(Path(output) / f'scanner-{theme}.png'), animations='disabled',
+                            clip=dict(x=rect['x']-14,y=rect['y']-4,width=rect['width']+28,height=rect['height']+8))
+
+    bypass.evaluate("button=>button.click()")
+    wait_until(lambda: bypass.get_attribute('aria-pressed') == 'true')
+    (work / 'band-monitor').touch()
+    page.evaluate("async id=>{await addSurfacePreset(sharinganPreset,undefined,[id]);await activateView('panel');}", scanner)
+    mirror = page.locator('.sharingan .modPanel[data-kind=scanner]')
+    mirror.locator('.scannerFader input').evaluate("input=>{input.value=57.3;input.dispatchEvent(new Event('input',{bubbles:true}));}")
+    wait_until(lambda: page.evaluate("id=>Math.abs(modById(id).scan-.573)<1e-8", scanner))
+    wait_until(lambda: mirror.locator('.scannerTrace[d^=M]').count() == 4)
+    assert mirror.locator('.scannerLane[data-input="0"] .scannerInputHint').is_visible()
+    assert mirror.locator('.scannerInputHint:visible').count() == 1
+
+    page.evaluate("()=>$('save').click()")
+    wait_until(lambda: (work/'portable.vspst').is_file() and page.evaluate("!$('save').disabled && !state.dirty"))
+    with zipfile.ZipFile(work/'portable.vspst') as archive:
+        chain = ET.fromstring(archive.read('chain.xml'))
+        saved = json.loads(chain.find('Patch').text)
+        assert chain.attrib['version'] == '29' and saved['mirrors'][0]['source'] == scanner
+        assert sorted(edge.get('toPort',0) for edge in saved['links'] if edge['to']==scanner) == [1,2,3]
+    print('PASS: Scanner manual/CV/Bypass wiring advisories, polarity, precision, four scopes, both themes, Sharingan and Save with an empty active input.', flush=True)
+
+
+def check_osc_workspace(page, work):
+    wait_until(lambda: (work / "workspace-ready").exists())
+    page.evaluate("""() => {
+        const search=$('search');search.value='PWM';search.dispatchEvent(new Event('input'));
+        document.querySelector('.modTile[data-kind=osc]').click();
+    }""")
+    osc = wait_until(lambda: page.evaluate("state.patch.mods?.find(m=>m.kind==='osc')?.id"))
+    node = page.locator(f'[data-node="{osc}"]')
+    assert page.evaluate("""id=>state.patch.midiLinks.some(e=>e.from==='IN' && e.to===id)
+        && state.patch.links.some(e=>e.from===id && e.to==='OUT')""", osc)
+    assert node.locator('.port.input[data-port=audio]').count() == 0
+    for port in ('.output[data-port=audio]', '.input[data-port=midi]', '.input[data-port=target]', '.input[data-port=mapping]'):
+        assert node.locator('.port'+port).count() == 1
+    assert node.locator('.modDial [role=slider]').count() == 7
+    assert node.get_by_role('slider', name='Coarse (st)', exact=True).count() == 1
+    fine_slider = node.get_by_role('slider', name='Tune (ct)', exact=True)
+    assert [fine_slider.get_attribute('aria-value'+key) for key in ('min','now','max')] == ['-100','0','100']
+    fine_slider.press('ArrowUp')
+    wait_until(lambda: page.evaluate("id=>modById(id).fineTune===1", osc))
+    fine_slider.press('Shift+ArrowDown')
+    wait_until(lambda: page.evaluate("id=>modById(id).fineTune===.9", osc))
+    fine_slider.evaluate("""async button=>{
+        const y=100,travel=15*canvasViews.map.scale,capture=button.setPointerCapture;
+        const send=(type,at)=>button.dispatchEvent(new PointerEvent(type,{pointerId:47,isPrimary:true,bubbles:true,
+            buttons:type==='pointerup'?0:1,button:0,shiftKey:true,clientX:50,clientY:at}));
+        try{button.setPointerCapture=()=>{};send('pointerdown',y);send('pointermove',y-travel);send('pointerup',y-travel);}
+        finally{button.setPointerCapture=capture;}
+        await edits;
+    }""")
+    wait_until(lambda: abs(page.evaluate("id=>modById(id).fineTune", osc)-1.9) < 1e-9)
+    fine = node.locator('input[data-param=fineTune]')
+    fine.fill('-17.34567')
+    fine.press('Enter')
+    fine.blur()
+    wait_until(lambda: page.evaluate("id=>modById(id).fineTune===-17.34567", osc))
+    assert fine.input_value() == '-17.3' and fine_slider.get_attribute('aria-valuetext') == '-17.3 ct'
+    wave = node.locator('select[data-param=oscWave]')
+    assert wave.locator('option').all_text_contents() == ['Tri-Saw', 'Saw', 'Pulse', 'Triangle']
+    path = node.locator('.modWave .traceLine')
+    wait_until(lambda: path.get_attribute('d'))
+    tri_saw = path.get_attribute('d')
+    wave.select_option('pulse')
+    wait_until(lambda: path.get_attribute('d') != tri_saw)
+    factory_pulse = path.get_attribute('d')
+    width_knob = node.get_by_role('slider', name='Pulse Width (%)', exact=True)
+    assert [width_knob.get_attribute('aria-value'+key) for key in ('min','now','max')] == ['5','42','95']
+    width_knob.press('Home')
+    wait_until(lambda: page.evaluate("id=>modById(id).pulseWidth===.05", osc) and path.get_attribute('d') != factory_pulse)
+    width_knob.press('End')
+    wait_until(lambda: page.evaluate("id=>modById(id).pulseWidth===.95", osc))
+    width_input = node.locator('input[data-param=pulseWidth]')
+    width_input.fill('23.45678')
+    width_input.press('Enter')
+    width_input.blur()
+    wait_until(lambda: abs(page.evaluate("id=>modById(id).pulseWidth", osc)-.2345678) < 1e-10)
+    assert width_input.input_value() == '23.5'
+    width_right = page.locator('#params input[data-param=pulseWidth]')
+    width_right.fill('50')
+    width_right.press('Enter')
+    width_right.blur()
+    wait_until(lambda: page.evaluate("id=>modById(id).pulseWidth===.5", osc))
+    detune = node.locator('input[data-param=detune]')
+    detune.fill('6.43218')
+    detune.press('Enter')
+    detune.blur()
+    wait_until(lambda: page.evaluate("id=>modById(id).detune===6.43218", osc))
+    assert detune.input_value() == '6.4'
+    assert node.locator('[aria-label="Detune (ct)"][role=slider]').get_attribute('aria-valuenow') == '6.4'
+    warmth = page.locator('#params input[data-param=warmth]')
+    warmth.fill('71.287')
+    warmth.press('Enter')
+    warmth.blur()
+    wait_until(lambda: abs(page.evaluate("id=>modById(id).warmth", osc)-.71287) < 1e-10)
+    sidebar_tune = page.locator('#params input[data-param=fineTune]')
+    sidebar_tune.fill('-99.87654')
+    sidebar_tune.press('Enter')
+    sidebar_tune.blur()
+    wait_until(lambda: page.evaluate("id=>modById(id).fineTune===-99.87654", osc))
+    assert fine.input_value() == '-99.9' and sidebar_tune.input_value() == '-99.9'
+    for theme in ('dark', 'light'):
+        page.evaluate("""async theme=>{
+            const palette=(await (await fetch('./theme.json')).json())[theme];
+            for(const [key,value] of Object.entries(palette))document.body.style.setProperty('--'+key,value);
+            document.body.dataset.theme=theme;document.body.style.colorScheme=theme;
+            mapRenderer.viewport.fit();
+        }""", theme)
+        assert node.evaluate("""n=>[...n.querySelectorAll('.modDial, .modOptions .field, .oscPitch')].every(el=>{
+            const r=el.getBoundingClientRect(),b=n.getBoundingClientRect();return r.width>0 && r.left>=b.left && r.right<=b.right+1;
+        })""")
+        if output := os.environ.get('RIGLOOM_OSC_PREVIEW_DIR'):
+            node.screenshot(path=str(Path(output)/f'osc-{theme}.png'), animations='disabled')
+    page.evaluate("async()=>{await addMod('lfo',{x:20,y:270});mapRenderer.viewport.fit()}")
+    connect_lfo = """async id=>{
+        const lfo=state.patch.mods.find(m=>m.kind==='lfo');
+        const jack=(node,selector)=>document.querySelector('[data-node="'+node+'"] .port'+selector);
+        const from=jack(lfo.id,'.output[data-port=value]'),to=jack(id,'.input[data-port=target]');
+        const a=from.getBoundingClientRect(),b=to.getBoundingClientRect(),capture=from.setPointerCapture;
+        const send=(type,r)=>from.dispatchEvent(new PointerEvent(type,{pointerId:42,isPrimary:true,bubbles:true,
+            buttons:type==='pointerup'?0:1,button:0,clientX:r.left+r.width/2,clientY:r.top+r.height/2}));
+        try{from.setPointerCapture=()=>{};send('pointerdown',a);send('pointermove',b);send('pointerup',b);}
+        finally{from.setPointerCapture=capture;}
+        await edits;
+    }"""
+    page.evaluate(connect_lfo, osc)
+    menu = page.get_by_role('dialog', name='Select a Mapping Target')
+    assert menu.locator('[data-key=tune] span').text_content() == 'Coarse'
+    assert menu.locator('[data-key=fineTune] span').text_content() == 'Tune'
+    assert menu.locator('[data-key=pulseWidth] span').text_content() == 'Pulse Width'
+    menu.locator('[data-key=warmth]').evaluate('b=>b.click()')
+    wait_until(lambda: page.evaluate("state.patch.modRoutes?.some(r=>r.key==='warmth')"))
+    page.evaluate("async id=>{selectNodes([id],id);await renderParams()}", osc)
+    depth = page.get_by_label('Depth (%)', exact=True)
+    depth.fill('24')
+    depth.press('Enter')
+    depth.blur()
+    wait_until(lambda: page.evaluate("state.patch.modRoutes[0].depth===.24"))
+    warmth_dial = node.locator('.modDial:has(input[data-param=warmth])')
+    wait_until(lambda: warmth_dial.locator('.modBand[d^=M]').count() == 1 and warmth_dial.locator('.modDot').count() == 1)
+    page.evaluate(connect_lfo, osc)
+    menu.locator('[data-key=fineTune]').evaluate('b=>b.click()')
+    wait_until(lambda: page.evaluate("state.patch.modRoutes.some(r=>r.key==='fineTune' && r.label==='Tune')"))
+    wait_until(lambda: node.locator('.modDial:has(input[data-param=fineTune]) .modDot').count() == 1)
+    page.evaluate(connect_lfo, osc)
+    menu.locator('[data-key=pulseWidth]').evaluate('b=>b.click()')
+    wait_until(lambda: page.evaluate("state.patch.modRoutes.some(r=>r.key==='pulseWidth' && r.label==='Pulse Width')"))
+    wait_until(lambda: node.locator('.modDial:has(input[data-param=pulseWidth]) .modDot').count() == 1)
+    page.evaluate("async id=>{await addSurfacePreset(sharinganPreset,undefined,[id]);await activateView('panel')}", osc)
+    mirror = page.locator('.sharingan .modPanel[data-kind=osc]')
+    wait_until(lambda: mirror.locator('.modDial:has(input[data-param=warmth]) .modDot').count() == 1)
+    wait_until(lambda: mirror.locator('.modDial:has(input[data-param=fineTune]) .modDot').count() == 1)
+    wait_until(lambda: mirror.locator('.modDial:has(input[data-param=pulseWidth]) .modDot').count() == 1)
+    mirror_width = mirror.locator('input[data-param=pulseWidth]')
+    mirror_width.fill('31.654321')
+    mirror_width.press('Enter')
+    mirror_width.blur()
+    wait_until(lambda: abs(page.evaluate("id=>modById(id).pulseWidth", osc)-.31654321) < 1e-10)
+    assert mirror_width.input_value() == '31.7'
+    mirror_tune = mirror.locator('input[data-param=fineTune]')
+    assert mirror_tune.input_value() == '-99.9'
+    mirror_tune.fill('-6.54321')
+    mirror_tune.press('Enter')
+    mirror_tune.blur()
+    wait_until(lambda: page.evaluate("id=>modById(id).fineTune===-6.54321", osc))
+    assert mirror_tune.input_value() == '-6.5'
+    mirror.locator('select[data-param=oscWave]').select_option('saw')
+    wait_until(lambda: page.evaluate("id=>modById(id).oscWave==='saw'", osc))
+    page.evaluate("()=>$('save').click()")
+    wait_until(lambda: page.evaluate("!$('save').disabled && !state.dirty"))
+    with zipfile.ZipFile(work/'portable.vspst') as archive:
+        chain = ET.fromstring(archive.read('chain.xml'))
+        saved = json.loads(chain.find('Patch').text)
+        voice = next(m for m in saved['mods'] if m['id'] == osc)
+        assert chain.attrib['version'] == '34' and saved['mirrors'][0]['source'] == osc
+        assert abs(voice['pulseWidth']-.31654321) < 1e-10
+        assert voice['fineTune'] == -6.54321 and voice['tune'] == 0
+        assert voice['oscWave'] == 'saw' and voice['detune'] == 6.43218 and abs(voice['warmth']-.71287) < 1e-10
+        preset_name = json.loads(archive.read('preset.json'))['name'] if 'preset.json' in archive.namelist() else 'portable'
+    shutil.copy2(work/'portable.vspst', work/'presets'/'portable.vspst')
+    start_preset_draft(page, work)
+    assert page.evaluate("!state.patch.mods?.length")
+    page.evaluate("()=>$('open').click()")
+    marker = work/'preset-action.txt'
+    marker.write_text(preset_name, encoding='utf-8')
+    wait_until(lambda: not marker.exists() and page.evaluate("!$('open').disabled"))
+    assert page.evaluate("id=>modById(id)", osc) == voice
+    assert page.evaluate("state.patch.modRoutes") == saved['modRoutes']
+    print('PASS: OSC shelf, MIDI/audio, live Pulse Width, Tune drag and keys, precise node/sidebar/Sharingan inputs, both themes, PWM mappings and .vspst reopen.', flush=True)
+
+
+def check_alt_warper_workspace(page, work):
+    wait_until(lambda: (work / "workspace-ready").exists())
+    warper = page.evaluate("""async()=>{
+        await addMod('altWarper',{x:320,y:96});
+        const warp=state.patch.mods.find(m=>m.kind==='altWarper');
+        await commit(p=>{
+            p.mods.push({...modDefaults('lfo'),id:'qa-warp-lfo',rate:.7,bipolar:true});
+            p.controls=[{id:'qa-warp-control',type:'knob',name:'Warp Macro',min:0,max:1,value:.52,maps:[]}];
+            p.positions['qa-warp-lfo']={x:24,y:285};
+            p.positions.IN={x:24,y:96};p.positions.OUT={x:650,y:96};
+            p.links=[{from:'IN',to:warp.id},{from:warp.id,to:'OUT'}];
+        });
+        mapRenderer.viewport.fit();return warp.id;
+    }""")
+    node = page.locator(f'[data-node="{warper}"]')
+    mode = node.locator('select[data-param=warpMode]')
+    assert mode.locator('option').all_text_contents() == [
+        'Bend +', 'Bend -', 'Bend +/-', 'PWM', 'Asym +', 'Asym -', 'Asym +/-', 'Flip', 'Mirror',
+        'Remap 1', 'Remap 2', 'Remap 3', 'Remap 4', 'Quantize', 'Odd/Even'
+    ]
+    for ports in ('.input[data-port=audio]', '.output[data-port=audio]', '.input[data-port=target]', '.input[data-port=mapping]'):
+        assert node.locator('.port' + ports).count() == 1
+    field = node.locator('input[data-param=windowMs]')
+    field.fill('12.3489')
+    field.press('Enter')
+    field.blur()
+    wait_until(lambda: page.evaluate("id=>modById(id).windowMs===12.3489", warper))
+    assert field.input_value() == '12.3'
+    amount = node.locator('input[data-param=warpAmount]')
+    amount.fill('38.666')
+    amount.press('Enter')
+    amount.blur()
+    readout = node.locator('.warperLive')
+    wait_until(lambda: readout.text_content() == '38.7%')
+
+    page.evaluate("""async id=>{
+        const port=(node,selector)=>document.querySelector('[data-node="'+node+'"] '+selector);
+        port(systemId('controller'),'.port.output[data-channel=qa-warp-control]').click();
+        port(id,'.port.input[data-port=mapping]').click();
+    }""", warper)
+    menu = page.get_by_role('dialog', name='Select a Mapping Target')
+    menu.locator('[data-key=warpAmount]').evaluate("button=>button.click()")
+    wait_until(lambda: page.evaluate("state.patch.controls[0].maps[0]?.key==='warpAmount'"))
+
+    page.evaluate("""async id=>{
+        mapRenderer.viewport.fit();
+        const from=document.querySelector('[data-node=qa-warp-lfo] .port.output[data-port=value]');
+        const to=document.querySelector('[data-node="'+id+'"] .port.input[data-port=target]');
+        const a=from.getBoundingClientRect(),b=to.getBoundingClientRect();
+        const send=(type,r)=>from.dispatchEvent(new PointerEvent(type,{pointerId:42,isPrimary:true,bubbles:true,
+            buttons:type==='pointerup'?0:1,button:0,clientX:r.left+r.width/2,clientY:r.top+r.height/2}));
+        const capture=from.setPointerCapture;
+        try{from.setPointerCapture=()=>{};send('pointerdown',a);send('pointermove',b);send('pointerup',b);}
+        finally{from.setPointerCapture=capture;}
+        await edits;
+    }""", warper)
+    menu.locator('[data-key=warpAmount]').evaluate("button=>button.click()")
+    wait_until(lambda: page.evaluate("id=>state.patch.modRoutes?.some(r=>r.to===id&&r.key==='warpAmount')", warper))
+    page.evaluate("async id=>{selectNodes([id],id);await renderParams();}", warper)
+    depth = page.get_by_label('Depth (%)', exact=True)
+    depth.fill('40')
+    depth.press('Enter')
+    depth.blur()
+    wait_until(lambda: page.evaluate("state.patch.modRoutes[0].depth===.4"))
+    (work / 'band-monitor').touch()
+    wait_until(lambda: node.locator('.warperPreview .traceLine[d^=M]').count() == 1)
+    first_amount = readout.text_content()
+    wait_until(lambda: readout.text_content() != first_amount)
+
+    def capture(label):
+        if output := os.environ.get('RIGLOOM_WARPER_PREVIEW_DIR'):
+            rect = node.bounding_box()
+            page.screenshot(path=str(Path(output) / f'alt-warper-{label}.png'), animations='disabled',
+                            clip=dict(x=rect['x']-14,y=rect['y']-4,width=rect['width']+28,height=rect['height']+8))
+
+    capture('dark')
+    mode.select_option('remap3')
+    wait_until(lambda: page.evaluate("id=>modById(id).warpMode==='remap3'", warper))
+    curve = node.locator('.warperCurve svg')
+    assert curve.is_visible() and not node.locator('.warperPreview').is_visible()
+    curve.evaluate("""svg=>{
+        const p=new DOMPoint(111,40).matrixTransform(svg.getScreenCTM());
+        svg.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,clientX:p.x,clientY:p.y,button:0}));
+    }""")
+    wait_until(lambda: curve.locator('.curvePoint').count() == 5)
+    value = page.locator('#params .warperPoints input[data-point=y]')
+    value.fill('62.3456')
+    value.press('Enter')
+    value.blur()
+    wait_until(lambda: page.evaluate("id=>modById(id).points.some(p=>Math.abs(p.y-.623456)<1e-10)", warper))
+    capture('remap')
+    page.evaluate("""async()=>{
+        const palette=(await (await fetch('./theme.json')).json()).light;
+        for(const [key,value] of Object.entries(palette))document.body.style.setProperty('--'+key,value);
+        document.body.dataset.theme='light';document.body.style.colorScheme='light';
+    }""")
+    capture('light')
+
+    page.evaluate("async id=>{await addSurfacePreset(sharinganPreset,undefined,[id]);await activateView('panel');}", warper)
+    mirror = page.locator('.sharingan .modPanel[data-kind=altWarper]')
+    mirror.locator('select[data-param=warpMode]').select_option('remap4')
+    wait_until(lambda: page.evaluate("id=>modById(id).warpMode==='remap4'", warper))
+    page.evaluate("()=>$('save').click()")
+    wait_until(lambda: (work/'portable.vspst').is_file() and page.evaluate("!$('save').disabled && !state.dirty"))
+    with zipfile.ZipFile(work/'portable.vspst') as archive:
+        chain = ET.fromstring(archive.read('chain.xml'))
+        saved = json.loads(chain.find('Patch').text)
+        node_state = next(m for m in saved['mods'] if m['id'] == warper)
+        assert chain.attrib['version'] == '30' and saved['mirrors'][0]['source'] == warper
+        assert node_state['warpMode'] == 'remap4' and node_state['windowMs'] == 12.3489
+        assert any(abs(p['y']-.623456) < 1e-10 for p in node_state['points'])
+        assert saved['modRoutes'][0]['depth'] == .4 and saved['controls'][0]['maps'][0]['key'] == 'warpAmount'
+        preset_name = json.loads(archive.read("preset.json"))["name"] if "preset.json" in archive.namelist() else "portable"
+    shutil.copy2(work / "portable.vspst", work / "presets" / "portable.vspst")
+    start_preset_draft(page, work)
+    assert page.evaluate("!state.patch.mods?.length")
+    page.evaluate("()=>$('open').click()")
+    marker = work / 'preset-action.txt'
+    marker.write_text(preset_name, encoding="utf-8")
+    wait_until(lambda: not marker.exists() and page.evaluate("!$('open').disabled"))
+    restored = page.evaluate("()=>({mods:state.patch.mods,modRoutes:state.patch.modRoutes,mirrors:state.patch.mirrors})")
+    assert next(m for m in restored["mods"] if m["id"] == warper) == node_state
+    assert restored["modRoutes"] == saved["modRoutes"] and restored["mirrors"] == saved["mirrors"]
+    print('PASS: Alt Warper node, all modes, Controller and LFO mappings, precision, editable Remap, themes, Sharingan and .vspst reopen.', flush=True)
+
+
 def check_batch_sharingan(page):
     sources = page.evaluate("state.patch.mods.map(m=>m.id)")
     page.evaluate("()=>selectAllGraphNodes()")
     page.locator(".patchNode.modNode .nodeTitle").first.dispatch_event("contextmenu", {"button": 2})
-    page.get_by_role("menuitem", name="添加到 Panel", exact=True).evaluate("b=>b.click()")
+    page.get_by_role("menuitem", name="Add to Panel", exact=True).evaluate("b=>b.click()")
     page.evaluate("()=>edits")
     cards = page.evaluate("state.patch.mirrors")
     assert sorted(card["source"] for card in cards) == sorted(sources)
@@ -2109,6 +2746,142 @@ def check_batch_sharingan(page):
         page.locator("#chain").dispatch_event("keydown", {"key": "z", "ctrlKey": True, "shiftKey": redo})
         page.evaluate("()=>edits")
         assert page.evaluate("state.patch.mirrors??[]") == (cards if redo else [])
+
+
+def check_builtin_wire_insert(page):
+    page.evaluate("""async ()=>{
+        await activateView('map');
+        await commit(p=>{
+            p.mods=[{...modDefaults('lrSplit'),id:'insert-split'},{...modDefaults('audioMixer'),id:'insert-mix'}];
+            p.positions={IN:{x:16,y:100},'insert-split':{x:232,y:100},'insert-mix':{x:786,y:100},OUT:{x:1120,y:100}};
+            p.links=[{from:'IN',to:'insert-split'},{from:'insert-split',fromPort:1,to:'insert-mix',gainDb:-6},
+                {from:'insert-mix',to:'OUT'}];
+        });
+        camera.scale=.7;mapRenderer.viewport.fit({x:0,y:0},true);
+    }""")
+
+    def drop(kind):
+        return page.evaluate("""kind=>{
+            $('library').classList.add('open');$('search').value=kind==='gain'?'VCA':'LFO';$('search').oninput();
+            const tile=document.querySelector('.modTile[data-kind="'+kind+'"]'), frame=$('chain').querySelector('.canvasFrame');
+            const hit=[...frame.querySelectorAll('.cableHit')].find(h=>h.graphLink.from==='insert-split');
+            const at=hit.getPointAtLength(hit.getTotalLength()*.5).matrixTransform(hit.getScreenCTM());
+            const dataTransfer=new DataTransfer(),options={dataTransfer,bubbles:true,cancelable:true,clientX:at.x,clientY:at.y};
+            tile.dispatchEvent(new DragEvent('dragstart',options));
+            hit.dispatchEvent(new DragEvent('dragover',options));
+            const highlighted=hit.previousElementSibling.classList.contains('insertTarget');
+            hit.dispatchEvent(new DragEvent('drop',options));
+            tile.dispatchEvent(new DragEvent('dragend',options));
+            return highlighted;
+        }""",kind)
+
+    def links():
+        return {tuple(edge) for edge in page.evaluate("state.patch.links.map(e=>[e.from,e.fromPort??0,e.to,e.toPort??0,e.gainDb??null])")}
+
+    original=links()
+    assert not drop('lfo')
+    page.wait_for_function("()=>state.patch.mods.some(m=>m.kind==='lfo')")
+    assert links()==original
+    assert drop('gain')
+    page.wait_for_function("()=>state.patch.mods.some(m=>m.kind==='gain')")
+    gain=page.evaluate("state.patch.mods.find(m=>m.kind==='gain').id")
+    assert links()==original-{('insert-split',1,'insert-mix',0,-6)}|{
+        ('insert-split',1,gain,0,None),(gain,0,'insert-mix',0,-6)}
+
+    point=page.evaluate("""()=>{
+        camera.scale=.7;mapRenderer.viewport.fit({x:0,y:0},true);
+        const cable=[...$('chain').querySelectorAll('.cableHit')].find(h=>h.graphLink.from==='IN');
+        const p=cable.getPointAtLength(cable.getTotalLength()*.5).matrixTransform(cable.getScreenCTM());
+        return {x:p.x,y:p.y};
+    }""")
+    title=page.locator(f'[data-node="{gain}"] .nodeTitle').bounding_box()
+    assert title
+    cdp=page.context.new_cdp_session(page)
+    try:
+        for action,at in [('touchStart',dict(x=title['x']+20,y=title['y']+10)),('touchMove',point),('touchEnd',None)]:
+            cdp.send('Input.dispatchTouchEvent',dict(type=action,touchPoints=[] if at is None else [at]))
+            page.evaluate("waitForCanvasPaint()")
+    finally:
+        cdp.detach()
+    page.wait_for_function("id=>state.patch.links.some(e=>e.from==='IN'&&e.to===id)",arg=gain)
+    moved=original-{('IN',0,'insert-split',0,None)}|{('IN',0,gain,0,None),(gain,0,'insert-split',0,None)}
+    assert links()==moved
+
+    page.locator('#chain').focus()
+    page.keyboard.press('Delete')
+    page.wait_for_function("id=>!modById(id)",arg=gain)
+    assert links()==original
+    page.keyboard.press('Control+z')
+    page.wait_for_function("id=>!!modById(id)",arg=gain)
+    assert links()==moved
+    page.keyboard.press('Control+Shift+z')
+    page.wait_for_function("id=>!modById(id)",arg=gain)
+    assert links()==original
+    print('PASS: built-in audio insertion, numbered ports, moving a serial insert, deletion and undo/redo.',flush=True)
+
+
+
+
+def check_routing_group_bypass(page, work):
+    plugin = page.evaluate("""async()=>{
+        const {Path:path}=state.modules.find(module=>module.Path.endsWith('RigLoom.vst3'));
+        const types=await request('inspect',{path});
+        await add(path,types.find(type=>!type.instrument),{x:200,y:64});
+        const plugin=state.chain.at(-1).id;
+        await commit(p=>{
+            p.mods=[
+                {...modDefaults('gain'),id:'bypass-active'},
+                {...modDefaults('gain'),id:'bypass-preselected',bypass:true},
+                {...modDefaults('gain'),id:'bypass-outside'}
+            ];
+            p.links=[
+                {from:'IN',to:plugin},{from:plugin,to:'bypass-active'},
+                {from:'bypass-active',to:'bypass-preselected'},{from:'bypass-preselected',to:'bypass-outside'},
+                {from:'bypass-outside',to:'OUT'}
+            ];
+        });
+        selectNodes([plugin,'bypass-active','bypass-preselected','IN','OUT',systemId('controller'),systemId('analyzer')]);
+        return plugin;
+    }""")
+    nodes = [plugin, "bypass-active", "bypass-preselected", "bypass-outside"]
+    selection = page.evaluate("[...nodeSelection]")
+    links = page.evaluate("state.patch.links")
+
+    def read_bypass():
+        return [page.locator(f'[data-node="{node}"] > .bypass').get_attribute("aria-pressed") == "true" for node in nodes]
+
+    def click_bypass(node):
+        page.locator(f'[data-node="{node}"] > .bypass').evaluate("button => button.click()")
+        page.evaluate("()=>edits")
+
+    def history(redo=False):
+        page.locator("#chain").dispatch_event("keydown", {"key": "z", "ctrlKey": True, "shiftKey": redo})
+        page.evaluate("()=>edits")
+
+    assert read_bypass() == [False, False, True, False]
+    click_bypass("bypass-preselected")
+    assert read_bypass() == [True, True, True, False] and page.evaluate("[...nodeSelection]") == selection
+    history()
+    assert read_bypass() == [False, False, True, False]
+    history(redo=True)
+    assert read_bypass() == [True, True, True, False]
+    click_bypass(plugin)
+    assert read_bypass() == [False, False, False, False]
+    click_bypass("bypass-outside")
+    assert read_bypass() == [False, False, False, True]
+    history()
+    click_bypass("bypass-active")
+    assert read_bypass() == [True, True, True, False] and page.evaluate("state.patch.links") == links
+
+    page.evaluate("() => $('save').click()")
+    wait_until(lambda: page.evaluate("!$('saveMenuButton').disabled && !state.dirty"))
+    shutil.copy2(work / "portable.vspst", work / "presets" / "Batch Bypass QA.vspst")
+    page.evaluate("() => $('open').click()")
+    marker = work / "preset-action.txt"
+    marker.write_text("Batch Bypass QA", encoding="utf-8")
+    wait_until(lambda: not marker.exists() and page.evaluate("!$('open').disabled && state.name==='Batch Bypass QA'"))
+    assert read_bypass() == [True, True, True, False] and page.evaluate("state.patch.links") == links
+    print("PASS: Routing batch bypass, mixed selection, one-step undo and redo, and preset recall.", flush=True)
 
 
 def check_edit_history(page,work):
@@ -2165,9 +2938,11 @@ def check_edit_history(page,work):
         page.evaluate("()=>edits")
     assert toolbar()=={'Undo':False,'Redo':True}
     assert not page.evaluate("state.dirty")
-    page.locator('#new').evaluate('button=>button.click()')
+    check_routing_group_bypass(page,work)
+    start_preset_draft(page, work)
     wait_until(lambda:toolbar()=={'Undo':False,'Redo':False})
     print("PASS: native history icons, shortcuts, Routing deletion, Panel edits, grouped input, branching and New.",flush=True)
+    check_builtin_wire_insert(page)
 
 
 def check_sharingan(page, plugin):
@@ -2195,25 +2970,428 @@ def check_sharingan(page, plugin):
             assert cards.nth(1).locator("button.bypass").get_attribute("aria-pressed") == value
 
 
-def main(host, bundle, check_picker, check_theme, history_only=False, mirror_mode=None, fixture=None):
+def host_space_counts(work):
+    def read_counts():
+        try:
+            return json.loads((work / "transport-counts.json").read_text(encoding="utf-8-sig"))
+        except PermissionError:
+            return None
+    return wait_until(read_counts, timeout=2)
+
+
+def expect_host_space(page, work, control, hold=False):
+    before = host_space_counts(work)
+    control.focus()
+    page.keyboard.down("Space")
+    try:
+        if hold:
+            page.keyboard.down("Space")
+        expected = {key: count + 1 for key, count in before.items()}
+        wait_until(lambda: host_space_counts(work) == expected, timeout=5)
+    finally:
+        page.keyboard.up("Space")
+    assert host_space_counts(work) == expected
+
+
+def check_transport_keys(page, work):
+    wait_until(lambda: (work / "workspace-ready").is_file())
+    assert host_space_counts(work) == {"down": 4, "up": 4}
+    node_id = page.evaluate("""async()=>{
+        await addMod('filter',{x:240,y:100});
+        return state.patch.mods.find(m=>m.kind==='filter').id;
+    }""")
+    node = page.locator(f'[data-node="{node_id}"]')
+    bypass = node.locator("button.bypass")
+    bypass.evaluate("b=>{b.focus();b.click();}")
+    wait_until(lambda: bypass.get_attribute("aria-pressed") == "true")
+    expect_host_space(page, work, bypass, hold=True)
+    assert bypass.get_attribute("aria-pressed") == "true"
+    bypass.press("Enter")
+    wait_until(lambda: bypass.get_attribute("aria-pressed") == "false")
+
+    dropdown = node.locator("select").first
+    dropdown.select_option(index=1)
+    page.evaluate("()=>edits")
+    value = dropdown.input_value()
+    expect_host_space(page, work, dropdown)
+    assert dropdown.input_value() == value
+    number = node.locator('input[type="number"]').first
+    value = number.input_value()
+    expect_host_space(page, work, number)
+    assert number.input_value() == value
+    cable = page.locator('#chain .cableHit').first
+    expect_host_space(page, work, cable)
+    assert page.evaluate("selectedWire === null")
+    cable.press("Enter")
+    assert page.evaluate("selectedWire !== null")
+
+    page.evaluate("()=>$('libraryToggle').click()")
+    search = page.locator("#search")
+    search.fill("Rig")
+    before = host_space_counts(work)
+    search.press("Space")
+    assert search.input_value() == "Rig " and host_space_counts(work) == before
+    page.evaluate("()=>$('libraryToggle').click()")
+    page.evaluate("()=>$('exportReview').showModal()")
+    page.locator("#reviewConnections").press("Space")
+    assert not page.evaluate("$('exportReview').open") and host_space_counts(work) == before
+
+    page.evaluate("()=>activateView('panel')")
+    trigger = page.locator('[data-control="transport-trigger"] .faceInput')
+    expect_host_space(page, work, trigger)
+    assert page.evaluate("state.patch.controls.find(c=>c.id==='transport-trigger').value") == 0
+    page.keyboard.down("Enter")
+    try:
+        wait_until(lambda: page.evaluate("state.patch.controls.find(c=>c.id==='transport-trigger').value === 100"))
+    finally:
+        page.keyboard.up("Enter")
+    wait_until(lambda: page.evaluate("state.patch.controls.find(c=>c.id==='transport-trigger').value === 0"))
+    print("PASS: Routing and Panel Space reach the test DAW once, while text, dialogs and Enter retain their actions.", flush=True)
+
+
+def check_panel_components(page, work):
+    wait_until(lambda: (work / "workspace-ready").is_file())
+    (work/'band-monitor').touch()
+    page.evaluate("""async () => {
+        await commit(p=>{
+            (p.mods??=[]).push({...modDefaults('filter'),id:'qa-filter',cutoffHz:1725.18},
+                        {...modDefaults('lfo'),id:'qa-lfo',rate:2,bipolar:true});
+            p.positions['qa-filter']={x:370,y:110};p.positions['qa-lfo']={x:112,y:265};
+            p.links=[{from:'IN',to:'qa-filter'},{from:'qa-filter',to:'OUT'}];
+            p.modRoutes=[{from:'qa-lfo',to:'qa-filter',key:'cutoffHz',depth:.12}];
+            p.controls.push({id:'level',name:'Blend',type:'knob',min:0,max:100,value:20,maps:[],
+                bounds:{x:6,y:6,width:112,height:112}});
+        });
+        await activateView('panel');
+    }""")
+    for kind in ('snapshotBar','modeSelector','modulationScope','parameterReadout','analyzer-correlation','snapshotMorph'):
+        tile = page.locator(f'[data-preset="{kind}"]')
+        assert tile.is_visible(), kind
+        tile.evaluate("button=>button.click()")
+        page.evaluate("()=>edits")
+    identifiers = page.evaluate("""()=>Object.fromEntries([...state.patch.panelWidgets,...state.patch.analyzers].map(w=>[w.kind,w.id]))""")
+    assert len(identifiers) == 6, identifiers
+    for kind, key in identifiers.items():
+        assert page.locator(f'[data-control="{key}"]').count() == 1, kind
+    page.evaluate("""async ids=>{
+        await request('controlValue',{id:'level',value:20});
+        const a=await request('panelSnapshotAction',{action:'create'});
+        await request('controlValue',{id:'level',value:80});
+        const b=await request('panelSnapshotAction',{action:'create'});
+        await commit(p=>{
+            panelItem(p,ids.snapshotBar).snapshots=[a,b];
+            Object.assign(panelItem(p,ids.snapshotMorph),{a,b});
+            Object.assign(panelItem(p,ids.parameterReadout),{node:'qa-filter',key:'cutoffHz',showBase:true});
+            panelItem(p,ids.correlation).source='IN';
+        });
+        await activateView('map');
+    }""", identifiers)
+    # The CDP touch events stay inside the isolated WebView.
+    page.evaluate("()=>mapRenderer.viewport.fit()")
+    source = page.locator('[data-node="qa-lfo"] .port.output[data-port="value"]').bounding_box()
+    dest = page.locator(f'.analyzerNode .port.input[data-channel="{identifiers["modulationScope"]}"]').bounding_box()
+    assert source and dest, "Missing Modulation Scope ports"
+    cdp = page.context.new_cdp_session(page)
+    try:
+        cdp.send("Emulation.setTouchEmulationEnabled", {"enabled": True})
+        for event, rect in (("touchStart",source),("touchMove",dest),("touchEnd",None)):
+            points = [] if rect is None else [dict(x=rect["x"]+rect["width"]/2,y=rect["y"]+rect["height"]/2,id=1)]
+            cdp.send("Input.dispatchTouchEvent",dict(type=event,touchPoints=points))
+    finally:
+        cdp.send("Emulation.setTouchEmulationEnabled",{"enabled":False})
+        cdp.detach()
+    wait_until(lambda:page.evaluate("id=>panelItem(state.patch,id).source", identifiers["modulationScope"]) == "qa-lfo")
+    page.evaluate("""async id=>{
+        await activateView('panel');
+        choosePanelItems([id],id);await renderParams();
+    }""", identifiers["modeSelector"])
+    page.get_by_label("Target Node", exact=True).select_option("qa-filter")
+    wait_until(lambda:page.get_by_label("Target Parameter", exact=True).locator('option[value="mode"]').count()==1)
+    page.get_by_label("Target Parameter", exact=True).select_option("mode")
+    mode = page.locator(f'[data-control="{identifiers["modeSelector"]}"]')
+    hp = mode.get_by_role("button", name="HP", exact=True)
+    wait_until(lambda:hp.count()==1)
+    hp.evaluate("button=>button.click()")
+    wait_until(lambda:hp.get_attribute('aria-pressed')=='true')
+    reading = page.locator(f'[data-control="{identifiers["parameterReadout"]}"]')
+    wait_until(lambda:reading.locator('small').inner_text()=='Base 1.7 kHz')
+    assert reading.locator('output').evaluate("v=>v.clientHeight>=22"), "Parameter readout needs room for both lines"
+    assert mode.locator('.panelButtonStrip').evaluate("strip=>strip.scrollHeight===strip.clientHeight"), "Default Filter choices fit without scrolling"
+    scope = page.locator(f'[data-control="{identifiers["modulationScope"]}"] .modulationScopeTrace')
+    wait_until(lambda:(scope.get_attribute('d') or '').startswith('M'))
+    meter = page.locator(f'[data-control="{identifiers["correlation"]}"] .correlationFace output')
+    wait_until(lambda:meter.inner_text() in ('1','1.0'))
+    bar = page.locator(f'[data-control="{identifiers["snapshotBar"]}"]')
+    a = bar.get_by_role("button",name="Snapshot 1",exact=True)
+    a.evaluate("button=>button.click()")
+    wait_until(lambda:a.get_attribute('aria-pressed')=='true')
+    morph = page.locator(f'[data-control="{identifiers["snapshotMorph"]}"] input')
+    morph.evaluate("""input=>{
+        input.value=.5;
+        input.dispatchEvent(new Event('input',{bubbles:true}));
+        input.dispatchEvent(new Event('change',{bubbles:true}));
+    }""")
+    wait_until(lambda:page.evaluate("async()=>Math.abs((await request('patch')).controls[0].value-50)<1e-6"))
+    def move_morph(value, end):
+        morph.evaluate("""(input,[value,end])=>{
+            input.value=value;
+            input.dispatchEvent(new Event('input',{bubbles:true}));
+            if(end)input.dispatchEvent(new Event('change',{bubbles:true}));
+        }""", [value,end])
+    move_morph(.25,False)
+    wait_until(lambda:page.evaluate("async()=>Math.abs((await request('patch')).controls[0].value-35)<1e-6"))
+    page.evaluate("()=>request('controlValue',{id:'level',value:37})")
+    move_morph(.75,True)
+    wait_until(lambda:page.evaluate("async()=> (await request('patch')).panelWidgets.find(w=>w.kind==='snapshotMorph').value===.75"))
+    taken_over = page.evaluate("async()=> (await request('patch')).controls[0].value")
+    assert abs(taken_over-37)<1e-4, taken_over
+    move_morph(.5,True)
+    wait_until(lambda:page.evaluate("async()=>Math.abs((await request('patch')).controls[0].value-50)<1e-6"))
+    preference = work/'local'/'RigLoom'/'appearance.txt'
+    preference.parent.mkdir(exist_ok=True,parents=True)
+    dual = page.locator('#dualView')
+    cards = [page.locator(selector) for selector in (
+        '#chain [data-node="IN"]', '#chain [data-node="qa-filter"]', '#surfaceCanvas [data-control="level"]')]
+
+    def selection_style(card):
+        return card.evaluate("""async card=>{
+            const title=card.querySelector('.nodeTitle,.widgetTitle');
+            const transitions=[...card.getAnimations(),...title.getAnimations()];
+            await Promise.all(transitions.map(animation=>animation.finished));
+            const frame=getComputedStyle(card);
+            return [frame.borderColor,frame.boxShadow,getComputedStyle(title).backgroundColor];
+        }""")
+
+    for palette in ('light','dark'):
+        preference.write_text(palette,encoding='utf-8')
+        wait_until(lambda:page.evaluate("document.body.dataset.theme")==palette)
+        assert page.evaluate("""() => [...document.querySelectorAll('.panelComponent')].every(card=>{
+            const r=card.getBoundingClientRect(),title=card.querySelector('.widgetTitle');
+            return r.width>70&&r.height>60&&title.getBoundingClientRect().height>10;
+        })""")
+        off = mode.locator('.panelChoice[aria-pressed="false"]').first
+        expected = 'rgb(248, 250, 252)' if palette=='light' else 'rgb(64, 65, 67)'
+        wait_until(lambda:off.evaluate("button=>getComputedStyle(button).backgroundColor")==expected)
+        if output := os.environ.get('RIGLOOM_PANEL_EDITOR_PREVIEW'):
+            page.screenshot(path=str(Path(output)/f'editor-{palette}.png'),animations='disabled')
+        dual.evaluate('button=>button.click()')
+        page.evaluate("()=>{selectNodes([]);setPanelSelection([])}")
+        before = [selection_style(card) for card in cards]
+        page.evaluate("()=>{selectNodes(['IN','qa-filter'],'qa-filter');setPanelSelection(['level'])}")
+        for card, unselected in zip(cards, before):
+            selected = selection_style(card)
+            assert selected[:2] == unselected[:2] and selected[2] != unselected[2], (palette, unselected, selected)
+        dual.press('Tab')
+        assert page.locator('#gridSnap').evaluate("""button=>{
+            const style=getComputedStyle(button),swatch=document.createElement('span');
+            swatch.style.color=style.getPropertyValue('--muted').trim();
+            return button.matches(':focus-visible') && style.outlineStyle==='solid' && style.outlineColor===swatch.style.color;
+        }"""), palette
+        dual.evaluate('button=>button.click()')
+        page.evaluate("id=>setPanelSelection([id])", identifiers["modeSelector"])
+    print('PASS: Routing and Panel selections use a face highlight and a separate neutral keyboard focus in both themes.', flush=True)
+    page.evaluate("()=>$('save').click()")
+    wait_until(lambda:(work/'portable.vspst').is_file() and page.evaluate("!state.dirty"))
+    with zipfile.ZipFile(work/'portable.vspst') as archive:
+        chain=ET.fromstring(archive.read('chain.xml'))
+        saved=json.loads(chain.find('Patch').text)
+        assert chain.attrib['version']=='33' and len(saved['panelWidgets'])==5, saved
+        assert saved['mods'][0]['mode']=='hp' and saved['analyzers'][0]['kind']=='correlation'
+        assert next(w for w in saved['panelWidgets'] if w['kind']=='snapshotMorph')['value']==.5
+    print('PASS: all six Panel components in the embedded editor, live bindings, Snapshot recall, morph and v33 save.',flush=True)
+
+
+def check_image_scanner_workspace(page, work):
+    import base64
+    import struct
+    import zlib
+
+    def chunk(name, data):
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+
+    source = work / 'Scan Stripes.png'
+    rows = bytearray()
+    for y in range(32):
+        rows.append(0)
+        for x in range(64):
+            rows.extend((4*x, 8*y, 255-4*x, 255))
+    png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack(">IIBBBBB", 64, 32, 8, 6, 0, 0, 0))
+    png += chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b'')
+    source.write_bytes(png)
+    index = work / 'local' / 'Snapshot Tool' / 'library-index-v1.json'
+    initial_index = index.read_bytes() if index.exists() else None
+
+    wait_until(lambda: (work / 'workspace-ready').exists())
+    scanner = page.evaluate("""async()=>{
+        await activateView('map');
+        $('search').value='Image Scanner';$('search').oninput();
+        const tile=document.querySelector('.modTile[data-kind=imageScanner]');
+        if(!tile||!tile.querySelector('use[href$="#imageScanner"]'))throw Error('Missing Image Scanner shelf tile');
+        await addMod('imageScanner',{x:38,y:100});
+        mapRenderer.viewport.fit();
+        return state.patch.mods.find(m=>m.kind==='imageScanner').id;
+    }""")
+    node = page.locator(f'[data-node="{scanner}"]')
+    assert node.get_by_role('button', name='Load Image').is_visible()
+    assert not node.locator('.port.input[data-port=audio],.port[data-port=midi]').count()
+    photo = node.locator('.imageScanPreview image')
+    image_field = node.locator('input[type=file]')
+    image_field.set_input_files(source)
+    wait_until(lambda: (photo.get_attribute('href') or '').startswith('data:image/png;base64,'))
+    assert node.get_by_role('button', name='Replace Image').get_attribute('title') == 'Replace Image · 64 × 32 px'
+    image_field.set_input_files(dict(name='Bad.png', mimeType='image/png', buffer=b'invalid image'))
+    wait_until(lambda: page.locator('#notice').inner_text().find('readable PNG or JPEG') >= 0)
+    assert page.evaluate("id=>modById(id).image.name", scanner) == source.name
+
+    options = node.locator('select[data-param=imageStep]')
+    assert options.locator('option').all_text_contents() == ['4 px','8 px','16 px','32 px','64 px']
+    options.select_option('4')
+    node.locator('select[data-param=imageBlend]').select_option('divide')
+    rate = node.locator('input[data-param=imageRateX]')
+    rate.fill('110.012345')
+    rate.press('Enter')
+    rate.blur()
+    wait_until(lambda: page.evaluate("id=>modById(id).imageRateX===110.012345", scanner))
+    assert rate.input_value() == '110'
+    page.locator('#params select[data-param=imageLoop]').select_option('pingPong')
+    page.locator('#params select[data-param=imageBipolar]').select_option('false')
+    node.locator('.imageScanPreview').press('ArrowRight')
+    wait_until(lambda: page.evaluate("id=>modById(id).imageStartX>0", scanner))
+
+    page.evaluate("""async scanner=>{
+        await addMod('filter',{x:390,y:100});
+        await addMod('trigger',{x:-280,y:100});
+        await addMod('lfo',{x:390,y:20});
+        await commit(p=>{
+            p.links=[];
+            const filter=p.mods.find(m=>m.kind==='filter').id,trigger=p.mods.find(m=>m.kind==='trigger').id;
+            const lfo=p.mods.find(m=>m.kind==='lfo').id;
+            p.positions[trigger]={x:24,y:20};p.positions[scanner]={x:24,y:308};
+            p.positions[filter]={x:315,y:308};p.positions.OUT={x:625,y:308};
+            p.positions[lfo]={x:326,y:20};
+        });
+        camera.scale=.8;mapRenderer.viewport.fit({x:0,y:0},true);
+    }""", scanner)
+    drag = """async([from,output,to,input,body=false])=>{
+        const find=(id,side,type)=>document.querySelector('[data-node="'+id+'"] .port.'+side+'[data-port="'+type+'"]');
+        const a=find(from,'output',output),b=find(to,'input',input);
+        const start=a.getBoundingClientRect(),end=(body?b.closest('.patchNode').querySelector('.nodeTitle'):b).getBoundingClientRect();
+        const capture=a.setPointerCapture;
+        const send=(type,r)=>a.dispatchEvent(new PointerEvent(type,{pointerId:51,isPrimary:true,bubbles:true,
+            buttons:type==='pointerup'?0:1,button:0,clientX:r.left+r.width/2,clientY:r.top+r.height/2}));
+        try{
+            a.setPointerCapture=()=>{};send('pointerdown',start);send('pointermove',end);
+            const hit=document.elementFromPoint(end.x+end.width/2,end.y+end.height/2);
+            if(!b.classList.contains('wireHover'))throw Error(JSON.stringify({
+                from,output,to,input, hit:hit?.className, hitNode:hit?.closest('.patchNode')?.dataset.node,
+                end:[end.x,end.y,end.width,end.height], viewport:[innerWidth,innerHeight],
+                candidate:b.classList.contains('wireCandidate')
+            }));
+            send('pointerup',end);
+        }
+        finally{a.setPointerCapture=capture;}
+        await edits;
+    }"""
+    effect = page.evaluate("state.patch.mods.find(m=>m.kind==='filter').id")
+    trigger = page.evaluate("state.patch.mods.find(m=>m.kind==='trigger').id")
+    page.evaluate(drag, [trigger, 'gate', scanner, 'reset'])
+    page.evaluate(drag, [scanner, 'audio', effect, 'audio'])
+    page.evaluate(drag, [effect, 'audio', 'OUT', 'audio'])
+    page.evaluate(drag, [scanner, 'value', effect, 'target'])
+    menu = page.get_by_role('dialog', name='Select a Mapping Target')
+    menu.locator('[data-key=cutoffHz]').evaluate('b=>b.click()')
+    wait_until(lambda: page.evaluate("state.patch.modRoutes?.some(r=>r.key==='cutoffHz')"))
+    assert page.evaluate("([id,trigger])=>triggerSource(modById(id))===trigger", [scanner, trigger])
+    lfo = page.evaluate("state.patch.mods.find(m=>m.kind==='lfo').id")
+    page.evaluate(drag, [lfo, 'value', scanner, 'target', True])
+    for key in ('imageRateX','imageRateY','imageColorMix'):
+        assert menu.locator(f'[data-key={key}]').is_visible()
+    menu.locator('[data-key=imageColorMix]').evaluate('b=>b.click()')
+    wait_until(lambda: page.evaluate("id=>state.patch.modRoutes.some(r=>r.to===id&&r.key==='imageColorMix')", scanner))
+    for selected in (scanner, effect):
+        page.evaluate("async id=>{selectNodes([id],id);await renderParams()}", selected)
+        assert page.get_by_label('Depth (%)', exact=True).count() == (2 if selected==scanner else 1)
+    page.evaluate("async id=>{selectNodes([id],id);await renderParams()}", scanner)
+    for theme in ('dark', 'light'):
+        page.evaluate("""async theme=>{
+            const palette=(await (await fetch('./theme.json')).json())[theme];
+            for(const [key,value] of Object.entries(palette))document.body.style.setProperty('--'+key,value);
+            document.body.dataset.theme=theme;document.body.style.colorScheme=theme;
+            mapRenderer.viewport.fit();
+        }""", theme)
+        assert node.evaluate("""n=>[...n.querySelectorAll('.imageScanPreview,.modOptions .field,.modDial')].every(control=>{
+            const r=control.getBoundingClientRect(),b=n.getBoundingClientRect();
+            return r.width>0&&r.left>=b.left&&r.right<=b.right+1;
+        })""")
+        assert node.locator('.imageScanPreview').evaluate(
+            "b=>b.querySelector('svg').clientHeight>=b.clientHeight-2")
+        if output := os.environ.get('RIGLOOM_IMAGE_PREVIEW_DIR'):
+            node.screenshot(path=str(Path(output)/f'image-scanner-{theme}.png'), animations='disabled')
+
+    page.evaluate("async id=>{await addSurfacePreset(sharinganPreset,undefined,[id]);await activateView('panel')}", scanner)
+    mirror = page.locator('.sharingan .modPanel[data-kind=imageScanner]')
+    wait_until(lambda: (mirror.locator('image').get_attribute('href') or '').startswith('data:image/png;base64,'))
+    ratio = mirror.locator('input[data-param=imageColorMix]')
+    ratio.fill('27.4123')
+    ratio.press('Enter')
+    ratio.blur()
+    wait_until(lambda: abs(page.evaluate("id=>modById(id).imageColorMix", scanner)-.274123) < 1e-10)
+    assert ratio.input_value() == '27.4'
+
+    page.evaluate("()=>$('save').click()")
+    wait_until(lambda: page.evaluate("!$('save').disabled && !state.dirty"))
+    with zipfile.ZipFile(work/'portable.vspst') as archive:
+        chain = ET.fromstring(archive.read('chain.xml'))
+        patch = json.loads(chain.find('Patch').text)
+        stored = next(module for module in patch['mods'] if module['id']==scanner)
+        assert chain.attrib['version'] == '40'
+        assert base64.b64decode(chain.find('Images/Image').text) == png
+        assert stored['imageRateX'] == 110.012345 and abs(stored['imageColorMix']-.274123) < 1e-10
+        assert stored['imageBipolar'] is False and stored['imageLoop'] == 'pingPong' and stored['imageBlend'] == 'divide'
+        assert {'from':scanner,'to':effect} in patch['links'] and patch['modRoutes'][0]['from'] == scanner
+        preset_name = json.loads(archive.read('preset.json'))['name'] if 'preset.json' in archive.namelist() else 'portable'
+    source.rename(work/'moved-original.png')
+    shutil.copy2(work/'portable.vspst', work/'presets'/'portable.vspst')
+    start_preset_draft(page, work)
+    assert page.evaluate("!state.patch.mods?.length")
+    (work/'preset-action.txt').write_text(preset_name, encoding='utf-8')
+    page.evaluate("()=>$('open').click()")
+    wait_until(lambda: page.evaluate("id=>!!modById(id)", scanner))
+    assert page.evaluate("id=>modById(id)", scanner) == stored
+    page.evaluate("async()=>{await activateView('map');mapRenderer.viewport.fit()}")
+    wait_until(lambda: (photo.get_attribute('href') or '').startswith('data:image/png;base64,'))
+    assert (index.read_bytes() if index.exists() else None) == initial_index
+    assert not index.with_name('library-scan.lock').exists()
+    print('PASS: Image Scanner import, invalid replacement, XY controls, Trigger, audio and modulation wiring, both themes, Sharingan and v40 recall.', flush=True)
+
+
+def main(host, bundle, check_picker, check_theme, history_only=False, mirror_mode=None, fixture=None, picker_only=False, scanner_only=False, warper_only=False, osc_only=False, panel_only=False, image_only=False, transport_only=False):
     with tempfile.TemporaryDirectory(prefix="rigloom-edit-") as tmp:
         work = Path(tmp)
         if fixture:
             (work/'fixture.json').write_text(json.dumps(fixture), encoding='utf-8')
-        if history_only:(work/'history-only').touch()
-        if check_picker:
+        if history_only or picker_only or scanner_only or warper_only or osc_only or panel_only or image_only or transport_only:(work/'history-only').touch()
+        if transport_only:(work/'transport-test').touch()
+        if check_picker or history_only or picker_only or scanner_only or warper_only or osc_only or image_only or transport_only:
             (work / "presets").mkdir()
             pref = work / "local" / "RigLoom" / "preset-directory.txt"
             pref.parent.mkdir(parents=True)
             pref.write_text(str(work / "presets"), encoding="utf-8")
+        if picker_only:
+            seed_preset_window(work)
         if check_theme:
             (work / "check-theme").touch()
             library = work / "local" / "Snapshot Tool" / "library-index-v1.json"
             library.parent.mkdir(parents=True, exist_ok=True)
-            modules = [{"Path":str(work / (vendor or "Unknown") / ("QA Format "+name)), "Category":"调制", "Vendor":vendor}
+            old_language = work / "roaming" / "Snapshot Tool" / "category-language.txt"
+            old_language.parent.mkdir(parents=True, exist_ok=True)
+            old_language.write_text("zh", encoding="utf-8")
+            modules = [{"Path":str(work / (vendor or "Unknown") / ("QA Format "+name)),
+                        "Category":"Modulation" if name == "Delay.vst3" else "调制", "Vendor":vendor}
                        for vendor,name in [("QA A","Chorus.vst3"),("QA A","Chorus.dll"),("QA B","Chorus.dll"),
                            ("QA A","Compressor.dll"),("QA A","Delay.vst3"),("QA A","Delay 2.dll"),
                            ("QA A","Legacy.vst3"),(None,"Legacy.dll")]]
+            modules.append({"Path":str(work / "Custom.vst3"), "Category":"音响空间", "Vendor":"未桥 音讯", "Declaration":"厂商标签"})
             library.write_text(json.dumps(modules), encoding="utf-8")
         exe = Path(shutil.copy2(host, work))
         # Resolve the distributed resources exactly as a hosted instance would.
@@ -2231,12 +3409,18 @@ def main(host, bundle, check_picker, check_theme, history_only=False, mirror_mod
             env = dict(os.environ, APPDATA=str(work / "roaming"), LOCALAPPDATA=str(work / "local"), WEBVIEW2_USER_DATA_FOLDER=str(profile),
                        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=0 --no-first-run")
             flags = win32con.CREATE_NO_WINDOW | win32con.CREATE_SUSPENDED
-            proc, thread, _, _ = win32process.CreateProcess(str(exe), subprocess.list2cmdline(
-                [str(exe), mirror_mode or "--edit-mode", str(work)]), None, None, False, flags, env, str(work), startup)
-            win32job.AssignProcessToJobObject(job, proc)
-            win32process.ResumeThread(thread)
+            def launch(mode):
+                process, thread, _, _ = win32process.CreateProcess(str(exe), subprocess.list2cmdline(
+                    [str(exe), mode, str(work)]), None, None, False, flags, env, str(work), startup)
+                win32job.AssignProcessToJobObject(job, process)
+                win32process.ResumeThread(thread)
+                return process
+            proc = launch(mirror_mode or "--edit-mode")
             with sync_playwright() as pw:
                 def workspace():
+                    failure = work / "failure.txt"
+                    if failure.exists():
+                        raise RuntimeError(failure.read_text(encoding="utf-8-sig"))
                     try:
                         port = (profile / "EBWebView" / "DevToolsActivePort").read_text().splitlines()[0]
                         browser = pw.chromium.connect_over_cdp("http://127.0.0.1:" + port, timeout=1800)
@@ -2251,15 +3435,37 @@ def main(host, bundle, check_picker, check_theme, history_only=False, mirror_mod
                 if mirror_mode:
                     assert page.url.endswith('?sharingan')
                     check_sharingan(page, fixture is not None)
+                    if transport_only:
+                        bypass=page.locator(".mirrorStage .sharingan button.bypass").first
+                        before=bypass.get_attribute("aria-pressed")
+                        expect_host_space(page, work, bypass)
+                        assert bypass.get_attribute("aria-pressed") == before
                     (work/'verified').touch()
                     wait_until(lambda: (work/'passed').exists())
                     print('PASS: Sharingan ' + ('third-party editor' if fixture else 'LFO, live waveform and project recall'))
                     return
-                if history_only:
+                if history_only or picker_only or scanner_only or warper_only or osc_only or panel_only or image_only or transport_only:
                     wait_until(lambda:page.evaluate("innerWidth>500"))
-                    check_edit_history(page,work)
+                    if transport_only: check_transport_keys(page, work)
+                    elif image_only: check_image_scanner_workspace(page, work)
+                    elif panel_only: check_panel_components(page, work)
+                    elif scanner_only: check_scanner_workspace(page, work)
+                    elif osc_only: check_osc_workspace(page, work)
+                    elif warper_only: check_alt_warper_workspace(page, work)
+                    elif picker_only: check_preset_metadata_workspace(page, work)
+                    else: check_edit_history(page, work)
                     (work/'verified').touch()
                     wait_until(lambda:(work/'passed').exists())
+                    if picker_only:
+                        assert win32event.WaitForSingleObject(proc, 10000) == 0 and win32process.GetExitCodeProcess(proc) == 0
+                        shutil.copyfile(work / "saved-preset-layout.json", work / "local" / "RigLoom" / "preset-layout.json")
+                        restarted = launch("--preset-layout-restart")
+                        assert win32event.WaitForSingleObject(restarted, 10000) == 0
+                        failure = work / "preset-restart-failure.txt"
+                        assert win32process.GetExitCodeProcess(restarted) == 0 and (work / "preset-restart-passed").is_file(), (
+                            failure.read_text(encoding="utf-8-sig") if failure.exists() else "Presets restart verification did not finish"
+                        )
+                        print("PASS: Presets restores selection, scroll, filters and layout across editor and host restarts, including inserted or missing presets.", flush=True)
                     return
                 gpu_session=page.context.browser.new_browser_cdp_session()
                 try:
@@ -2409,4 +3615,5 @@ if __name__ == "__main__":
         path, name, uid = args[args.index(mirror_mode) + 1:]
         fixture = dict(path=str(Path(path).resolve(strict=True)), name=name, uid=int(uid, 0))
     main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), "--check-picker" in args, "--check-theme" in args,
-         "--history-only" in args, mirror_mode, fixture)
+         "--history-only" in args, mirror_mode, fixture, "--picker-only" in args, "--scanner-only" in args, "--alt-warper-only" in args, "--osc-only" in args, "--panel-components" in args,
+         "--image-scanner-only" in args, "--transport-only" in args)

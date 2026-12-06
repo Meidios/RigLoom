@@ -7,7 +7,7 @@ function hasPluginMirrors(){return (sharinganRuntime||!!panelRenderer)&&!!state.
 function hasExpandedEditors(){return state.chain.some(slot=>nodePanelExpanded(slot.id));}
 
 function editorDisclosure(id){
-  const toggle=button('展开插件面板','chevron-right',()=>{
+  const toggle=button('Expand plugin editor','chevron-right',()=>{
     if(panelViewExceptions.has(id))panelViewExceptions.delete(id);else panelViewExceptions.add(id);
     mapRenderer?.update();updateEditorAction($('inspectorEditor'));scheduleCanvasEditors();
   });
@@ -133,7 +133,7 @@ function updateNodeEditor(node,id){
   const expanded=nodePanelExpanded(id),toggle=node.querySelector('.editorDisclosure');
   if(toggle){
     toggle.setAttribute('aria-expanded',String(expanded));
-    toggle.title=expanded?'收起插件面板':'展开插件面板';
+    toggle.title=expanded?'Collapse plugin editor':'Expand plugin editor';
     toggle.setAttribute('aria-label',toggle.title);
   }
   node.classList.toggle('expandedFx',expanded);
@@ -161,7 +161,7 @@ function updateNodeEditor(node,id){
   const width=oversize?Math.min(liveWidth,wantedWidth):liveWidth,height=oversize?Math.min(liveHeight,wantedHeight):liveHeight;
   node.style.setProperty('--editorWidth',width+'px');node.style.setProperty('--editorHeight',height+'px');
   slot.setAttribute('aria-label',nodeName(id)+(size?.generic?' · Generic Editor':' · Plugin Editor'));
-  const message=floatingEditors.has(id)?'已在独立窗口打开':size?.error?'Plugin editor unavailable. View parameters in the inspector.':'';
+  const message=floatingEditors.has(id)?'Open in a separate window':size?.error?'Plugin editor unavailable. View parameters in the inspector.':'';
   const content=slot.firstElementChild;
   if(content.textContent!==message)content.textContent=message;
   const overflow=oversize&&!message;
@@ -180,7 +180,7 @@ function updateNodeEditor(node,id){
     slot.classList.add('nativeDetail');updateNodeEditor(node,id);scheduleCanvasEditors();};
   content.onclick=detail;
   content.onkeydown=ev=>{if(overview&&['Enter',' '].includes(ev.key)){ev.preventDefault();detail();}};
-  slot.title=size?.error??(overview?'点击此处以原始尺寸编辑':overflow?'插件使用固定尺寸，可滚动查看完整界面':'');
+  slot.title=size?.error??(overview?'Click to edit at full size':overflow?'This plugin uses a fixed editor size. Scroll to see the full editor.':'');
 }
 function locateNodeEditor(id){
   const node=$('chain').querySelector('[data-node="'+CSS.escape(id)+'"]');
@@ -421,8 +421,8 @@ function initNodeEditors(){
   try{showNodePanels=localStorage.getItem('studio.nodePanels')!=='off';}catch{}
   function updateToggle(){
     toggle.setAttribute('aria-pressed',String(showNodePanels));
-    $('nodePanelLabel').textContent=showNodePanels?'Plugin Editor':'Compact View';
-    toggle.title=showNodePanels?'Switch to Compact View':'Show the native plugin editor';
+    $('nodePanelLabel').textContent=showNodePanels?'VST Window':'Compact View';
+    toggle.title=showNodePanels?'Switch to Compact View':'Switch to VST Window';
   }
   updateToggle();
   toggle.onclick=act(async()=>{

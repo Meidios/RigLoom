@@ -33,7 +33,7 @@ function selectNodes(ids,primary,fromDuplicate=false) {
 }
 function resetGraph() {
   resetNodeEditors();
-  mapRenderer?.viewport.destroy();mapRenderer=null;Object.assign(camera,{x:0,y:0,scale:1});
+  mapRenderer?.destroy();mapRenderer=null;Object.assign(camera,{x:0,y:0,scale:1});
   selectNodes(state.chain.length?[state.chain[0].id]:[]);
 }
 function selectedEffects() {
@@ -80,7 +80,7 @@ function copySelection() {
   if(!layout)return;
   return queueGraphEdit(async()=>{
     await request('copyNodes',{positions:layout.positions});copiedLayout=layout;
-    notice('已复制 '+Object.keys(layout.positions).length+' 个节点。');
+    notice('Nodes copied: '+Object.keys(layout.positions).length);
   });
 }
 function insertGraphNodes({point,duplicate=false}={}) {
@@ -115,13 +115,15 @@ function insertGraphNodes({point,duplicate=false}={}) {
 }
 
 function closeGraphMenu() {if(graphMenu){graphMenu.remove();graphMenu=null;scheduleCanvasEditors();}}
-function showCanvasMenu(e,box,items) {
+function showCanvasMenu(e,box,items,title=null) {
   closeGraphMenu();
-  const menu=el('div','','graphMenu');graphMenu=menu;
-  menu.tabIndex=-1;menu.setAttribute('role','menu');menu.setAttribute('aria-label',box.getAttribute('aria-label'));
+  const menu=el('div','','graphMenu'+(title?' graphTargetMenu':''));graphMenu=menu;
+  menu.tabIndex=-1;menu.setAttribute('role','menu');menu.setAttribute('aria-label',title??box.getAttribute('aria-label'));
+  if(title)menu.append(el('strong',title,'graphMenuTitle'));
   for(const [label,key,enabled,run] of items) {
     const b=el('button');b.setAttribute('role','menuitem');b.disabled=!enabled;
-    b.append(el('span',label),el('kbd',key));
+    b.append(el('span',label));
+    if(key)b.append(el('kbd',key));
     b.onclick=act(async()=>{closeGraphMenu();box.focus({preventScroll:true});await run();});
     menu.append(b);
   }
@@ -148,7 +150,7 @@ function initGraphCommands() {
     if(view!=='map'||document.querySelector('dialog[open]'))return;
     if(e.target.closest?.('.modPanel input,.modPanel textarea,.modPanel select,.modPanel button,.modPanel summary'))return;
     if(e.key==='Escape'){clearWireSource();updateWireHint();return;}
-    if(graphMenu?.matches('.parameterMenu')&&graphMenu.contains(e.target))return;
+    if(graphMenu?.matches('.parameterMenu,.graphTargetMenu')&&graphMenu.contains(e.target))return;
     if(!(e.target===document.body||box.contains(e.target)||graphMenu?.contains(e.target)))return;
     let command;
     if(e.ctrlKey&&!e.altKey&&!e.shiftKey){
@@ -233,7 +235,8 @@ function bindNodeGestures(node,title,id,redraw,positionDrafts) {
       if(node.isConnected)mapRenderer.update();
     }
     let moved=false,dx=0,dy=0;
-    const spliceable=starts.length===1&&state.chain.some(s=>s.id===id&&!s.instrument);
+    const spliceable=starts.length===1&&(canInsertMod(node.dataset.modKind)||patchModuleSpec(node.dataset.modKind)?.midiEffect||
+      state.chain.some(s=>s.id===id&&!s.instrument));
     let insertion=null;
     const listeners=new AbortController();
     function move(m){
@@ -268,11 +271,7 @@ function bindNodeGestures(node,title,id,redraw,positionDrafts) {
                 const system=systemKind(key);
                 if(system)p[system+'Position']=point;else p.positions[key]=point;
               }
-              if(insertion){
-                const links=spliceExisting(p.links,id,insertion);
-                if(!links)throw Error('The audio connection has changed. Drag again.');
-                p.links=links;
-              }
+              if(insertion)insertGraphEffect(p,id,node.dataset.modKind,insertion);
             });
           }else await renderParams();
         }finally{releaseDraft(!dx&&!dy);}
@@ -319,43 +318,46 @@ function bindCanvasGestures(box,world,nodes,redraw) {
     }else{
       if(node&&!nodeSelection.has(node.dataset.node))selectNodes([node.dataset.node],node.dataset.node);
       const ids=selectedEffects().map(selected=>selected.dataset.node),canCopy=ids.length>0;
-      if(node&&canCopy)items.push(['添加到 Panel','',true,()=>addSurfacePreset(sharinganPreset,undefined,ids)]);
-      if(node||canCopy)items.push(['复制','Ctrl+C',canCopy,copySelection]);
-      items.push(['粘贴','Ctrl+V',!!copiedLayout,()=>insertGraphNodes({point})]);
-      if(node||canCopy)items.push(['创建副本','Ctrl+D',canCopy,()=>insertGraphNodes({duplicate:true})]);
-      if(ids.length)items.push(['删除','Del',true,()=>deleteGraphNodes(ids)]);
+      if(node&&canCopy)items.push(['Add to Panel','',true,()=>addSurfacePreset(sharinganPreset,undefined,ids)]);
+      if(node||canCopy)items.push(['Copy','Ctrl+C',canCopy,copySelection]);
+      items.push(['Paste','Ctrl+V',!!copiedLayout,()=>insertGraphNodes({point})]);
+      if(node||canCopy)items.push(['Duplicate','Ctrl+D',canCopy,()=>insertGraphNodes({duplicate:true})]);
+      if(ids.length)items.push(['Delete','Del',true,()=>deleteGraphNodes(ids)]);
     }
-    items.push(['全选','Ctrl+A',true,selectAllGraphNodes]);
+    items.push(['Select All','Ctrl+A',true,selectAllGraphNodes]);
     showCanvasMenu(e,box,items);await renderParams();
   });
   frame.ondragover=e=>{
     if(!e.dataTransfer.types.includes(moduleDragType)&&!e.dataTransfer.types.includes(modDragType))return;
     e.preventDefault();e.dataTransfer.dropEffect='copy';box.classList.add('dropActive');
-    if(e.dataTransfer.types.includes(moduleDragType))highlightInsertion(world,e);
+    if(e.dataTransfer.types.includes(midiInsertDragType))highlightInsertion(world,e,null,true);
+    else if(e.dataTransfer.types.includes(moduleDragType)||e.dataTransfer.types.includes(audioInsertDragType))highlightInsertion(world,e);
   };
   frame.ondragleave=e=>{if(!frame.contains(e.relatedTarget)){box.classList.remove('dropActive');clearInsertion(world);}};
   frame.ondrop=act(async e=>{
     e.preventDefault();box.classList.remove('dropActive');
     const kind=e.dataTransfer.getData(modDragType),path=e.dataTransfer.getData(moduleDragType);
     const isMod=Object.hasOwn(modKinds,kind);
-    const edge=!isMod&&path?highlightInsertion(world,e):null;clearInsertion(world);
+    const midi=isMod&&patchModuleSpec(kind)?.midiEffect;
+    const edge=(isMod?midi||canInsertMod(kind):!!path)?highlightInsertion(world,e,null,midi):null;clearInsertion(world);
     if(!isMod&&!state.modules.some(m=>m.Path===path))return;
     let point=nodePlacement(worldPoint(world,e));
-    if(edge)point=insertPosition(world,edge,{x:point.x-70,y:point.y-32});
+    if(edge&&!isMod)point=insertPosition(world,edge,{x:point.x-70,y:point.y-32});
     await activateView('map');
     box.focus({preventScroll:true});
-    if(isMod)await addMod(kind,point);
+    if(isMod)await addMod(kind,point,edge);
     else await inspect(path,path.split(/[\\/]/).pop(),point,edge);
   });
 }
 
 function clearInsertion(world){world?.querySelector('.cable.insertTarget')?.classList.remove('insertTarget');}
-function insertPosition(world,edge,point,moving){
+function insertPosition(world,edge,point,moving,modSize){
   const nodes=[...world.querySelectorAll('.patchNode')],up=nodes.find(n=>n.dataset.node===edge.from),down=nodes.find(n=>n.dataset.node===edge.to);
-  const width=moving?.offsetWidth??(showNodePanels?240:141),height=moving?.offsetHeight??(showNodePanels?152:83);
+  const width=modSize?.width??moving?.offsetWidth??(showNodePanels?240:141);
+  const height=modSize?.height??moving?.offsetHeight??(showNodePanels?152:83);
   let {x,y}=point;
   const first=up.offsetLeft+up.offsetWidth+24,last=down.offsetLeft-width-24;
-  const autoOutput=!moving && edge.to==='OUT' && !Object.hasOwn(state.patch.positions,'OUT');
+  const autoOutput=!moving&&!modSize && edge.to==='OUT' && !Object.hasOwn(state.patch.positions,'OUT');
   if(up.offsetLeft<down.offsetLeft){
     if(autoOutput)x=Math.max(first,x);
     else if(first<=last)x=bounded(x,first,last);
@@ -368,23 +370,33 @@ function insertPosition(world,edge,point,moving){
   }
   return nodePlacement({x,y});
 }
+function insertGraphEffect(p,id,kind,edge){
+  const midi=patchModuleSpec(kind)?.midiEffect,field=midi?'midiLinks':'links';
+  const links=spliceExisting(p[field]??[],id,edge);
+  if(!links)throw Error('The '+(midi?'MIDI':'audio')+' connection has changed. Drag again.');
+  p[field]=links;
+}
 function spliceExisting(links,id,edge){
   if(edge.from===id||edge.to===id)return null;
-  const target=links.find(l=>l.from===edge.from&&l.to===edge.to&&(l.fromPort??0)===(edge.fromPort??0));
+  const key=edgeKey(edge),target=links.find(l=>edgeKey(l)===key);
   if(!target)return null;
   const inputs=links.filter(l=>l.to===id),outputs=links.filter(l=>l.from===id);
+  const serial=inputs.length===1&&outputs.length===1;
   const next=links.filter(l=>l!==target);
-  function add(from,to,port,settings){
-    if(next.some(l=>l.from===from&&l.to===to&&(l.fromPort??0)===port))return;
-    const link={...settings,from,to};if(port)link.fromPort=port;else delete link.fromPort;next.push(link);
+  function add(from,to,fromPort,settings,toPort=settings?.toPort??0){
+    const link={...settings,from,to};
+    if(fromPort)link.fromPort=fromPort;else delete link.fromPort;
+    if(toPort)link.toPort=toPort;else delete link.toPort;
+    if(!next.some(l=>edgeKey(l)===edgeKey(link)))next.push(link);
   }
-  if(inputs.length===1 && outputs.length===1){
+  if(serial){
     // Move a serial insert and close its former gap. Branched nodes retain each existing tap and input.
     next.splice(next.indexOf(inputs[0]),1);next.splice(next.indexOf(outputs[0]),1);
-    if(inputs[0].from!==edge.from||outputs[0].to!==edge.to||(inputs[0].fromPort??0)!==(edge.fromPort??0))
+    if(edgeKey({...outputs[0],from:inputs[0].from,fromPort:inputs[0].fromPort})!==key)
       add(inputs[0].from,outputs[0].to,inputs[0].fromPort??0,outputs[0]);
   }
-  add(edge.from,id,edge.fromPort??0);add(id,edge.to,0,target);
+  add(edge.from,id,edge.fromPort??0,serial?inputs[0]:null,inputs.length===1?inputs[0].toPort??0:0);
+  add(id,edge.to,serial?outputs[0].fromPort??0:0,target);
   const seen=new Set(),active=new Set(),children=new Map();
   for(const l of next){if(!children.has(l.from))children.set(l.from,[]);children.get(l.from).push(l.to);}
   function hasCycle(n){
@@ -417,16 +429,18 @@ function wireAtPoint(world,x,y,moving){
   }
   return best;
 }
-function highlightInsertion(world,e,moving){
+function highlightInsertion(world,e,moving,midi=patchModuleSpec(moving?.dataset.modKind)?.midiEffect){
   let hit=wireAtPoint(world,e.clientX,e.clientY,moving);
   if(!hit&&moving){
-    const r=moving.getBoundingClientRect(),port=moving.querySelector('.port.output').getBoundingClientRect(),y=port.top+port.height/2;
+    const r=moving.getBoundingClientRect(),port=moving.querySelector('.port.output[data-port='+(midi?'midi':'audio')+']').getBoundingClientRect(),y=port.top+port.height/2;
     for(const x of [r.left+r.width/2,r.left+r.width*.25,r.right-r.width*.25]){
       hit=wireAtPoint(world,x,y,moving);if(hit)break;
     }
   }
-  if(hit && (hit.graphLink.type || (moving&&!spliceExisting(state.patch.links,moving.dataset.node,hit.graphLink))))hit=null;
+  if(hit && (midi?hit.graphLink.type!=='midi':!!hit.graphLink.type))hit=null;
+  const edge=hit&&{from:hit.graphLink.from,to:hit.graphLink.to,fromPort:hit.graphLink.fromPort,toPort:hit.graphLink.toPort};
+  if(hit&&moving&&!spliceExisting((midi?state.patch.midiLinks:state.patch.links)??[],moving.dataset.node,edge))hit=null;
   const line=hit?.previousElementSibling,old=world.querySelector('.cable.insertTarget');
   if(old!==line){old?.classList.remove('insertTarget');line?.classList.add('insertTarget');}
-  return hit?{from:hit.graphLink.from,to:hit.graphLink.to,fromPort:hit.graphLink.fromPort}:null;
+  return hit?edge:null;
 }
