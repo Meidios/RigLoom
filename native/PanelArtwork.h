@@ -55,10 +55,13 @@ public:
     Colour colour(const char* token) const {
         return Colour::fromString("ff" + theme[token].toString().substring(1));
     }
-    void readoutBackground(Graphics& g, Rectangle<float> area) const {
+    void readoutBackground(Graphics& g, Rectangle<float> area, float inset=0.f, bool rightAligned=false) const {
         if(area.isEmpty())return;
-        g.setColour(colour("pressed"));
-        g.fillRoundedRectangle(area,jmin(4.f,area.getHeight()*.25f));
+        const auto trim=jlimit(0.f,inset,(area.getWidth()-68.f)*.5f);
+        area=rightAligned?area.withTrimmedLeft(2.f*trim):area.reduced(trim,0.f);
+        const auto radius=theme.hasProperty("surfaceBase")?10.5f:8.5f;
+        g.setColour(colour("pressed").withAlpha(.60f));
+        g.fillRoundedRectangle(area,jmin(radius,area.getHeight()*.5f,area.getWidth()*.5f));
     }
     void styleLabel(Label& label, float size, Colour ink, bool semibold = false) const {
         label.setFont(fonts->font(size, semibold));
@@ -188,8 +191,7 @@ public:
     void drawLabel(Graphics& g, Label& label) override {
         // The background follows the label, including visibility and channel layout.
         const auto area=label.getLocalBounds().toFloat();
-        const auto inset=jlimit(0.f,8.f,(area.getWidth()-68.f)*.5f);
-        if(label.getText().isNotEmpty())readoutBackground(g,area.reduced(inset,0.f));
+        if(label.getText().isNotEmpty())readoutBackground(g,area,18.f);
         if (label.isBeingEdited()) { LookAndFeel_V4::drawLabel(g,label); return; }
         g.setColour(label.findColour(Label::textColourId));
         g.setFont(label.getFont());

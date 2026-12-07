@@ -936,7 +936,7 @@ public:
         auto area=getLocalBounds().reduced(9,6);
         if(title.isVisible())area.removeFromTop(23);
         auto unit=area.removeFromBottom(16);
-        art.readoutBackground(g,unit.toFloat());unit.removeFromRight(5);
+        art.readoutBackground(g,unit.toFloat(),connected?10.f:0.f,true);unit.removeFromRight(5);
         g.setColour(muted); g.setFont(art.fonts->font(11));
         const auto scale=kind=="oscilloscope"?"L / R · 20 ms":kind=="spectrum"?"Hz · dBFS":kind=="correlation"?"L/R · 300 ms":peak?"dBFS":"LUFS";
         g.drawText((connected?String():String::fromUTF8("Disconnected · "))+String::fromUTF8(scale),unit,Justification::centredRight);
@@ -957,7 +957,7 @@ public:
             g.setColour(muted);g.drawVerticalLine(roundToInt(rail.getCentreX()),rail.getY(),rail.getBottom());
             g.setFont(art.fonts->font(10));g.drawText(String::fromUTF8("−1"),ticks,Justification::centredLeft);
             g.drawText("0",ticks,Justification::centred);g.drawText("+1",ticks,Justification::centredRight);
-            art.readoutBackground(g,text.toFloat());
+            art.readoutBackground(g,text.toFloat(),18.f);
             g.setColour(ink);g.setFont(art.fonts->font(13));
             g.drawText(valid?panelDecimal((double)values[0]):String::fromUTF8("—"),text,Justification::centred);
             return;
@@ -987,7 +987,7 @@ public:
             const bool valid=!values[i].isVoid(); const double db=valid?(double)values[i]:-INFINITY;
             g.setColour(muted); g.setFont(art.fonts->font(fontSize));
             g.drawText(rows[i]=="mono"?"Mono":rows[i].toUpperCase(),channel,vertical?Justification::centred:Justification::centredLeft);
-            art.readoutBackground(g,readout.withSizeKeepingCentre(readout.getWidth(),jmin(readout.getHeight(),fontSize+3.f)));
+            art.readoutBackground(g,readout.withSizeKeepingCentre(readout.getWidth(),jmin(readout.getHeight(),fontSize+3.f)),10.f,!vertical);
             if(!vertical)readout.removeFromRight(4.f);
             g.setColour(ink);
             g.drawText(art.fonts->tabular(valid?String(db,1):String::fromUTF8(connected?"−∞":"—")),readout,vertical?Justification::centred:Justification::centredRight);

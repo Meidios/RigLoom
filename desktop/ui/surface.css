@@ -53,14 +53,28 @@
 .widget output{line-height:16px;pointer-events:none}
 .widget.hasColor output{color:var(--ink)}
 /* Keep the well on the readout itself so hidden values leave no empty strip. */
-.widget :is(output,.analysisUnit,.analysisValue,.modulationScopeAxis,.vectorFields input){
-  background:var(--pressed);border-radius:4px;
+.widget{--readout-fill:color-mix(in srgb,var(--pressed) 60%,transparent);--readout-radius:9px}
+[data-theme="dark"] .widget{--readout-radius:11px}
+.widget :is(output,.analysisUnit,.analysisValue,.modulationScopeAxis,.vectorFields input),
+.widget .panelParameterReadout:has(output:not([hidden])){
+  background:var(--readout-fill);border-radius:var(--readout-radius);
 }
-.widget>output,.channelCell>output{margin-inline:clamp(0px,calc(50% - 34px),8px)}
+/* Keep room for narrow channels and longer parameter names. */
+.widget>output,.channelCell>output,.widget .panelSnapshotMorph output,.widget .correlationFace output{
+  justify-self:center;width:max-content;max-width:100%;min-width:min(100%,max(68px,calc(100% - var(--trim,36px))));
+}
+.widget .panelSnapshotMorph output{--trim:28px}
+.widget .correlationFace output{--trim:20px}
+.widget .verticalMeter .analysisValue{margin-inline:clamp(0px,calc(50% - 34px),10px)}
 .widget .analysisValue{line-height:1.2;justify-self:stretch}
+.widget .analysisUnit,.widget .analysisFace:not(.verticalMeter) .analysisValue{
+  justify-self:end;width:max-content;max-width:100%;min-width:min(100%,max(68px,calc(100% - 20px)));
+}
 .widget .analysisFace:not(.verticalMeter) .analysisValue{padding-right:4px}
 .widget .modulationScopeAxis{padding-inline:4px}
-.widget .panelParameterReadout:has(output:not([hidden])){align-self:center;height:auto;padding:1px 3px;background:var(--pressed);border-radius:4px}
+.widget .panelParameterReadout:has(output:not([hidden])){
+  align-self:center;height:auto;padding:1px 3px;margin-inline:clamp(0px,calc(50% - 34px),10px);
+}
 .widget .panelParameterReadout output{background:transparent}
 .widget .controlFace{width:100%;height:100%;min-width:0;min-height:0;max-width:none;aspect-ratio:auto;margin:0}
 .panelRegion{display:block;padding:0;border-color:var(--border);background:color-mix(in srgb,var(--panel) 72%,transparent)}

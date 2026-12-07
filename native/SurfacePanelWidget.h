@@ -87,7 +87,7 @@ public:
         if(kind=="parameterReadout" || kind=="snapshotMorph"){
             auto area=value.getBounds();
             if(kind=="parameterReadout" && base.getText().isNotEmpty())area=area.getUnion(base.getBounds());
-            art.readoutBackground(g,area.toFloat());
+            art.readoutBackground(g,area.toFloat(),kind=="snapshotMorph"?14.f:10.f);
         }
         if(kind!="modulationScope")return;
         auto area=body().toFloat();auto labels=area.removeFromBottom(13.f);
