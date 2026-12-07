@@ -4035,7 +4035,7 @@ void editModeHost(const File& work) {
                                "The first Save shows the full metadata form");
                         if(action=="save-first-preset"){
                             name.setText("Routing Draft QA",false);
-                            presetWindowControl<TextEditor>(*window,"Category").setText("QA Routing",false);
+                            presetWindowControl<ComboBox>(*window,"Category").setText("QA Routing",dontSendNotification);
                             presetWindowControl<TextEditor>(*window,"Author").setText("RigLoom QA",false);
                             presetWindowControl<TextEditor>(*window,"Tags").setText("Routing, Draft",false);
                             presetWindowControl<TextEditor>(*window,"Comments").setText("First save.\nKeep the routing.",false);
@@ -4053,7 +4053,7 @@ void editModeHost(const File& work) {
                     }else if(action=="rename"){
                         expect(browser->keyPressed(KeyPress(KeyPress::F2Key)),"Open metadata for the current preset");
                         presetWindowControl<TextEditor>(*window,"Name").setText("Picker Renamed",false);
-                        presetWindowControl<TextEditor>(*window,"Category").setText("QA Collection",false);
+                        presetWindowControl<ComboBox>(*window,"Category").setText("QA Collection",dontSendNotification);
                         presetWindowControl<TextEditor>(*window,"Author").setText("RigLoom QA",false);
                         pickerAction.replaceWithText("after-rename");
                         presetWindowControl<Button>(*window,"Save").onClick();

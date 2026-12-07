@@ -112,7 +112,7 @@ void checkBrowser(PresetLibrary& library, const File& root) {
     auto& tagsFilter = controlWithTitle<ComboBox>(browser, "Filter by preset tag");
     auto& list = controlWithTitle<ListBox>(browser, "Presets");
     auto& name = controlWithTitle<TextEditor>(browser, String::fromUTF8(u8"Name"));
-    auto& category = controlWithTitle<TextEditor>(browser, String::fromUTF8(u8"Category"));
+    auto& category = controlWithTitle<ComboBox>(browser, String::fromUTF8(u8"Category"));
     auto& author = controlWithTitle<TextEditor>(browser, String::fromUTF8(u8"Author"));
     auto& comments = controlWithTitle<TextEditor>(browser, "Comments");
     auto& tags = controlWithTitle<TextEditor>(browser, "Tags");
@@ -187,6 +187,12 @@ void checkBrowser(PresetLibrary& library, const File& root) {
     check(newRequests == 1 && search.isVisible(), "New requests a draft before opening the save form");
     browser.openNewPresetForm({});
     check(fields.isVisible() && !search.isVisible() && category.getText() == "Rooms" && kind.getText() == "Effect", "First Save shows the form with category and type defaults");
+    check(category.isTextEditable() && category.getSelectedId() == 3 && category.getItemText(0) == "Uncategorized",
+          "New preset offers existing categories and an explicit empty option");
+    category.setSelectedItemIndex(0, sendNotificationSync);
+    check(category.getSelectedId() == 2 && categories.getText() == "Rooms", "Clearing the draft category leaves the filter alone");
+    category.setSelectedItemIndex(1, sendNotificationSync);
+    check(category.getText() == "Rooms", "Choose an existing category for a new preset");
     check(comments.isVisible() && comments.isEmpty() && comments.isMultiLine(), "First Save has an optional multiline Comments field");
     comments.setText("Discard this draft comment", false);
     name.setText("Bus 2", false); name.onReturnKey();
@@ -199,7 +205,7 @@ void checkBrowser(PresetLibrary& library, const File& root) {
     check(closeRequests == 1 && search.isVisible() && search.getText() == "2", "Cancelling the first Save closes the form and restores the search");
 
     browser.openNewPresetForm({});
-    name.setText("Felt Keys", false); category.setText("Keys", false); author.setText("Iris Chen", false);
+    name.setText("Felt Keys", false); category.setText("Keys", sendNotificationSync); author.setText("Iris Chen", false);
     kind.setSelectedId(3, dontSendNotification);
     const String firstLine = "  Layer with warm pads.";
     const auto secondLine = String::fromUTF8(u8"副歌使用，保留长尾。 ");
@@ -269,7 +275,10 @@ void checkBrowser(PresetLibrary& library, const File& root) {
     name.onEscapeKey();
     check(name.getText() == "Bus 2" && model.getNameForRow(0).startsWith("Bus 2"), "Cancelling metadata edits restores the selected preset");
     name.setText(String::fromUTF8(u8"Tape Hall 远景"), false);
-    category.setText("Space", false);
+    check(category.getItemText(1) == "Keys" && category.getItemText(2) == "Rooms",
+          "Metadata editor includes newly created categories even while search is filtered");
+    category.setSelectedItemIndex(1, sendNotificationSync);
+    check(!list.isEnabled() && save.isEnabled(), "Choosing a category starts an inline metadata edit");
     author.setText(String::fromUTF8(u8"林 梅"), false);
     comments.setText(notes, false);
     kind.setSelectedId(4, dontSendNotification);
@@ -308,7 +317,7 @@ void checkBrowser(PresetLibrary& library, const File& root) {
 
     const auto source = library.snapshot();
     const auto found = std::find_if(source->entries.begin(), source->entries.end(), [&](const auto& e) { return e.metadata.name == renamed; });
-    check(found != source->entries.end() && found->metadata.comments == notes && found->metadata.rating == 5
+    check(found != source->entries.end() && found->metadata.category == "Keys" && found->metadata.comments == notes && found->metadata.rating == 5
           && found->metadata.tags == StringArray{"Hall"}, "Index reads the metadata added to a legacy preset");
     auto cleared = found->metadata;
     cleared.category.clear();

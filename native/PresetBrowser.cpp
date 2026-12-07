@@ -301,8 +301,12 @@ PresetBrowser::PresetBrowser(PresetLibrary& source, PanelArtwork& style)
     tagsEditor.setTooltip("Separate tags with commas or new lines");
     addKinds(kind);
     kind.onChange = [this] { formChanged(); };
-    for (auto* box : {&typeFilter, &categoryFilter, &ratingFilter, &tagFilter, &kind}) box->setLookAndFeel(&browserStyle);
-    for (auto* editor : {&search, &name, &category, &author}) {
+    category.setEditableText(true);
+    category.setTextWhenNothingSelected(uncategorized);
+    category.setTooltip("Select a category or type a new one");
+    category.onChange = [this] { formChanged(); };
+    for (auto* box : {&typeFilter, &categoryFilter, &ratingFilter, &tagFilter, &kind, &category}) box->setLookAndFeel(&browserStyle);
+    for (auto* editor : {&search, &name, &author}) {
         editor->setLookAndFeel(&browserStyle);
         editor->setMultiLine(false);
         editor->setIndents(10, 0);
@@ -375,8 +379,8 @@ PresetBrowser::~PresetBrowser() {
     search.removeKeyListener(this);
     library.removeChangeListener(this);
     rows.setModel(nullptr);
-    for (auto* box : {&typeFilter, &categoryFilter, &ratingFilter, &tagFilter, &kind}) box->setLookAndFeel(nullptr);
-    for (auto* editor : {&search, &name, &category, &author, &comments, &tagsEditor}) editor->setLookAndFeel(nullptr);
+    for (auto* box : {&typeFilter, &categoryFilter, &ratingFilter, &tagFilter, &kind, &category}) box->setLookAndFeel(nullptr);
+    for (auto* editor : {&search, &name, &author, &comments, &tagsEditor}) editor->setLookAndFeel(nullptr);
     for (auto& icon : ratingButtons) icon->setLookAndFeel(nullptr);
 }
 
@@ -395,9 +399,8 @@ void PresetBrowser::applyTheme() {
         art.styleLabel(*label, 13, muted);
     art.styleLabel(switchMessage, 14, ink);
     search.setTextToShowWhenEmpty("Search presets", muted);
-    category.setTextToShowWhenEmpty(uncategorized, muted);
     tagsEditor.setTextToShowWhenEmpty("Separate tags with commas", muted);
-    for (auto* editor : {&search, &name, &category, &author, &comments, &tagsEditor}) {
+    for (auto* editor : {&search, &name, &author, &comments, &tagsEditor}) {
         editor->setFont(art.fonts->font(13));
         editor->setColour(TextEditor::textColourId, ink);
         editor->applyColourToAllText(ink);
@@ -411,7 +414,7 @@ void PresetBrowser::applyTheme() {
     browserStyle.setColour(PopupMenu::textColourId, ink);
     browserStyle.setColour(PopupMenu::highlightedBackgroundColourId, art.colour("accent"));
     browserStyle.setColour(PopupMenu::highlightedTextColourId, Colours::black);
-    for (auto* box : {&typeFilter, &categoryFilter, &ratingFilter, &tagFilter, &kind}) {
+    for (auto* box : {&typeFilter, &categoryFilter, &ratingFilter, &tagFilter, &kind, &category}) {
         box->setColour(ComboBox::backgroundColourId, Colours::transparentBlack);
         box->setColour(ComboBox::outlineColourId, outline);
         box->setColour(ComboBox::arrowColourId, muted);
@@ -877,7 +880,7 @@ void PresetBrowser::startMetadataEdit(bool focusName) {
 
 void PresetBrowser::fillForm(const Metadata& data) {
     name.setText(data.name, false);
-    category.setText(data.category, false);
+    category.setText(data.category, dontSendNotification);
     author.setText(data.author, false);
     comments.setText(data.comments, false);
     tagsEditor.setText(data.tags.joinIntoString(", "), false);
@@ -888,7 +891,7 @@ void PresetBrowser::fillForm(const Metadata& data) {
 }
 
 PresetBrowser::Metadata PresetBrowser::formData() const {
-    return {name.getText().trim(), category.getText().trim(), author.getText().trim(),
+    return {name.getText().trim(), category.getSelectedId() == empty ? String{} : category.getText().trim(), author.getText().trim(),
             static_cast<Kind>(kind.getSelectedId() - empty), comments.getText(), formRating,
             PresetLibrary::parseTags(tagsEditor.getText())};
 }
@@ -1016,6 +1019,13 @@ void PresetBrowser::rebuildFacets(bool folderChanged) {
     }
     setFacetOptions(categoryFilter, categories, hasUncategorized, "All Categories", uncategorized);
     setFacetOptions(tagFilter, tags, hasUntagged, "All Tags", "Untagged");
+
+    // Refresh choices independently of the search filters, preserving an open draft.
+    const auto draft = category.getSelectedId() == empty ? String{} : category.getText();
+    category.clear(dontSendNotification);
+    category.addItem(categories.contains(uncategorized, true) ? "Uncategorized (none)" : uncategorized, empty);
+    for (int i = 0; i < categories.size(); ++i) category.addItem(categories[i], firstFacet + i);
+    category.setText(draft, dontSendNotification);
 }
 
 void PresetBrowser::clearFacetSelections() {

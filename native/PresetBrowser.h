@@ -150,8 +150,8 @@ private:
     Label heading, count, hint, formMessage, emptyInfo, filtersHeading;
     Label nameLabel, kindLabel, categoryLabel, authorLabel, commentsLabel, tagsLabel, ratingLabel, switchMessage;
     Label filterTypeLabel, filterCategoryLabel, filterRatingLabel, filterTagsLabel;
-    TextEditor search, name, category, author, comments, tagsEditor;
-    ComboBox typeFilter, categoryFilter, ratingFilter, tagFilter, kind;
+    TextEditor search, name, author, comments, tagsEditor;
+    ComboBox typeFilter, categoryFilter, ratingFilter, tagFilter, kind, category;
     TextButton add, openFile, editInfo, editContent, load, save, cancel, saveCopy, discard, showFilters, clearFilters;
     std::array<std::unique_ptr<DrawableButton>, PresetLibrary::maxRating> ratingButtons;
     std::unique_ptr<Drawable> starOutline, starFilled;
