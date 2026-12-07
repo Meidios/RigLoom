@@ -490,7 +490,7 @@ function createSurfaceCanvas(box){
   return {viewport,update,point,editText,paintSelection,showMeters,
     showMirrors(status){for(const e of cards.values())e.mirror?.activity(status);},
     updateMirrorSource(id){for(const e of cards.values())if(e.mirror&&e.model.source===id)e.mirror.update();},
-    get hasMirrors(){return !!state.patch.mirrors?.some(m=>modById(m.source));},openKeyboardMenu,cancelDrag:()=>cancelGesture?.(),
+    get hasMirrors(){return !!state.patch.mirrors?.some(m=>modById(m.source)||state.patch.modRoutes?.some(r=>r.to===m.source&&r.key===powerParameter.key)||state.patch.controls.some(c=>c.maps.some(t=>t.node===m.source&&t.key===powerParameter.key)));},openKeyboardMenu,cancelDrag:()=>cancelGesture?.(),
     get isDragging(){return !!cancelGesture;},get hasMeters(){return scalarEntries.some(entry=>entry.target)||meterEntries.length>0||analysisEntries.length>0||vectorEntries.length>0||componentEntries.length>0;},
     destroy(){viewport.destroy();cancelGesture?.();for(const e of cards.values())removeCard(e);}};
 }

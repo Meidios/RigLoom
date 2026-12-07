@@ -39,6 +39,12 @@ struct ModClock {
 
 class Modulation {
 public:
+    static constexpr auto powerKey="@enabled";
+    // Power indices use the routing order: hosted effects, OUT, built-ins.
+    bool hasPower(int i) const {return power[i].mapped;}
+    bool powerOff(int i) const {return power[i].off;}
+    void setPowerBase(int i,bool off);
+    void updatePower(int i);
     static constexpr int quantum = 32;
     static constexpr int maxNodes = 128;
     static bool isShaperKind(const juce::String&);
@@ -195,6 +201,12 @@ private:
         void feed(const float* samples,int count,double step);
     };
     struct Source { int index; double depth; int port=0; };
+    struct Power {
+        bool mapped=false,baseOff=false,off=false;
+        std::vector<Source> sources;
+    };
+    std::vector<Power> power;
+    void applyPower(int i,bool off);
     struct MidiSignals {
         MidiSource input;
         std::vector<int> ports{MidiSource::pitch,MidiSource::velocity,MidiSource::modwheel,MidiSource::pitchwheel};

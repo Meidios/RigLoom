@@ -48,6 +48,7 @@ public:
     static void completeDefinition(juce::var&);
     static double blend(Blend,double color,double light,double mix);
 
+    void setBypassed(bool off){bypassed=off;enabled.setTargetValue(off?0.f:1.f);}
     ImageScanner(double rate,const juce::var&,ImageBank*,bool bypassed);
     void inherit(const ImageScanner&);
     void setParameter(std::string_view,double);

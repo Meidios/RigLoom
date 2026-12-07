@@ -44,11 +44,21 @@ struct BlockPlayHead final : AudioPlayHead {
     PositionInfo position;
     Optional<PositionInfo> getPosition() const override { return position; }
 };
+class BypassDelay {
+public:
+    void prepare(int samples);
+    void reset() { history.clear(); cursor = 0; }
+    void process(AudioBuffer<float>&, bool bypassed);
+private:
+    AudioBuffer<float> history;
+    int cursor = 0;
+};
 struct RoutePlan {
     struct Input {
         int source = -1, fromPort = 0, toPort = 0;
         int monoChannel = -1;
         SmoothedValue<float> gain{1.f};
+        float activeGain=1.f;
         AudioBuffer<float> delay;
         AudioBuffer<float> dryDelay;
         int cursor = 0;
@@ -60,6 +70,8 @@ struct RoutePlan {
     struct Stage {
         int index;
         int modulationNode=-1;
+        BypassDelay powerDelay;
+        bool wasOff=false;
         PortActivity activity;
         std::vector<Input> inputs;
         std::vector<MidiInput> midiSources;
@@ -104,15 +116,6 @@ private:
     void prepareDryCompensation(int outputNode,int block,size_t delaySamples);
     std::map<std::tuple<String,int,String,int>,size_t> inputsByLink;
 };
-class BypassDelay {
-public:
-    void prepare(int samples);
-    void reset() { history.clear(); cursor = 0; }
-    void process(AudioBuffer<float>&, bool bypassed);
-private:
-    AudioBuffer<float> history;
-    int cursor = 0;
-};
 class Chain {
 public:
     explicit Chain(bool compensateBypass = false, bool instrumentHost = false);
@@ -147,7 +150,7 @@ public:
     void setControl(const String& id, double value);
     void setVector(const String& id,std::optional<double> x,std::optional<double> y);
     struct RecallBinding {
-        struct Target { AudioProcessorParameter* parameter; var mod; int modIndex; BuiltinBinding binding; double low,span; int output; };
+        struct Target { AudioProcessorParameter* parameter; var mod; int modIndex; BuiltinBinding binding; double low,span; int output; int powerIndex=-1; };
         var control; std::vector<Target> targets; int outputs=0; bool toggle=false; String id;
         double low=0,span=1;
     };

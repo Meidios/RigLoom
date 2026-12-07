@@ -116,7 +116,7 @@ async function insertPanelItems({duplicate=false,point}={}){
       if(item.maps){
         item.maps=item.maps.filter(mapping=>{
           const mod=modById(mapping.node,p);
-          return targets.has(mapping.node)||!!mod&&builtinParameters(mod).some(param=>param.key===mapping.key);
+          return targets.has(mapping.node)||!!mod&&(mapping.key===powerParameter.key||builtinParameters(mod).some(param=>param.key===mapping.key));
         });
         missing+=model.maps.length-item.maps.length;
       }

@@ -12,6 +12,7 @@ public:
         std::array<ScopeWindow, inputCount> traces;
     };
 
+    void setBypassed(bool off){wet.setTargetValue(off?0.f:1.f);}
     Scanner(double rate, int block, double scan, bool inverted, bool bypassed);
     void setScan(double value) { manualScan = value; }
     juce::AudioBuffer<float>& input(int port) { return inputs[(size_t) port]; }

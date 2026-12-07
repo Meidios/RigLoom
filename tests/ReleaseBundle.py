@@ -14,6 +14,36 @@ from playwright.sync_api import sync_playwright
 from LibraryWindows import verify_shelf
 
 
+def check_power(page):
+    page.evaluate("""async()=>{
+        const p=await request('patch');
+        p.mods=['gain','lfo','audioMixer'].map(kind=>({...modDefaults(kind),id:kind}));
+        const id=appendSurfacePreset(p,surfacePresets.find(c=>c.key==='knob-vertical-uni'),{x:80,y:96});
+        state.patch=await request('editPatch',{patch:p});renderPatch();await paintInspector();
+        const check=(ok,msg)=>{if(!ok)throw Error(msg);};
+        await chooseMappedParameter(id,'gain',300,300);
+        const power=document.querySelector('.patchNode[data-node="gain"] .bypass');
+        power.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,cancelable:true,button:0,isPrimary:true}));
+        check(document.activeElement.dataset.key==='@enabled','Locate node power');
+        document.activeElement.click();await edits;
+        check(!modById('gain').bypass&&state.patch.controls[0].maps[0].key==='@enabled','Connect preserves power');
+        for(const value of [50,51,100,0]){
+            await setLive(state.patch.controls[0],value,()=>{});
+            const status=await request('graphStatus');mapRenderer.showActivity(status);
+            check(status.bypassed.gain===(value<=50),'Engine threshold');
+            check(document.querySelector('.patchNode[data-node="gain"] .bypass').getAttribute('aria-pressed')===String(value<=50),'Routing switch');
+        }
+        await chooseMappedParameter(null,'audioMixer',300,300,'lfo');
+        graphMenu.querySelector('[data-key="@enabled"]').click();await edits;
+        const route=state.patch.modRoutes.find(r=>r.to==='audioMixer');
+        check(route.key==='@enabled'&&route.depth===1,'Power modulation defaults to full depth');
+        const xml=await request('snapshot',{name:'Power'});
+        await request('restore',{xml});const saved=await request('patch');
+        check(saved.mods[0].bypass&&saved.modRoutes[0].key==='@enabled','Power snapshot');
+    }""")
+    print("PASS Controller and modulation On/Off, routing feedback and recall")
+
+
 def check_controller(page):
     page.evaluate("""async()=>{
         const patch=await request('patch');
@@ -232,6 +262,7 @@ def check_parameter_picker(page):
             };
             await chooseMappedParameter(id,'qa-plugin',300,300);
             const menu=graphMenu,search=menu.querySelector('input'),list=menu.querySelector('.parameterChoices');
+            assert(list.querySelector('[data-key="@enabled"]'),'Host power is independent of plug-in parameters');
             assert(token&&list.querySelectorAll('[data-key]').length===80,'Initial page');
             search.value='not found';search.dispatchEvent(new Event('input'));
             window.dispatchEvent(new Event('blur'));
@@ -350,6 +381,8 @@ def check_editor(browser, ui, command):
     check_parameter_reset(page)
     reset()
     check_mixer_inputs(page)
+    reset()
+    check_power(page)
     reset()
     check_controller(page)
     reset()

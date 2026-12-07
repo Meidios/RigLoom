@@ -23,6 +23,7 @@ public:
 
     static const juce::StringArray& modeIds();
     static juce::var plot(const Reading&);
+    void setBypassed(bool off){bypassed=off;wet.setTargetValue(off?0.:1.);}
     AltWarper(double rate, const Algorithm&, double amount, double windowMs, bool bypassed);
     int latency() const { return delaySamples; }
     double tail() const { return maxWindowMs * .001; }
@@ -40,7 +41,7 @@ private:
     const double rate;
     const int delaySamples;
     const Algorithm requested;
-    const bool bypassed;
+    bool bypassed;
     Algorithm current, outgoing;
     bool pending = false;
     juce::SmoothedValue<double> amount, window, wet, transition;

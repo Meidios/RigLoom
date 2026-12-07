@@ -15,6 +15,13 @@
       if(!panel||!$('params').querySelector('.modHead'))throw Error('Missing panel for '+kind);
       if($('params').querySelector('[data-param],[data-point],[data-cut],input[type=number]:not([data-mapping] *)'))
         throw Error('Component parameter in inspector for '+kind);
+      const node=panel.closest('.patchNode'),fixed=inputMapping(kind);
+      for(const modulation of [false,true]){
+        const port=modulation?(fixed?'parameter':'target'):'mapping';
+        if(!node.querySelector('.port.input[data-port="'+port+'"]')||
+           !(await destinationParameters(id,modulation)).some(p=>p.key==='@enabled'))
+          throw Error('Missing On/Off input for '+kind);
+      }
       for(const {key} of builtinControlCatalog[kind]??[]){
         const selector=key==='point'?'[data-point]':key==='cut'?'[data-cut]':'[data-param="'+key+'"]';
         if(!panel.querySelector(selector))throw Error(kind+' has no node control for '+key);

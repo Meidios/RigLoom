@@ -174,10 +174,10 @@ RoutePlan::RoutePlan(const Slots& slots, const var& model, int block,double rate
         if(link.hasProperty("gainDb")){
             const auto& db=link["gainDb"];
             require(dst>out && model["mods"][dst-out-1]["kind"].toString()=="audioMixer" && number(db) && (double)db>=-60 && (double)db<=12,"Invalid mixer input gain.");
-            if(!modulation.bypassed(dst-out-1))gain=Decibels::decibelsToGain((float)(double)db,-60.f);
+            if(modulation.hasPower(dst) || !modulation.bypassed(dst-out-1))gain=Decibels::decibelsToGain((float)(double)db,-60.f);
         }
         if(dst>out && model["mods"][dst-out-1]["kind"]==var("audioMixer")
-           && !modulation.bypassed(dst-out-1) && !mixerInputs.audible(link))gain=0;
+           && (modulation.hasPower(dst) || !modulation.bypassed(dst-out-1)) && !mixerInputs.audible(link))gain=0;
         inputGains[dst].push_back(gain);
         linkIndices[dst].push_back((int)audioInputs.size());audioInputs.emplace_back();
     }
@@ -284,7 +284,8 @@ RoutePlan::RoutePlan(const Slots& slots, const var& model, int block,double rate
                 Input edge;
                 auto ordinal=stage.inputs.size();
                 audioInputs[linkIndices[i][ordinal]]={(int)stages.size(),(int)ordinal};
-                edge.gain.reset(rate,.005);edge.gain.setCurrentAndTargetValue(inputGains[i][ordinal]);
+                edge.activeGain=inputGains[i][ordinal];
+                edge.gain.reset(rate,.005);edge.gain.setCurrentAndTargetValue(i>out && modulation.hasPower(i) && modulation.powerOff(i)?1.f:edge.activeGain);
                 edge.fromPort=fromPorts[i][ordinal];
                 edge.toPort=toPorts[i][ordinal];
                 if(i>out && i<nodeCount && modulation.patchModule(i-out-1))edge.monoChannel=edge.toPort-1;
@@ -295,16 +296,21 @@ RoutePlan::RoutePlan(const Slots& slots, const var& model, int block,double rate
                 if (samples) { edge.delay.setSize(2,samples); edge.delay.clear(); }
                 stage.inputs.push_back(std::move(edge));
             }
-            auto* fx = i < out && !slots[i]->bypass ? slots[i]->fx.get() : nullptr;
+            auto* fx = i < out && (!slots[i]->bypass || modulation.hasPower(i)) ? slots[i]->fx.get() : nullptr;
             int64 total = (int64) longest + (fx ? jmax(0,fx->getLatencySamples()) : 0);
             if(i>out && i<nodeCount){
                 const int mod=i-out-1;
                 if(auto* warper=modulation.altWarperProcessor(mod))total+=warper->latency();
                 if(auto* macro=modulation.macroOsc(mod))total+=macro->latency();
-                if(auto* sat=modulation.saturatorProcessor(mod);sat && !modulation.bypassed(mod))total+=sat->latency();
+                if(auto* sat=modulation.saturatorProcessor(mod);sat && (modulation.hasPower(i) || !modulation.bypassed(mod)))total+=sat->latency();
                 if(modulation.imageScanner(mod))total+=ImageScanner::latencySamples;
             }
             require(total <= std::numeric_limits<int>::max(), "Plug-in latency is too large.");
+            if(i<nodeCount && modulation.hasPower(i) && (i<out || (i>out && modulation.saturatorProcessor(i-out-1)))){
+                delaySamples+=(size_t)(total-longest);
+                require(delaySamples<=32u*1024u*1024u,"On/Off latency compensation exceeds available storage.");
+                stage.powerDelay.prepare((int)(total-longest));
+            }
             arrival[i] = (int)total;
             stageFor[i] = (int) stages.size(); stages.push_back(std::move(stage));
         }
@@ -629,6 +635,9 @@ void RoutePlan::render(AudioBuffer<float>& audio, Slots& slots, MidiBuffer& midi
         }
         if(analysis.active())analysis.process(-1,audio,offset,count);
         for (auto& stage : stages) {
+            const int powerIndex=stage.modulationNode>=0?(int)slots.size()+1+stage.modulationNode:stage.index;
+            const bool switched=modulation.hasPower(powerIndex);
+            if(switched)modulation.updatePower(powerIndex);
             if(stage.modulationNode>=0){
                 const int index=stage.modulationNode,tap=modulation.audioTap(index);
                 if(modulation.isMidiSource(index)){
@@ -676,11 +685,16 @@ void RoutePlan::render(AudioBuffer<float>& audio, Slots& slots, MidiBuffer& midi
                 stage.buffer.clear(0,count);
                 if(scanner)scanner->clearInputs(count);
                 for(auto& input:stage.inputs){
+                    if(switched && modIndex>=0)input.gain.setTargetValue(modulation.powerOff(powerIndex)?1.f:input.activeGain);
                     const bool external=input.source<0;
                     auto& destination=scanner?scanner->input(input.toPort):stage.buffer;
                     const auto* sourceDry=dry && !external && stages[input.source].dry.getNumChannels()?&stages[input.source].dry:nullptr;
                     input.mix(destination,external?audio:stages[input.source].output(input.fromPort),external?offset:0,count,wires,dry,sourceDry);
                 }
+            }
+            if(switched && (stage.index<(int)slots.size() || (modIndex>=0 && modulation.saturatorProcessor(modIndex)))){
+                AudioBuffer<float> stereo(stage.buffer.getArrayOfWritePointers(),2,count);
+                stage.powerDelay.process(stereo,modulation.powerOff(powerIndex));
             }
             if(stage.index>(int)slots.size()){
                 const int index=modIndex;
@@ -768,7 +782,10 @@ void RoutePlan::render(AudioBuffer<float>& audio, Slots& slots, MidiBuffer& midi
             stage.events.clear();
             const bool output=stage.index==(int)slots.size();
             const bool accepts= !output && (slots[stage.index]->type.isInstrument || slots[stage.index]->fx->acceptsMidi());
-            if(offset==0 && ((releaseMidi && accepts) || (!output && slots[stage.index]->resetMidi) || (releaseMidiOutput && output)))
+            const bool off=!output && (switched?modulation.powerOff(stage.index):slots[stage.index]->bypass);
+            const bool resumed=stage.wasOff && !off && accepts;
+            stage.wasOff=off;
+            if(resumed || (offset==0 && ((releaseMidi && accepts) || (!output && slots[stage.index]->resetMidi) || (releaseMidiOutput && output))))
                 for(int ch=1;ch<=16;++ch){
                     stage.events.addEvent(MidiMessage::controllerEvent(ch,64,0),0);
                     stage.events.addEvent(MidiMessage::allNotesOff(ch),0);
@@ -779,7 +796,7 @@ void RoutePlan::render(AudioBuffer<float>& audio, Slots& slots, MidiBuffer& midi
                 midiOutput.addEvents(stage.events,0,count,offset);
                 if(dry)for(int ch=0;ch<2;++ch)stage.buffer.addFrom(ch,0,*dry,ch+2,0,count);
                 for (int ch=0; ch<2; ++ch) audio.copyFrom(ch,offset,stage.buffer,ch,0,count);
-            } else if (auto& slot = slots[stage.index]; !slot->bypass) {
+            } else if (auto& slot = slots[stage.index]; !off) {
                 const bool mono=slot->type.isInstrument && slot->fx->getTotalNumOutputChannels()==1;
                 if(modded && (modulation.subOffset==0 || reanchor))modulation.applyTargets(stage.index);
                 slot->fx->setPlayHead(childHead);
@@ -981,15 +998,26 @@ bool Chain::prepareLayout(const Slots& nodes, var& model, bool restoring) {
             auto node=m["node"].toString(), key=m["key"].toString();
             int i = slotIndex(nodes,node);
             auto* mods=model["mods"].getArray();
-            BuiltinBinding binding;
-            if(i<0 && mods)for(const auto& mod:*mods)if(mod["id"].toString()==node){binding=builtinBinding(mod,key);break;}
-            auto* target=i>=0?parameter(*nodes[i],key):nullptr;
-            require(binding.spec || target,"The mapped parameter is unavailable.");
-            const auto savedLabel=m["label"].toString();
-            const bool oldOscTune=binding.spec && key=="tune" && savedLabel=="Tune" && binding.spec->supports("osc");
-            if(savedLabel.trim().isEmpty() || oldOscTune || (binding.spec && key=="index" && isLegacyWavetablePositionLabel(savedLabel))){
-                const auto label=binding.spec?binding.spec->label(binding.element):target->getName(96);
-                m.getDynamicObject()->setProperty("label",label.isEmpty()?key:label);
+            if(key==Modulation::powerKey){
+                if(i<0){
+                    require(mods!=nullptr,"On/Off target unavailable.");
+                    auto it=std::find_if(mods->begin(),mods->end(),[&](const var& mod){return mod["id"].toString()==node;});
+                    require(it!=mods->end(),"On/Off target unavailable.");
+                    // Reserve the property before a DAW automation callback can write it.
+                    if(!it->hasProperty("bypass"))it->getDynamicObject()->setProperty("bypass",false);
+                }
+                m.getDynamicObject()->setProperty("label","On/Off");
+            }else{
+                BuiltinBinding binding;
+                if(i<0 && mods)for(const auto& mod:*mods)if(mod["id"].toString()==node){binding=builtinBinding(mod,key);break;}
+                auto* target=i>=0?parameter(*nodes[i],key):nullptr;
+                require(binding.spec || target,"The mapped parameter is unavailable.");
+                const auto savedLabel=m["label"].toString();
+                const bool oldOscTune=binding.spec && key=="tune" && savedLabel=="Tune" && binding.spec->supports("osc");
+                if(savedLabel.trim().isEmpty() || oldOscTune || (binding.spec && key=="index" && isLegacyWavetablePositionLabel(savedLabel))){
+                    const auto label=binding.spec?binding.spec->label(binding.element):target->getName(96);
+                    m.getDynamicObject()->setProperty("label",label.isEmpty()?key:label);
+                }
             }
             require(used.emplace(node,key).second,String::fromUTF8("This parameter is already mapped to the control."));
             for (auto k : {"low","high"}) require(number(m[k]) && (double)m[k]>=0 && (double)m[k]<=1,String::fromUTF8("Target range must be within 0–100%."));
@@ -1140,6 +1168,8 @@ void Chain::editPatch(var next, const String& changedControl,const var& newInstr
             if(kind=="modulationScope" && w["source"].toString().isNotEmpty())sources.emplace(kind,w["source"].toString(),(int)w["sourcePort"]);
             if(kind=="modeSelector" && w["key"].toString()=="mode")sources.emplace(kind,w["node"].toString(),0);
         }
+        for(const auto& c:*patch["controls"].getArray())for(const auto& m:*c["maps"].getArray())
+            if(m["key"]==var(Modulation::powerKey))sources.emplace(Modulation::powerKey,m["node"].toString(),0);
         return sources;
     };
     if(graphChanged || Analysis::routingChanged(layout,next) || panelSources(layout)!=panelSources(next) ||
@@ -1171,6 +1201,16 @@ static void applyControlValue(const Slots& nodes,var& model,var& c,double value,
         const double t=outputs?vectorWeight(outputs,(int)m["output"],value,(double)c["y"]):(value-lo)/(hi-lo);
         double base=a+t*(b-a);auto node=m["node"].toString(),key=m["key"].toString();
         int i=slotIndex(nodes,node);
+        if(key==Modulation::powerKey){
+            const bool off=base<=.5;
+            if(i>=0)nodes[i]->bypass=off;
+            else for(int j=0;j<model["mods"].size();++j)if(model["mods"][j]["id"].toString()==node){
+                model["mods"][j].getDynamicObject()->setProperty("bypass",off);
+                i=(int)nodes.size()+1+j;break;
+            }
+            if(plan && i>=0)plan->modulation.setPowerBase(i,off);
+            continue;
+        }
         if(i<0){
             const auto& mods=model["mods"];
             for(int j=0;j<mods.size();++j)if(mods[j]["id"].toString()==node){
@@ -1212,7 +1252,12 @@ Chain::RecallBinding Chain::bindRecallControl(int index){
     for(const auto& m:*c["maps"].getArray()){
         const auto node=m["node"].toString();const int slot=slotIndex(slots,node);
         RecallBinding::Target target{nullptr,{},-1,{},m["low"],double(m["high"])-double(m["low"]),(int)m["output"]};
-        if(slot>=0)target.parameter=parameter(*slots[slot],m["key"].toString());
+        if(m["key"]==var(Modulation::powerKey)){
+            if(slot>=0)target.powerIndex=slot;
+            else for(int j=0;j<layout["mods"].size();++j)if(layout["mods"][j]["id"].toString()==node){
+                target.mod=layout["mods"][j];target.powerIndex=(int)slots.size()+1+j;break;
+            }
+        }else if(slot>=0)target.parameter=parameter(*slots[slot],m["key"].toString());
         else for(int j=0;j<layout["mods"].size();++j){
             const auto& mod=layout["mods"][j];if(mod["id"].toString()!=node)continue;
             target.mod=mod;target.modIndex=j;target.binding=builtinBinding(mod,m["key"].toString());break;
@@ -1229,7 +1274,12 @@ void Chain::applyRecallControl(const RecallBinding& b,double x,double y){
     for(const auto& target:b.targets){
         const double t=b.outputs?vectorWeight(b.outputs,target.output,vx,vy):x;
         const double value=target.low+t*target.span;
-        if(auto* p=target.parameter){
+        if(target.powerIndex>=0){
+            const bool off=value<=.5;
+            if(target.powerIndex<(int)slots.size())slots[target.powerIndex]->bypass=off;
+            else target.mod.getDynamicObject()->setProperty("bypass",off);
+            plan->modulation.setPowerBase(target.powerIndex,off);
+        }else if(auto* p=target.parameter){
             if(!plan->modulation.setBase(p,value))p->setValueNotifyingHost((float)value);
         }else if(target.binding.spec){
             auto mod=target.mod;
@@ -1380,6 +1430,8 @@ var Chain::graphStatus(bool wires){
     const ScopedLock edit(editLock);
     auto& graph=*plan;
     std::vector<ScopeWindow> scopes(graph.modulation.size());
+    std::vector<std::pair<int,bool>> powerStates;
+    powerStates.reserve(slots.size()+scopes.size());
     std::vector<uint8_t> gates(scopes.size()),links(wires?graph.audioInputs.size():0);
     std::vector<PortActivity> sources(wires?1+graph.stages.size():0);
     std::vector<std::optional<SpectrumFollower::Display>> spectra(scopes.size());
@@ -1409,6 +1461,8 @@ var Chain::graphStatus(bool wires){
     {
         const ScopedLock guard(lock);
         const double now=Time::getMillisecondCounterHiRes();
+        for(int i=0;i<(int)slots.size()+1+graph.modulation.size();++i)
+            if(graph.modulation.hasPower(i))powerStates.emplace_back(i,graph.modulation.powerOff(i));
         const bool fresh=now-graph.lastPollMs<600;graph.lastPollMs=now;
         rendered=graph.rendered && fresh;graph.rendered=false;
         graph.observeWires=wires;graph.observeSamples=jmax(1,roundToInt(sampleRate*.5));
@@ -1530,7 +1584,12 @@ var Chain::graphStatus(bool wires){
         reading->setProperty("valueMask",(int)entry.activity.first);
         reading->setProperty("gateMask",(int)entry.activity.second);
     }
-    auto result=object({{"levels",levels},{"rendered",rendered}});
+    auto switches=object({});
+    for(auto [i,off]:powerStates){
+        const auto id=i<(int)slots.size()?slots[i]->id:graph.modulation.id(i-(int)slots.size()-1);
+        switches.getDynamicObject()->setProperty(id,off);
+    }
+    auto result=object({{"levels",levels},{"rendered",rendered},{"bypassed",switches}});
     if(wires){
         Array<var> activeLinks;for(auto active:links)activeLinks.add(rendered && active!=0);
         auto ports=object({});
@@ -1588,6 +1647,14 @@ var Chain::panelMeters(){
                 only=&mapping;
             }
             if(!only)continue;
+            if((*only)["key"]==var(Modulation::powerKey)){
+                const auto id=(*only)["node"].toString();
+                int i=slotIndex(slots,id);
+                if(i<0)i=(int)slots.size()+1+plan->modulation.find(id);
+                const ScopedLock guard(lock);
+                axes.getDynamicObject()->setProperty(axis?"y":"x",plan->modulation.powerOff(i)?"Off":"On");
+                continue;
+            }
             const auto target=panelTarget(slots,layout,*only);
             String text;
             if(target.hosted){

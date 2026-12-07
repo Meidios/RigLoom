@@ -41,6 +41,10 @@ function createSharingan(card,mirror){
     },
     activity(status){
       const model=source(),reading=status.levels?.[mirror.source];
+      const off=status.bypassed?.[mirror.source];
+      if(bypass&&off!==undefined){
+        bypass.setAttribute('aria-pressed',String(off));card.classList.toggle('bypassed',off);
+      }
       if(model&&reading)panel?.showActivity?.(model,reading,status.rendered,performance.now(),status.ports?.[mirror.source]);
     }
   };

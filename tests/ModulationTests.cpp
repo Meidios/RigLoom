@@ -1271,6 +1271,47 @@ void routingMultiDelete(const File& module){
     closeTo(audio.getSample(0,127),0.,"A right output does not feed the left channel");
     closeTo(audio.getSample(1,127),.25*std::pow(10.,-.3),"Removing a parallel group leaves one audible signal");
 }
+void nodePowerMappings(){
+    auto model=patch(parse(R"([{"id":"gain","kind":"gain","gainDb":-60}])"),
+        parse(R"([{"id":"dial","type":"knob","name":"Power","min":0,"max":100,"value":0,
+            "maps":[{"node":"gain","key":"@enabled","low":0,"high":1}]}])"));
+    model.getDynamicObject()->setProperty("links",parse(R"([{"from":"IN","to":"gain"},{"from":"gain","to":"OUT"}])"));
+    Chain chain;chain.prepare(48000,512);chain.editPatch(model);
+    auto render=[](Chain& c){
+        AudioBuffer<float> b(2,512);
+        for(int ch=0;ch<2;++ch)FloatVectorOperations::fill(b.getWritePointer(ch),.25f,512);
+        c.process(b);return b.getSample(0,511);
+    };
+    closeTo(render(chain),0,"Connecting preserves enabled power");
+    for(double v:{0.,50.,50.1,51.,100.,50.}){
+        chain.setControl("dial",v);
+        closeTo(render(chain),v>50?0:.25,"Power threshold");
+        expect(chain.panelMeters()["@readouts"]["dial"]["x"].toString()==(v>50?"On":"Off"),"Power readout");
+    }
+    auto saved=chain.snapshot("Power");
+    expect(saved->getIntAttribute("version")==48,"Power snapshot version");
+    Chain restored;restored.restore(*saved);restored.prepare(48000,512);
+    closeTo(render(restored),.25,"Saved controller bypass");
+    auto binding=restored.bindRecallControl(0);
+    restored.applyRecallControl(binding,.51,0);closeTo(render(restored),0,"Automated on");
+    restored.applyRecallControl(binding,.5,0);closeTo(render(restored),.25,"Automated off");
+    auto p=patch(parse(R"([{"id":"env","kind":"follower","listen":"IN","smooth":0},{"id":"gain","kind":"gain","gainDb":-60,"bypass":true}])"));
+    p.getDynamicObject()->setProperty("links",model["links"]);
+    p.getDynamicObject()->setProperty("modRoutes",parse(R"([{"from":"env","to":"gain","key":"@enabled","depth":1}])"));
+    Render builtin(p,48000);
+    for(float x:{.5f,.51f,.2f,.8f})closeTo(builtin.audio(64,x).back(),x>.5f?0:x,"Modulated built-in power");
+    auto fx=std::make_shared<Slot>();fx->id="fx";fx->fx=std::make_unique<Gain>();
+    p.getDynamicObject()->setProperty("links",parse(R"([{"from":"IN","to":"fx"},{"from":"fx","to":"OUT"}])"));
+    p["modRoutes"][0].getDynamicObject()->setProperty("to","fx");
+    Render hosted(p,48000,{fx});
+    for(float x:{.5f,.51f,.2f,.8f})closeTo(hosted.audio(64,x).back(),x>.5f?.35*x:x,"Hosted power follows source");
+    expect(!fx->bypass,"Modulation preserves the saved plug-in switch");
+    p["mods"].getArray()->getReference(0)=parse(R"({"id":"env","kind":"lfo","wave":"saw","rate":1,"bipolar":false})");
+    Render lfo(p,1000,{fx});
+    const auto wave=lfo.audio(1056);
+    closeTo(wave[480],1,"LFO low bypass");closeTo(wave[544],.35,"LFO high enable");
+    closeTo(wave[1024],1,"LFO returns to bypass on the next cycle");
+}
 void builtinControlMappings(){
     Chain chain;chain.prepare(48000,512);
     auto p=patch(parse(R"([{"id":"gain","kind":"gain"},{"id":"lfo","kind":"lfo","wave":"saw","bipolar":false},
@@ -4468,7 +4509,7 @@ int wmain(int argc, wchar_t** argv){
         }
         multimodeFilter();
         stereoDelay();testReverb({},{});testEQ({},{});testSaturator({},{});
-        samplerPlayback();textTriggerSync();textSnapshotRecall();textChaos();textChaosSeed();hostedPreview();envelopes();acousticGates();clocksAndCurves();triggerModule();triggerOutputModes();audioTargets();combinedSources();spectrumFollower();randomModulator();modulationInvert();mixers();audioUtilities();mixerAndSplitOutputFaders();stereoUtility();frequencyBands();graphAnimations();snapshotCompatibility();nodeBypass();builtinControlMappings();vcaAndParameterModulation();panelPercentageRanges();panelLayoutsAndMappings();panelRegions();panelColoursAndMeters();exportConnections();
+        samplerPlayback();textTriggerSync();textSnapshotRecall();textChaos();textChaosSeed();hostedPreview();envelopes();acousticGates();clocksAndCurves();triggerModule();triggerOutputModes();audioTargets();combinedSources();spectrumFollower();randomModulator();modulationInvert();mixers();audioUtilities();mixerAndSplitOutputFaders();stereoUtility();frequencyBands();graphAnimations();snapshotCompatibility();nodeBypass();nodePowerMappings();builtinControlMappings();vcaAndParameterModulation();panelPercentageRanges();panelLayoutsAndMappings();panelRegions();panelColoursAndMeters();exportConnections();
         auxiliaryInsertChannels();midiAndBypass();knobPresetNames();recallScopeAnimation();recallPanelFaces();testPanelSnapshots();recallPresetStartup();recallEditorFit();vectorControlPads();recallHostAutomation();analyzerTaps();verticalMeterRecall();testAnalysisPlots();panelTextItems();shapers();shaperAudioRouting();
         std::cout<<"PASS: audio modulation, panel geometry, regions, cross-target ranges, naming, snapshot compatibility and export routing checks.\n";
         return 0;

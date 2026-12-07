@@ -113,7 +113,7 @@ function bypassButton(id,pressed,useRoutingSelection=false){
       });
     }finally{b.disabled=false;}
   });
-  b.classList.add('bypass');b.setAttribute('aria-pressed',String(!!pressed));return b;
+  b.classList.add('bypass');b.dataset.param='@enabled';b.setAttribute('aria-pressed',String(!!pressed));return b;
 }
 function empty(symbol, title, hint) {
   const box=el('div','','empty'); box.append(icon(symbol),el('h3',title)); if(hint)box.append(el('p',hint)); return box;

@@ -19,6 +19,7 @@ public:
         double frequency=0., amount=0., pinch=0.; // Frequency uses the normalized log range.
     };
 
+    void setBypassed(bool off){wet.setTargetValue(off?0.:1.);}
     PhaseDispersion(double sampleRate, const Settings&, bool bypassed);
     void setParameter(std::string_view key, double value);
     void inherit(const PhaseDispersion&);

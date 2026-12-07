@@ -407,7 +407,8 @@ function inputMapping(kind){
   if(shaperIds.includes(kind))return {key:'input',label:'Shaper Input'};
   return null;
 }
-function defaultModDepth(to,key){return inputMapping(modById(to)?.kind)?.key===key?1:.25;}
+const powerParameter={key:'@enabled',name:'On/Off',automatable:true};
+function defaultModDepth(to,key){return key===powerParameter.key||inputMapping(modById(to)?.kind)?.key===key?1:.25;}
 function numberField(parent,name,read,min,max,change,defaultValue,unit='',readInput=decimalValue){
   const field=inputField(parent,unit?'':name,'number',currentText(read()));field.min=min;field.max=max;
   if(unit){
@@ -452,9 +453,9 @@ function destinationParameters(id,modulation=false,parameterWatch){
   const mod=modById(id);
   if(mod){
     const params=builtinParameters(mod);
-    return Promise.resolve(modulation&&!acceptsParameterModulation(mod.kind)?[]:params);
+    return Promise.resolve([...(modulation&&!acceptsParameterModulation(mod.kind)?[]:params),powerParameter]);
   }
-  return request('parameters',{index:state.chain.findIndex(s=>s.id===id),parameterWatch});
+  return request('parameters',{index:state.chain.findIndex(s=>s.id===id),parameterWatch}).then(params=>[powerParameter,...params]);
 }
 function existingModEditor(parent,id){
   const card=el('div','','configCard');card.dataset.mapping='';parent.append(card);

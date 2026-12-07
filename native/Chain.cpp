@@ -645,7 +645,9 @@ std::unique_ptr<XmlElement> Chain::snapshot(const String& title) {
         return false;
     };
     const bool mixerSwitches=switchedInputs(model["links"]) || switchedInputs(model["modRoutes"]);
-    doc->setAttribute("version",mixerSwitches?47:extendedTiming?46:hasArpeggiator?45:hasMidiSource?44:hasTriggerPulse?43:expandedModuleRouting?42:repeatPitch?41:hasImageScanner?40:hasPatchModule?39:hasOperator?38:hasMacroOsc?37:hasPhaseDispersion?36:newMix?35:usesOscPwm?34:newPanel?33:usesOscFineTune?32:hasOsc?31:hasAltWarper?30:hasScanner?29:hasSaturator?28:hasEQ?27:hasReverb?26:hasDelay?25:hasFilter?24:extendedSampler?22:hasSampler?21:parameterModulation || namedGain?20:usesTextSeed?19:usesTextChaos?18:layout["mirrors"].size()>0?17:hasText?16:hasSpectrumFollower?15:hasRandom?14:hasInvert?13:builtinBypass?12:builtinMapping?11:outputTrim?10:plan->usesShaperAudio?9:stereoUtility?8:shaper?7:utility?6:mixed?5:musical?4:plan->modulation.size()>0 || plan->modulation.tempo!=120?3:2);
+    bool powerMapping=false;
+    for(int i=0;i<(int)slots.size()+1+plan->modulation.size();++i)powerMapping|=plan->modulation.hasPower(i);
+    doc->setAttribute("version",powerMapping?48:mixerSwitches?47:extendedTiming?46:hasArpeggiator?45:hasMidiSource?44:hasTriggerPulse?43:expandedModuleRouting?42:repeatPitch?41:hasImageScanner?40:hasPatchModule?39:hasOperator?38:hasMacroOsc?37:hasPhaseDispersion?36:newMix?35:usesOscPwm?34:newPanel?33:usesOscFineTune?32:hasOsc?31:hasAltWarper?30:hasScanner?29:hasSaturator?28:hasEQ?27:hasReverb?26:hasDelay?25:hasFilter?24:extendedSampler?22:hasSampler?21:parameterModulation || namedGain?20:usesTextSeed?19:usesTextChaos?18:layout["mirrors"].size()>0?17:hasText?16:hasSpectrumFollower?15:hasRandom?14:hasInvert?13:builtinBypass?12:builtinMapping?11:outputTrim?10:plan->usesShaperAudio?9:stereoUtility?8:shaper?7:utility?6:mixed?5:musical?4:plan->modulation.size()>0 || plan->modulation.tempo!=120?3:2);
     doc->createNewChildElement("Patch")->addTextElement(JSON::toString(model,true));
     doc->setAttribute("name", title);
     for (const auto& slot : slots) {
@@ -667,7 +669,7 @@ std::unique_ptr<XmlElement> Chain::snapshot(const String& title) {
 bool Chain::restore(const XmlElement& doc) {
     const ScopedLock edit(editLock);
     int version = doc.getIntAttribute("version");
-    require(doc.hasTagName("VSPST") && version>=1 && version<=47, "Unsupported snapshot version.");
+    require(doc.hasTagName("VSPST") && version>=1 && version<=48, "Unsupported snapshot version.");
     const XmlElement* bank=version>=21?doc.getChildByName("Samples"):nullptr;
     const XmlElement* pictureBank=version>=40?doc.getChildByName("Images"):nullptr;
     require(doc.getNumChildElements() <= maxSlots + (version >= 2 ? 1 : 0) + (bank?1:0) + (pictureBank?1:0), "Too many effects.");
@@ -748,6 +750,7 @@ void Chain::prepare(double rate, int block) {
 void Chain::resetTimeEffects(){
     const ScopedLock guard(lock);
     dryDelay.reset();
+    for(auto& stage:plan->stages)stage.powerDelay.reset();
     plan->modulation.resetSamplers();
     plan->modulation.resetMidiSources();
     for(auto& stage:plan->stages)for(auto& edge:stage.inputs){edge.delay.clear();edge.dryDelay.clear();edge.cursor=0;}

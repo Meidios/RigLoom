@@ -371,7 +371,7 @@ Modulation::Modulation(const Slots& slots,const var& model,double rate,SampleBan
             s.mix=readNumber("wetMix",1,0,1);s.outputDb=readNumber("outputDb",0,-24,12);
             require(list(m["gates"]).isEmpty(),"Saturator accepts audio and parameter modulation");
             const int old=previous && previous->sampleRate==rate?previous->find(n.id):-1;
-            const auto* source=old>=0 && previous->bypassed(old)==n.bypassed?previous->saturatorProcessor(old):nullptr;
+            const auto* source=old>=0 && previous->power[previous->fxTargets.size()+1+old].baseOff==n.bypassed?previous->saturatorProcessor(old):nullptr;
             n.saturator=std::make_unique<Saturator>(rate,quantum,s,source);
         }else if(n.kind==eqFx){
             ParametricEQ::Bands bands;
@@ -401,7 +401,7 @@ Modulation::Modulation(const Slots& slots,const var& model,double rate,SampleBan
             s.modDepth=readNumber("modDepth",.15,0,1);
             require(list(m["gates"]).isEmpty(),"Reverb accepts audio and parameter modulation.");
             const int old=previous && previous->sampleRate==rate?previous->find(n.id):-1;
-            const auto* source=old>=0 && previous->bypassed(old)==n.bypassed?previous->reverbProcessor(old):nullptr;
+            const auto* source=old>=0 && previous->power[previous->fxTargets.size()+1+old].baseOff==n.bypassed?previous->reverbProcessor(old):nullptr;
             n.reverb=std::make_unique<StereoReverb>(rate,s,source);
         }else if(n.kind==delayFx){
             StereoDelay::Settings s;
@@ -417,7 +417,7 @@ Modulation::Modulation(const Slots& slots,const var& model,double rate,SampleBan
             s.bandwidth=readNumber("bandwidthHz",11000,1000,20000);
             require(list(m["gates"]).isEmpty(),"Delay accepts audio and parameter modulation.");
             const int old=previous && previous->sampleRate==rate?previous->find(n.id):-1;
-            const auto* source=old>=0 && previous->bypassed(old)==n.bypassed?previous->delayProcessor(old):nullptr;
+            const auto* source=old>=0 && previous->power[previous->fxTargets.size()+1+old].baseOff==n.bypassed?previous->delayProcessor(old):nullptr;
             n.delay=std::make_unique<StereoDelay>(rate,s,source);
         }else if(n.kind==phaseDispersionFx){
             PhaseDispersion::Settings s;
@@ -571,6 +571,18 @@ Modulation::Modulation(const Slots& slots,const var& model,double rate,SampleBan
             require(found,"Gate source unavailable.");
         }
     }
+    power.resize(slots.size()+1+nodes.size());
+    for(size_t i=0;i<slots.size();++i)power[i].baseOff=power[i].off=slots[i]->bypass;
+    for(size_t i=0;i<nodes.size();++i)power[slots.size()+1+i].baseOff=power[slots.size()+1+i].off=nodes[i].bypassed;
+    const auto powerIndex=[&](const String& id){
+        const int fx=effectIndex(slots,id);
+        if(fx>=0)return fx;
+        const int mod=find(id);
+        require(mod>=0,"On/Off target unavailable.");
+        return (int)slots.size()+1+mod;
+    };
+    for(const auto& control:list(model["controls"]))for(const auto& m:list(control["maps"]))
+        if(m["key"]==var(powerKey))power[powerIndex(m["node"].toString())].mapped=true;
     const MixerInputs mixerInputs(routes);
     for(const auto& r:routes){
         int src=find(r["from"].toString());auto dest=r["to"].toString(),key=r["key"].toString();
@@ -579,6 +591,13 @@ Modulation::Modulation(const Slots& slots,const var& model,double rate,SampleBan
             && nodes[src].kind!=triggerClock && r.hasProperty("depth"),"Invalid modulation source or depth.");
         const int port=valuePort(definitions[src],r["fromPort"]);
         const auto matches=[&](const Source& s){return s.index==src && s.port==port;};
+        if(key==powerKey){
+            auto& target=power[powerIndex(dest)];
+            require(std::none_of(target.sources.begin(),target.sources.end(),matches),"Duplicate On/Off mapping.");
+            target.mapped=true;
+            target.sources.push_back({src,numberOr(r,"depth",1,-1,1),port});
+            continue;
+        }
         const int destMod=find(dest);
         if(destMod>=0 && ((key=="input" && (nodes[destMod].kind==invert || nodes[destMod].kind>=chebyshev)) ||
                          (key=="scanCv" && nodes[destMod].kind==scannerFx))){
@@ -639,6 +658,11 @@ void Modulation::dependencies(std::vector<std::vector<int>>& deps,const std::vec
         if(nodes[i].tap>=0)deps[stages[i]].push_back(nodes[i].tap);
         for(const auto& g:nodes[i].gates)if(g.source>=0)deps[stages[i]].push_back(stages[g.source]);
         for(const auto& s:nodes[i].mixInputs)deps[stages[i]].push_back(stages[s.index]);
+    }
+    for(int i=0;i<(int)power.size();++i)for(const auto& source:power[i].sources){
+        deps[i].push_back(stages[source.index]);
+        const int mod=i-(int)fxTargets.size()-1;
+        if(mod>=0 && stages[mod]!=i)deps[stages[mod]].push_back(stages[source.index]);
     }
     for(const auto& t:targets)for(const auto& s:t.sources){
         deps[t.effect>=0?t.effect:stages[t.mod]].push_back(stages[s.index]);
@@ -1356,6 +1380,42 @@ Range<double> Modulation::modulationOffsets(const Source& route) const {
     if(source.midi && route.port==MidiSource::pitchwheel)lo=-1.;
     if(source.bypassed && source.kind<chebyshev && source.kind!=modMixer && source.kind!=invert)lo=hi=0;
     return Range<double>::between(lo*route.depth,hi*route.depth);
+}
+void Modulation::applyPower(int i,bool off){
+    auto& p=power[i];
+    if(p.off==off)return;
+    p.off=off;
+    const int mod=i-(int)fxTargets.size()-1;
+    if(mod<0)return;
+    auto& n=nodes[mod];
+    n.bypassed=off;
+    if(n.scanner)n.scanner->setBypassed(off);
+    if(n.imageScanner)n.imageScanner->setBypassed(off);
+    if(n.phaseDispersion)n.phaseDispersion->setBypassed(off);
+    if(n.altWarper)n.altWarper->setBypassed(off);
+    if(off){
+        if(n.player)resetSample(n);
+        if(n.audioOsc)n.audioOsc->reset();
+        if(n.macroOsc)n.macroOsc->reset();
+        if(n.operatorSynth)n.operatorSynth->reset();
+    }
+}
+void Modulation::setPowerBase(int i,bool off){
+    power[i].baseOff=off;
+    applyPower(i,off);
+}
+void Modulation::updatePower(int i){
+    const auto& p=power[i];
+    if(p.sources.empty())return;
+    // Full depth follows the source independently of the saved switch. Negative
+    // depth reverses its polarity. At zero depth the manual base wins.
+    const double base=p.baseOff?0.:1.;
+    double value=base;
+    for(const auto& source:p.sources){
+        const double x=jlimit(0.,1.,(double)sourceSample(source,0));
+        value+=std::abs(source.depth)*((source.depth<0?1.-x:x)-base);
+    }
+    applyPower(i,value<=.5);
 }
 double Modulation::targetValue(const Target& t,int sample) const {
     double v=t.listener?(double)t.listener->value.load():t.base;

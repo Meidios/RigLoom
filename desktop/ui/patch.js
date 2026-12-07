@@ -568,7 +568,7 @@ function createMap(box) {
       node.classList.toggle('shaperNode',shaperIds.includes(mod.kind));
       const fixed=inputMapping(mod.kind);
       if(mod.kind==='gain'||mod.kind==='scanner')node.append(port(id,'input','target'));
-      if(!spec&&acceptsParameterModulation(mod.kind)&&builtinControlCatalog[mod.kind])node.append(port(id,'input',fixed?'parameter':'target'));
+      if(!spec)node.append(port(id,'input',fixed?'parameter':'target'));
       if(fixed)node.querySelector('[data-port=target]').dataset.label=fixed.label;
       node.modPanel=createModPanel(mod,port);
       node.append(node.modPanel.element);
@@ -591,7 +591,7 @@ function createMap(box) {
     }
     if(!system&&!endpoint){
       node.append(bypassButton(id,mod?.bypass,true));
-      if(!mod||builtinControlCatalog[mod.kind]){node.classList.add('mappable');node.append(port(id,'input','mapping'));}
+      node.classList.add('mappable');node.append(port(id,'input','mapping'));
     }
     // Reserve the header for Mapping and bypass. Channel rows own their nested jacks.
     if(!system)for(const side of ['input','output']){
@@ -680,6 +680,18 @@ function createMap(box) {
   function showActivity(status,currentCables=true){
     const now=performance.now();
     const bypass=new Set(state.chain.filter(s=>s.bypass).map(s=>s.id));
+    if(currentCables)for(const [id,off] of Object.entries(status?.bypassed??{})){
+      const node=nodes.get(id);if(!node)continue;
+      node.classList.toggle('bypassed',off);
+      node.querySelector('.bypass')?.setAttribute('aria-pressed',String(off));
+      const slot=state.chain.find(s=>s.id===id);
+      if(slot){
+        const label=node.querySelector('.nodeTitle small');
+        const text=label.textContent.replace(/^(Bypass|Instrument|FX)/,off?'Bypass':slot.instrument?'Instrument':'FX');
+        if(label.textContent!==text)label.textContent=text;
+      }
+      if(off)bypass.add(id);else bypass.delete(id);
+    }
     if(currentCables)for(const cable of cables.values()){
       const edge=cable.hit.graphLink,source=status?.levels?.[edge.from],ports=status?.ports?.[edge.from];
       let active=false;
@@ -690,7 +702,7 @@ function createMap(box) {
         case 'mod':case 'scope':{
           const signal=source?.midiValues?.[edge.fromPort??0]?.active??
             (source?.valueMask==null?source?.signal:source.valueMask&(1<<(edge.fromPort??0)));
-          active=signal && edge.depth!==0 && !bypass.has(edge.to);break;
+          active=signal && edge.depth!==0 && (edge.key===powerParameter.key||!bypass.has(edge.to));break;
         }
         case 'listen':case 'analysis':active=(ports?.audio??0)&(1<<(edge.fromPort??0));break;
         default:active=status?.links?.[edge.audioIndex];break;
@@ -718,10 +730,16 @@ function updateLocalControl(patch,c,value,graph,y){
   const updated=new Set();
   for(const map of c.maps){
     const mod=modById(map.node,patch);
+    const t=c.type==='vector'?vectorWeight(c,map.output):(value-c.min)/(c.max-c.min);
+    const n=bounded(map.low+t*(map.high-map.low),0,1);
+    if(map.key===powerParameter.key){
+      const target=mod??state.chain.find(s=>s.id===map.node);
+      if(target)target.bypass=n<=.5;
+      continue;
+    }
     if(!mod)continue;
     const spec=builtinParameters(mod).find(p=>p.key===map.key);if(!spec)continue;
-    const t=c.type==='vector'?vectorWeight(c,map.output):(value-c.min)/(c.max-c.min);
-    const n=bounded(map.low+t*(map.high-map.low),0,1),{min,max,scale,element}=spec;
+    const {min,max,scale,element}=spec;
     const offset=min===0?1:0;
     let v=scale==='log'||scale==='cut'?bounded((min+offset)*Math.pow((max+offset)/(min+offset),n)-offset,min,max):min+n*(max-min);
     if(spec.band!==undefined)mod.bands.find(b=>b.id===spec.band)[spec.field]=v;
@@ -993,7 +1011,7 @@ function panelItemLayout(box,c,collection){
 async function editPanelMappings(mappings,c,rev){
   const header=el('div','','mappingHeading'),count=el('small','Targets: '+c.maps.length);mappings.append(header);
   header.append(el('h3','Parameter Mapping'),count);
-  const destinations=[...state.chain,...(state.patch.mods??[]).filter(m=>builtinControlCatalog[m.kind])];
+  const destinations=[...state.chain,...(state.patch.mods??[])];
   if(!destinations.length){mappings.append(el('p','Add an effect or built-in module to select a target parameter.','meta'));return;}
   const editor=el('div','','mappingEditor'),add=action('Add Target',()=>switchEditor(null));
   mappings.append(add,editor);

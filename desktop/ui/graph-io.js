@@ -20,7 +20,7 @@ function defaultSystemPosition(kind){
   const first=state.patch.controllerPosition??defaultSystemPosition('controller');
   return {x:24,y:Math.min(nodePositionLimit,Math.max(280,first.x<210?first.y+80+Math.max(1,ioItems('controller').length)*24:280))};
 }
-function targetForControl(id){return !!id && (state.chain.some(n=>n.id===id)||!!builtinControlCatalog[modById(id)?.kind]);}
+function targetForControl(id){return !!id && (state.chain.some(n=>n.id===id)||!!modById(id));}
 function setControlTargets(on){
   if(choosingControlTarget===on)return;
   choosingControlTarget=on;
@@ -226,8 +226,9 @@ async function chooseMappedParameter(channel,node,x,y,modSource=null,existing=nu
     list.scrollTop=button.getBoundingClientRect().top-list.getBoundingClientRect().top+list.scrollTop
       -(list.clientHeight-button.offsetHeight)/2;
   };
-  if(!plugin)menu.pickControl=e=>{
-    if(e.button!==0||e.target.closest('.patchNode')?.dataset.node!==node||!e.target.closest('.modPanel'))return false;
+  menu.pickControl=e=>{
+    if(e.button!==0||e.target.closest('.patchNode')?.dataset.node!==node)return false;
+    if(!e.target.closest('.bypass')&&(plugin||!e.target.closest('.modPanel')))return false;
     const control=e.composedPath().find(el=>el.mappingKey);
     const key=control?.mappingKey()??e.target.closest('[data-param]')?.dataset.param;
     if(!key)return false;
@@ -255,7 +256,9 @@ async function chooseMappedParameter(channel,node,x,y,modSource=null,existing=nu
         if(routes.some(r=>samePort(r)&&r.key===param.key))return false;
         if(existing){
           const r=routes.find(r=>samePort(r)&&r.key===existing.key);
-          if(!r)return false;r.key=param.key;r.label=param.name;
+          if(!r)return false;
+          if(param.key===powerParameter.key&&r.key!==param.key)r.depth=defaultModDepth(node,param.key);
+          r.key=param.key;r.label=param.name;
         }else routes.push({from:modSource,to:node,key:param.key,label:param.name,depth:defaultModDepth(node,param.key),...(fromPort?{fromPort}:{})});
       });
       if(parameterButton && document.activeElement===document.body)parameterButton(param.key)?.focus({preventScroll:true});
