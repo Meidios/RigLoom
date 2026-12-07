@@ -138,6 +138,7 @@
 .parameterMenu>strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;font-size:12px;padding:2px 3px}
 .parameterChoices{max-height:min(256px,40vh);min-height:28px;overflow:auto;scrollbar-color:var(--border) transparent}
 .parameterChoices button{width:100%;text-align:left;min-height:26px;padding:3px 7px;gap:8px;justify-content:space-between}
+[data-theme] .graphMenu.parameterMenu .parameterChoices button:is(:focus,.locatedParameter){outline:none;box-shadow:none}
 .parameterChoices button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.parameterChoices small,.parameterChoices p{font-size:11px;color:var(--muted)}
 .parameterChoices p{padding:5px}
 .parameterHint{color:var(--muted);font-size:11px;padding:0 3px}

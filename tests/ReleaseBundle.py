@@ -173,6 +173,8 @@ def check_parameter_picker(page):
         const tap=()=>dial.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,cancelable:true,button:0,isPrimary:true}));
         await chooseMappedParameter(id,'filter',300,300);
         assert(!tap()&&document.activeElement.dataset.key==='cutoffHz','Locate clicked built-in dial');
+        const style=getComputedStyle(document.activeElement);
+        assert(style.outlineStyle==='none'&&style.boxShadow==='none'&&style.borderTopWidth==='0px','No frame on located parameter');
         assert(!state.patch.controls[0].maps.length&&modById('filter').cutoffHz===3456.7,'Locating should not bind or change the dial');
         document.activeElement.click();await edits;
         assert(state.patch.controls[0].maps[0].key==='cutoffHz','Explicit confirmation');
