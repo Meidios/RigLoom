@@ -87,17 +87,30 @@ function bindOptionReset(select,factory){
     if(option && select.value!==option.value){select.value=option.value;return select.onchange();}
   });
 }
+// Leave double-clicks on text, curve points and discrete controls to their own editors.
+function resetTarget(e){
+  const control=e.composedPath().find(target=>parameterResets.has(target))??e.target.closest?.('label')?.control;
+  if(parameterResets.has(control)&&!control.disabled&&!control.readOnly)return control;
+}
+function resetParameter(e,control){
+  e.preventDefault();e.stopImmediatePropagation();
+  control.focus?.({preventScroll:true});
+  act(parameterResets.get(control))();
+}
+document.addEventListener('dblclick',e=>{
+  if(e.button!==0||e.ctrlKey||e.shiftKey||e.altKey||e.metaKey)return;
+  const control=resetTarget(e);
+  if(control?.matches('input[type=range],[role=slider],.vectorGrid'))resetParameter(e,control);
+},true);
 let resetPointer=null;
 document.addEventListener('pointerdown',e=>{
   if(!e.isPrimary)return;
   resetPointer=null;
   if(e.button!==0||!e.ctrlKey||e.shiftKey||e.altKey||e.metaKey)return;
-  const control=e.composedPath().find(target=>parameterResets.has(target))??e.target.closest?.('label')?.control;
-  if(!parameterResets.has(control)||control.disabled||control.readOnly)return;
+  const control=resetTarget(e);
+  if(!control)return;
   resetPointer=e.pointerId;
-  e.preventDefault();e.stopImmediatePropagation();
-  control.focus?.({preventScroll:true});
-  act(parameterResets.get(control))();
+  resetParameter(e,control);
 },true);
 document.addEventListener('click',e=>{
   if(resetPointer!==null && e.detail>0 && (e.pointerId===undefined || e.pointerId===resetPointer)){

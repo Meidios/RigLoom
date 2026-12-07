@@ -1056,8 +1056,9 @@ private:
     std::vector<std::pair<int,String>> frequencyTicks;
 };
 
-static bool isParameterReset(const MouseEvent& e) {
-    return e.mods==ModifierKeys(ModifierKeys::ctrlModifier | ModifierKeys::leftButtonModifier);
+static bool isParameterReset(const MouseEvent& e, bool allowDoubleClick=false) {
+    return e.mods==ModifierKeys(ModifierKeys::ctrlModifier | ModifierKeys::leftButtonModifier)
+        || (allowDoubleClick && e.getNumberOfClicks()==2 && e.mods==ModifierKeys(ModifierKeys::leftButtonModifier));
 }
 
 // Consume the whole press, even if Ctrl is released before the mouse button.
@@ -1087,7 +1088,7 @@ public:
     }
     void mouseDown(const MouseEvent& e) override {
         hideKeyboardCue();
-        resetting=isParameterReset(e);
+        resetting=isParameterReset(e,std::is_same_v<Base,Slider>);
         if(resetting)resetParameter();else Base::mouseDown(e);
     }
     void mouseDrag(const MouseEvent& e) override {if(!resetting)Base::mouseDrag(e);}
@@ -1166,7 +1167,7 @@ public:
         if(!e.mods.isLeftButtonDown())return;
         const int field=e.eventComponent==&fields[0]?0:e.eventComponent==&fields[1]?1:-1;
         if(field<0 && !grid.contains(e.position))return;
-        if(isParameterReset(e)){change(field==1?x:0,field==0?y:0);return;}
+        if(isParameterReset(e,field<0)){change(field==1?x:0,field==0?y:0);return;}
         if(e.getNumberOfClicks()>1 && field>=0)return;
         dragAxis=field;dragInitial=field==1?y:x;gesturing=true;
         if(field<0)grabKeyboardFocus();

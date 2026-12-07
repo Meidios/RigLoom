@@ -2155,11 +2155,11 @@ void recallHostAutomation() {
         closeTo(knob->snapValue(5.6,Slider::absoluteDrag),5.5,"one percent down from a typed value");
         closeTo(knob->snapValue(50.,Slider::absoluteDrag),50.,"off-grid endpoint");
         expect(knob->getTextFromValue(7.)=="+7.0%" && knob->getTextFromValue(-.012)=="0.0%","one decimal knob percentage");
-        auto reset=[](Component& target){
+        auto reset=[](Component& target,int clicks=1){
             const auto now=Time::getCurrentTime();
             auto event=[&](int mods){return MouseEvent(Desktop::getInstance().getMainMouseSource(),{8.f,8.f},
-                ModifierKeys(mods),0,0,0,0,0,&target,&target,now,{8.f,8.f},now,1,false);};
-            target.mouseDown(event(ModifierKeys::ctrlModifier|ModifierKeys::leftButtonModifier));
+                ModifierKeys(mods),0,0,0,0,0,&target,&target,now,{8.f,8.f},now,clicks,false);};
+            target.mouseDown(event((clicks==1?ModifierKeys::ctrlModifier:0)|ModifierKeys::leftButtonModifier));
             target.mouseDrag(event(ModifierKeys::leftButtonModifier));
             target.mouseUp(event(0));
         };
@@ -2167,6 +2167,11 @@ void recallHostAutomation() {
         reset(*knob);
         closeTo(knob->getValue(),0,"Ctrl-click restores the bipolar knob centre");
         closeTo(parameters[1]->getValue(),.5,"reset reaches host automation");
+        knob->setValue(18.,sendNotificationSync);
+        closeTo(parameters[1]->getValue(),.68,"changed knob reaches host automation");
+        reset(*knob,2);
+        closeTo(knob->getValue(),0,"Double-click restores the bipolar knob centre");
+        closeTo(parameters[1]->getValue(),.5,"double-click reset reaches host automation");
         auto* gate=dynamic_cast<Button*>(findNamedComponent(*editor,"Gate"));
         expect(gate && gate->getToggleState(),"saved toggle is on");
         reset(*gate);

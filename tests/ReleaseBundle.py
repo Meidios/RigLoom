@@ -116,6 +116,50 @@ def check_mixer_inputs(page):
     print("PASS mixer input switches, layout, fader values and snapshot recall")
 
 
+def check_parameter_reset(page):
+    page.evaluate("""async()=>{
+        await commit(p=>{
+            p.mods=[{...modDefaults('lfo'),id:'reset-clock',rate:8},
+                    {...modDefaults('modMixer'),id:'reset-mixer',outputDepth:-.6}];
+            p.modRoutes=[{from:'reset-clock',to:'reset-mixer',key:'mix',depth:.37}];
+            p.controls=['knob-vertical-uni','slider-horizontal-uni','slider-vertical-uni'].map((key,i)=>({
+                ...surfacePresets.find(c=>c.key===key),id:'reset-'+i,name:key,value:41,maps:[],
+                bounds:{x:80+180*i,y:96,width:144,height:160}
+            }));
+            p.controls.push({id:'reset-xy',type:'vector',name:'XY',vectorMode:'xy',min:-100,max:100,
+                value:42,y:-36,maps:[],bounds:{x:80,y:300,width:180,height:180}});
+        });
+        const dbl=(selector,options={},handled=true)=>{
+            const target=document.querySelector(selector);
+            if(!target)throw Error('Missing reset control '+selector);
+            const e=new MouseEvent('dblclick',{bubbles:true,cancelable:true,button:0,detail:2,...options});
+            if(target.dispatchEvent(e)===handled)throw Error('Unexpected double-click handling '+selector);
+        };
+        const dial='[data-node="reset-clock"] .modDial .faceInput';
+        dbl(dial,{shiftKey:true},false);
+        dbl('[data-node="reset-mixer"] .mixerOutput input[type=number]',{},false);
+        await edits;
+        if(modById('reset-clock').rate!==8||modById('reset-mixer').outputDepth!==-.6)throw Error('Unintended reset');
+        dbl(dial);await edits;
+        dbl('[data-node="reset-mixer"] .mixerChannel input[type=range]');await edits;
+        const output=document.querySelector('[data-node="reset-mixer"] .mixerOutput input[type=range]');
+        const init={bubbles:true,cancelable:true,isPrimary:true,pointerId:7,pointerType:'mouse',button:0};
+        output.dispatchEvent(new PointerEvent('pointerdown',{...init,buttons:1,ctrlKey:true}));
+        output.dispatchEvent(new PointerEvent('pointerup',init));
+        output.dispatchEvent(new PointerEvent('click',{...init,detail:1}));
+        await edits;
+        if(modById('reset-clock').rate!==1||state.patch.modRoutes[0].depth!==1||
+            modById('reset-mixer').outputDepth!==1)throw Error('Incorrect factory default');
+        await activateView('panel');await waitForCanvasPaint();
+        for(let i=0;i<3;i++)dbl('[data-control="reset-'+i+'"] .faceInput');
+        dbl('[data-control="reset-xy"] .vectorGrid');
+        const stored=await request('patch');
+        if(stored.controls.length!==4||stored.controls.some(c=>c.value!==0)||stored.controls[3].y!==0)throw Error('Panel reset');
+        await activateView('map');
+    }""")
+    print("PASS double-click and Ctrl reset, factory defaults, number editing and both fader orientations")
+
+
 def check_editor(browser, ui, command):
     page=browser.new_page(viewport={"width":1550,"height":1000})
     errors=[]
@@ -159,6 +203,8 @@ def check_editor(browser, ui, command):
             await edits;state.patch=await request('editPatch',{patch});
             resetGraph();resetSurfaceCanvas();view='map';renderPatch();await paintInspector();
         }""",initial)
+    reset()
+    check_parameter_reset(page)
     reset()
     check_mixer_inputs(page)
     reset()
