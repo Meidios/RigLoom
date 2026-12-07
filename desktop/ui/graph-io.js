@@ -310,7 +310,7 @@ async function chooseMappedParameter(channel,node,x,y,modSource=null,existing=nu
   place();search.focus({preventScroll:true});
   try{
     all=await destinationParameters(node,!!modSource,menu.parameterWatch);
-    if(modSource)all=all.filter(p=>p.automatable!==false);
+    all=all.filter(p=>!p.globalBypass&&(!modSource||p.automatable!==false));
     loaded=true;
     if(valid()){fill();if(pendingKey)menu.revealParameter(pendingKey);}
   }

@@ -1105,6 +1105,14 @@ async function editPanelMappings(mappings,c,rev){
   function filter(preferred){
     const term=search.value.trim().toLowerCase(),options=[];
     for(const param of parameters){
+      // Keep the existing key for range edits without offering it as a new target.
+      if(param.globalBypass){
+        if(preferred===param.key&&same(editing.target,nodes.value,param.key)){
+          const current=new Option(param.name,param.key);
+          current.hidden=true;options.push(current);
+        }
+        continue;
+      }
       const used=!same(editing.target,nodes.value,param.key)&&maps().some(m=>same(m,nodes.value,param.key));
       if(!used&&param.name.toLowerCase().includes(term))options.push(new Option(param.name,param.key));
     }

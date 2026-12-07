@@ -281,8 +281,15 @@ def check_parameter_picker(page):
             request=async(cmd,args)=>{
                 if(cmd!=='parameters')return previous(cmd,args);
                 token=args.parameterWatch;
-                return Array.from({length:2400},(_,i)=>({key:'id:'+i,name:'Gain '+(i%10)}));
+                return [{key:'global',name:'Bypass',globalBypass:true},{key:'band',name:'Band 1 Bypass'},
+                    ...Array.from({length:2400},(_,i)=>({key:'id:'+i,name:'Gain '+(i%10)}))];
             };
+            for(const mod of [false,true]){
+                await chooseMappedParameter(mod?null:id,'qa-plugin',300,300,mod?'lfo':null);
+                const has=key=>graphMenu.querySelector('[data-key="'+key+'"]');
+                assert(has('@enabled')&&!has('global')&&has('band'),'Only hide the declared global bypass');
+                closeGraphMenu();
+            }
             await chooseMappedParameter(id,'qa-plugin',300,300);
             const menu=graphMenu,search=menu.querySelector('input'),list=menu.querySelector('.parameterChoices');
             assert(list.querySelector('[data-key="@enabled"]'),'Host power is independent of plug-in parameters');

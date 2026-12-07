@@ -324,12 +324,14 @@ public:
             if(request.hasProperty("parameterWatch"))
                 canvasEditors.watchParameter(chain.at(index).id,request["parameterWatch"].toString());
             Array<var> values;
-            auto& params = chain.at(index).fx->getParameters();
+            auto& fx=*chain.at(index).fx;
+            const auto* bypass=fx.getBypassParameter();
+            const auto& params=fx.getParameters();
             for (int i = 0; i < params.size(); ++i) {
                 auto* p = params[i];
                 float base=(float)chain.parameterBase(p);
                 values.add(object({{"id", i}, {"key", Chain::parameterKey(chain.at(index), i)}, {"name", p->getName(96)}, {"value", base},
-                    {"defaultValue",p->getDefaultValue()},{"text", p->getText(base,48)}, {"unit", p->getLabel()},{"automatable",p->isAutomatable()}}));
+                    {"defaultValue",p->getDefaultValue()},{"text", p->getText(base,48)}, {"unit", p->getLabel()},{"automatable",p->isAutomatable()},{"globalBypass",p==bypass}}));
             }
             return values;
         } else if (cmd == "parameter") {
