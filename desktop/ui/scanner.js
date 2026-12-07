@@ -23,8 +23,12 @@ function createScannerPanel(scope,initial,port,save,current,mirrored){
     scope.append(lane);lanes[input]={lane,name,hint,peaks,line,history:[]};
   }
 
-  const readout=el('output','','scannerReadout');readout.setAttribute('aria-label','Manual scan position');
-  footer.append(el('span','Scan CV','scannerCvLabel'),readout);
+  const readout=el('input','','scannerReadout');
+  readout.type='number';readout.min=0;readout.max=100;readout.step='any';readout.setAttribute('aria-label','Manual scan position');
+  const entry=el('label','','modValue');
+  entry.append(readout,el('span','%'));footer.append(el('span','Scan CV','scannerCvLabel'),entry);
+  liveField(readout,()=>validNumber(readout),v=>save('scan',v/100,readout),
+    ()=>currentText(100*(current()?.scan??0)),'Scan must be between 0 and 100%.',{defaultValue:0});
   const polarity=el('div','','scannerPolarity');
   polarity.setAttribute('role','group');polarity.setAttribute('aria-label','Scan CV polarity');
   const switches=[false,true].map(inverted=>{
@@ -49,7 +53,8 @@ function createScannerPanel(scope,initial,port,save,current,mirrored){
   body.append(fader.element,polarity);
 
   function displayManual(value){
-    fader.display(value*100);readout.value=currentText(value*100)+'%';
+    fader.display(value*100);
+    if(document.activeElement!==readout)readout.value=currentText(value*100);
   }
   function showPosition(model,now){
     const position=model?.bypass?0:now-lastLive<=160?livePosition:(model?.scan??0);

@@ -1,0 +1,184 @@
+"""Exercise the shipped editor and engine offline, without loading a user plug-in index."""
+import argparse
+import ctypes
+import json
+import math
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import xml.etree.ElementTree as ET
+import zipfile
+
+from playwright.sync_api import sync_playwright
+from LibraryWindows import verify_shelf
+
+
+def check_controller(page):
+    page.evaluate("""async()=>{
+        const patch=await request('patch');
+        patch.mods=[{...modDefaults('filter'),id:'filter',cutoffHz:3456.7,resonance:.37,inputGainDb:6}];
+        const id=appendSurfacePreset(patch,surfacePresets.find(c=>c.key==='knob-vertical-uni'),{x:80,y:96});
+        state.patch=await request('editPatch',{patch});
+        setPanelSelection([id],id);await activateView('panel');renderPatch();await paintInspector();
+        await chooseMappedParameter(id,'filter',250,250);
+    }""")
+    page.locator('.parameterMenu button[data-key="cutoffHz"]').press("Enter")
+
+    def values():
+        page.evaluate("edits")
+        return page.evaluate("""async()=>{
+            const p=await request('patch'),m=p.mods[0];
+            return [m.cutoffHz,m.resonance,m.inputGainDb,p.controls[0].maps.length];
+        }""")
+
+    def recall():
+        page.evaluate("""async()=>{
+            const xml=await request('snapshot',{name:'Release acceptance'});
+            await request('restore',{xml});state.patch=await request('patch');renderPatch();await paintInspector();
+        }""")
+
+    def move(value):
+        page.evaluate("v=>setLive(state.patch.controls[0],v,()=>panelRenderer.update())", value)
+
+    assert values() == [3456.7,.37,6,1]
+    recall()
+    assert values() == [3456.7,.37,6,1]
+    assert page.locator("#editValue").count() == 0
+    move(50)
+    assert math.isclose(values()[0],20*1000**.5)
+    page.get_by_role("button", name="Add Target", exact=True).press("Enter")
+    target=page.get_by_label("Target Parameter", exact=True)
+    for key in ("resonance","inputGainDb","resonance"):
+        target.select_option(key)
+        assert values()[1:] == [.37,6,2]
+    def field(label, row):
+        return page.get_by_label(label+" (%)",exact=True).nth(row)
+    for label,row,value in [("Min",0,20),("Min",1,5),("Max",1,45),
+                            ("Start",0,100),("End",0,0)]:
+        entry=field(label,row)
+        entry.fill(str(value))
+        entry.press("Tab")
+        page.evaluate("edits")
+    recall()
+    for v,t,r in [(0,.2,.95),(100,1,.55)]:
+        move(v)
+        a,b,_,_=values()
+        assert math.isclose(a,20*1000**t) and math.isclose(b,r), (a,b)
+    page.get_by_label("Polarity",exact=True).select_option("bipolar")
+    page.evaluate("edits")
+    assert float(field("Min",0).input_value()) == -60
+    move(0)
+    assert math.isclose(values()[0],20*1000**.6)
+    print("PASS Controller connection, replacement, independent and reversed ranges, Bipolar and recall")
+
+
+def check_editor(browser, ui, command):
+    page=browser.new_page(viewport={"width":1550,"height":1000})
+    errors=[]
+    page.on("pageerror",lambda error:errors.append(str(error)))
+    page.expose_function("engine",command)
+    page.add_init_script("""window.chrome??={};window.chrome.webview={
+        addEventListener(type,handler){if(type==='message')window.receive=handler},postMessage(){}};""")
+    def serve(route):
+        url=route.request.url
+        if not url.startswith("http://localhost/"):
+            return route.abort()
+        file=(ui/url.split("localhost/",1)[1]).resolve()
+        if not file.is_relative_to(ui) or not file.is_file():
+            return route.abort()
+        route.fulfill(path=file)
+    page.route("**/*",serve)
+    page.goto("http://localhost/index.html")
+    page.evaluate("""async()=>{
+        request=(cmd,args={})=>['editPatch','patch','controlValue','parameters','restore','snapshot','graphStatus'].includes(cmd)
+            ?engine({cmd,...args}):Promise.resolve(null);
+        const theme=await (await fetch('theme.json')).json();
+        receive({data:{theme:theme.dark,dark:true,toolbar:theme.toolbar}});
+        builtinControlCatalog=await request('parameters',{builtinCatalog:true});
+        state.patch=await request('patch');
+        state.modules=['A','B','C','D'].map(id=>({Path:'QA Format '+id+'.vst3',Vendor:'QA',Category:'QA'}));
+        view='map';renderPatch();renderLibrary();await paintInspector();
+    }""")
+    if page.locator("#library").evaluate("el=>!el.classList.contains('open')"):
+        page.evaluate("$('library').classList.add('open')")
+    toggle=page.locator("#nodePanels")
+    initial=page.evaluate("state.patch")
+    for i,expected in enumerate(["true","false","true"]):
+        assert toggle.get_attribute("aria-pressed")==expected
+        assert page.locator("#nodePanelLabel").inner_text()=="VST Window"
+        if i<2:
+            toggle.press("Enter")
+    print("PASS VST Window label in both states")
+    verify_shelf(page)
+    def reset():
+        page.evaluate("""async patch=>{
+            await edits;state.patch=await request('editPatch',{patch});
+            resetGraph();resetSurfaceCanvas();view='map';renderPatch();await paintInspector();
+        }""",initial)
+    reset()
+    check_controller(page)
+    reset()
+    count=page.evaluate(Path(__file__).with_name("BuiltinParameterPanels.js").read_text(encoding="utf-8"))
+    assert count>=52
+    print(f"PASS {count} node panels and inspectors")
+    page.close()
+    assert not errors, errors
+
+
+def run(bundle, probe):
+    if probe:
+        # The named tests instantiate only the supplied effect/instrument by class ID.
+        binary=bundle/"Contents/x86_64-win/RigLoom.vst3"
+        with tempfile.TemporaryDirectory() as profile:
+            env=dict(os.environ,APPDATA=profile,LOCALAPPDATA=profile)
+            for suite in ("--beat-grid","--phase-dispersion","--patch-modules"):
+                subprocess.run([probe,suite,binary],env=env,check=True,timeout=180)
+
+    resources=bundle/"Contents/Resources"
+    editor=resources/"Editor"
+    dll=ctypes.CDLL(str(editor/"SnapshotEngine.dll"))
+    dll.studio_open.restype=ctypes.c_void_p
+    dll.studio_command.argtypes=[ctypes.c_void_p,ctypes.c_char_p]
+    dll.studio_command.restype=ctypes.c_char_p
+    dll.studio_close.argtypes=[ctypes.c_void_p]
+    with sync_playwright() as pw:
+        browser=pw.chromium.launch(headless=True,executable_path=os.getenv("RIGLOOM_CHROMIUM"))
+        session=dll.studio_open()
+        assert session
+        def command(data):
+            assert data["cmd"] in {"editPatch","patch","controlValue","parameters","restore","snapshot","graphStatus"}
+            response=json.loads(dll.studio_command(session,json.dumps(data,ensure_ascii=False).encode()))
+            if not response["ok"]:
+                raise RuntimeError(response["error"])
+            return response["data"]
+        try:
+            check_editor(browser,editor/"ui",command)
+            presets=sorted((resources/"Factory").rglob("*.vspst"))
+            assert len(presets)>=44
+            rows=0
+            for preset in presets:
+                with zipfile.ZipFile(preset) as archive:
+                    xml=archive.read("chain.xml").decode("utf-8-sig")
+                root=ET.fromstring(xml)
+                if root.find(".//Effect") is not None:
+                    raise RuntimeError(f"External effect in Factory preset {preset.name}")
+                bank=json.loads(root.attrib["rigLoomSnapshots"])["rows"]
+                assert bank
+                command({"cmd":"restore","xml":xml})
+                assert command({"cmd":"patch"})["controls"]
+                rows+=len(bank)
+            print(f"PASS {len(presets)} Factory chains restored with {rows} stored snapshots")
+        finally:
+            dll.studio_close(session)
+            browser.close()
+
+
+if __name__=="__main__":
+    if not __debug__:
+        raise RuntimeError("Release checks require Python assertions")
+    args=argparse.ArgumentParser()
+    args.add_argument("bundle",type=Path)
+    args.add_argument("--probe",type=Path)
+    options=args.parse_args()
+    run(options.bundle.resolve(),options.probe.resolve() if options.probe else None)

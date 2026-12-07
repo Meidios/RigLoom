@@ -214,8 +214,9 @@ async function chooseMappedParameter(channel,node,x,y,modSource=null,existing=nu
     await commit(p=>{
       const control=p.controls.find(n=>n.id===c.id);
       if(!control||!targetForControl(node))throw Error('The control or target node has been removed.');
-      if(!control.maps.some(m=>m.node===node&&m.key===param.key))control.maps.push({node,key:param.key,label:param.name,low:0,high:1,...(c.type==='vector'?{output:port.output}:{})});
-    },c.id);
+      if(control.maps.some(m=>m.node===node&&m.key===param.key))return false;
+      control.maps.push({node,key:param.key,label:param.name,low:0,high:1,...(c.type==='vector'?{output:port.output}:{})});
+    });
   }
   function fill(){
     const query=search.value.trim().toLocaleLowerCase(),matches=all.filter(p=>(p.name+' '+p.key).toLocaleLowerCase().includes(query));

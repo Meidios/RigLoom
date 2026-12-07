@@ -1,4 +1,10 @@
 {
+  "toolbar": {
+    "button-height": 32,
+    "button-radius": 7,
+    "gap": 7,
+    "compact-gap": 4
+  },
   "dark": {
     "surfaceTop": "#47484A",
     "surfaceBase": "#404143",

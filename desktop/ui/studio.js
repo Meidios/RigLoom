@@ -26,9 +26,15 @@ function request(cmd, args = {}) {
 bridge.addEventListener('message', ({data}) => {
   if (data.theme) {
     for (const [k,v] of Object.entries(data.theme)) document.body.style.setProperty('--'+k,v);
+    for (const [key,value] of Object.entries(data.toolbar ?? {}))
+      document.body.style.setProperty('--toolbar-'+key,value+'px');
     const themeName = data.dark ? 'dark' : 'light';
     document.body.style.colorScheme = themeName;
     document.body.dataset.theme = themeName;
+  } else if (data.routingOpacity) {
+    const {Ports,Cables}=data.routingOpacity;
+    document.body.style.setProperty('--port-opacity',Ports/100);
+    document.body.style.setProperty('--cable-opacity',Cables/100);
   } else if (data.canvasWheel) {
     const {x,y,delta}=data.canvasWheel,clientX=x/devicePixelRatio,clientY=y/devicePixelRatio;
     if($('chain').contains(document.elementFromPoint(clientX,clientY)))

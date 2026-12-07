@@ -222,8 +222,8 @@ function appendModShelf(parent,term){
     const grid=el('div','','modShelfGrid');area.append(el('h3',group),grid);
     for(const [kind,spec] of items){
       const b=el('button','','modTile');b.draggable=true;b.dataset.kind=kind;
-      b.setAttribute('aria-label','Add '+spec.name);b.title='Add '+spec.name;
-      b.append(moduleShelfPreview(kind,spec),el('span',spec.name));b.onclick=act(()=>addMod(kind));
+      b.setAttribute('aria-label','Add '+spec.name);b.title='Double-click to add '+spec.name;
+      b.append(moduleShelfPreview(kind,spec),el('span',spec.name));bindShelfActivation(b,()=>addMod(kind));
       b.ondragstart=e=>{
         e.dataTransfer.setData(modDragType,kind);
         if(canInsertMod(kind))e.dataTransfer.setData(audioInsertDragType,'1');
@@ -529,27 +529,11 @@ function editMod(box,m){
   liveField(name,()=>name.value.trim()||null,v=>editInspector(p=>{
     const item=modById(m.id,p);if(item.name===v)return false;item.name=v;
   },{field:name}),()=>modById(m.id)?.name??'','Enter a node name.');
-  const points=mapRenderer?.pointSettings(m.id);
-  if(points)box.append(points);
   const triggers=mapRenderer?.triggerSettings(m.id);
   if(triggers)box.append(triggers);
-  let scan;
-  const scanPercent=()=>100*(modById(m.id)?.scan??0);
-  if(m.kind==='scanner'){
-    const card=el('div','','configCard');card.append(el('h3','Scan'));box.append(card);
-    scan=numberField(card,'Scan (%)',scanPercent,0,100,(value,field)=>{
-      if(!Number.isFinite(value)||value<0||value>100)throw Error('Scan must be between 0% and 100%.');
-      return editInspector(p=>{
-        const node=modById(m.id,p);if(!node||node.scan===value/100)return false;
-        node.scan=value/100;
-      },{field});
-    },0,'%',validNumber);
-    scan.dataset.param='scan';
-  }
   const updateMappings=existingModEditor(box,m.id);
   const updateConnections=patchModuleSpec(m.kind)||m.kind==='operatorFm'||m.kind==='midi'?pluginConnections(box,m.id,true):null;
   refreshInspectorValues=()=>{
-    if(scan && document.activeElement!==scan)scan.value=currentText(scanPercent());
     updateMappings();
     updateConnections?.();
   };

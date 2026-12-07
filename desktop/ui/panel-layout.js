@@ -1,7 +1,8 @@
 'use strict';
 
-const panelMaxPosition=65536,panelMinSize=80,panelMaxSize=4096;
-let panelRenderer=null;
+// Match validatePanelBounds. The full span must fit a Chromium scroll frame at 400% zoom.
+const panelMaxPosition=1<<21,panelMinSize=80,panelMaxSize=4096;
+let panelRenderer=null,revealPanelOnOpen=true;
 function panelMinHeight(item){
   if(panelWidgetTypes[item.kind])return panelWidgetTypes[item.kind].minHeight;
   if(analyzerTypes[item.kind] && item.orientation==='vertical')return 112;
@@ -44,7 +45,7 @@ function newPanelBounds(c,patch,point,box,source){
   }
   const region=c.type==='region',regions=patch.regions??[];
   if(region){width=352;height=256;}
-  const at=(x,y)=>({x:bounded(panelPixel(x),0,panelMaxPosition),y:bounded(panelPixel(y),0,panelMaxPosition),width,height});
+  const at=(x,y)=>({x:bounded(panelPixel(x),-panelMaxPosition,panelMaxPosition),y:bounded(panelPixel(y),-panelMaxPosition,panelMaxPosition),width,height});
   if(point)return at(point.x,point.y);
   const controlRects=visiblePanelControls(patch).map(savedBounds).concat((patch.analyzers??[]).map(m=>m.bounds),(patch.texts??[]).map(t=>t.bounds),(patch.mirrors??[]).map(m=>m.bounds),(patch.panelWidgets??[]).map(m=>m.bounds)),regionRects=regions.map(r=>r.bounds);
   function freeSpace(obstacles,left,top,right,bottom){
@@ -72,7 +73,7 @@ function newPanelBounds(c,patch,point,box,source){
     }
   }
   panelRenderer?.viewport.capture();
-  const view=canvasViews.panel,left=Math.max(0,panelPixel(view.x+16)),top=Math.max(0,panelPixel(view.y+16));
+  const view=canvasViews.panel,left=panelPixel(view.x+16),top=panelPixel(view.y+16);
   // In Routing-only view the hidden Panel will occupy the current canvas width when opened.
   const viewportWidth=box.clientWidth||$('chain').clientWidth;
   const right=Math.max(left+width,view.x+viewportWidth/view.scale-16);
@@ -80,6 +81,7 @@ function newPanelBounds(c,patch,point,box,source){
 }
 function resetSurfaceCanvas(){
   panelRenderer?.destroy();panelRenderer=null;Object.assign(canvasViews.panel,{x:0,y:0,scale:1});
+  revealPanelOnOpen=true;
   selectedChannelId=null;
   const first=(state.patch&&visiblePanelControls(state.patch)[0]?.id)??state.patch?.analyzers?.[0]?.id??state.patch?.texts?.[0]?.id??state.patch?.mirrors?.[0]?.id??state.patch?.panelWidgets?.[0]?.id??state.patch?.regions?.[0]?.id;
   setPanelSelection(first?[first]:[]);
@@ -92,7 +94,7 @@ function panelLayoutFields(box,c){
     const row=el('div','','pair');card.append(row);
     for(const [key,label] of pair){
       const field=inputField(row,label,'number',rect[key]),size=key==='width'||key==='height';
-      field.min=key==='height'?panelMinHeight(c):size?panelMinWidth(c):0;field.max=size?panelMaxSize:panelMaxPosition;field.step='1';
+      field.min=key==='height'?panelMinHeight(c):size?panelMinWidth(c):-panelMaxPosition;field.max=size?panelMaxSize:panelMaxPosition;field.step='1';
       field.dataset.axis=key;
       liveField(field,()=>validNumber(field),value=>{
         const pixels=panelPixel(value);
@@ -119,11 +121,13 @@ function createSurfaceCanvas(box){
   let cancelGesture=null;
   function point(e){return worldPoint(world,e);}
   const viewport=createCanvasViewport(box,'panel',frame,world,()=>{
-    let right=0,bottom=0;
+    let left=0,top=0,right=0,bottom=0;
     for(const entry of cards.values())if(entry.rect){
-      const r=entry.rect;right=Math.max(right,r.x+r.width+48);bottom=Math.max(bottom,r.y+r.height+48);
+      const r=entry.rect;
+      left=Math.min(left,r.x);top=Math.min(top,r.y);
+      right=Math.max(right,r.x+r.width+48);bottom=Math.max(bottom,r.y+r.height+48);
     }
-    return {left:0,top:0,right,bottom};
+    return {left,top,right,bottom};
   });
   function place(entry,r){
     entry.rect=r;
@@ -209,10 +213,10 @@ function createSurfaceCanvas(box){
     if(edge.includes('e'))width=bounded(panelPixel(x+width+dx)-x,minWidth,panelMaxSize);
     if(edge.includes('s'))height=bounded(panelPixel(y+height+dy)-y,minHeight,panelMaxSize);
     if(edge.includes('w')){
-      const end=x+width;x=bounded(panelPixel(x+dx),Math.max(0,end-panelMaxSize),Math.min(panelMaxPosition,end-minWidth));width=end-x;
+      const end=x+width;x=bounded(panelPixel(x+dx),Math.max(-panelMaxPosition,end-panelMaxSize),Math.min(panelMaxPosition,end-minWidth));width=end-x;
     }
     if(edge.includes('n')){
-      const end=y+height;y=bounded(panelPixel(y+dy),Math.max(0,end-panelMaxSize),Math.min(panelMaxPosition,end-minHeight));height=end-y;
+      const end=y+height;y=bounded(panelPixel(y+dy),Math.max(-panelMaxPosition,end-panelMaxSize),Math.min(panelMaxPosition,end-minHeight));height=end-y;
     }
     return {x,y,width,height};
   }
@@ -245,8 +249,7 @@ function createSurfaceCanvas(box){
       const speed=(v,lo,hi)=>v<lo+18?-10:v>hi-18?10:0;
       const dx=speed(last.clientX,rect.left,rect.right),dy=speed(last.clientY,rect.top,rect.bottom);
       if(!dx&&!dy)return;
-      const x=box.scrollLeft,y=box.scrollTop;box.scrollBy(dx,dy);
-      if(box.scrollLeft!==x||box.scrollTop!==y){updateDrag();scrollFrame=requestAnimationFrame(scrollAtEdge);}
+      if(viewport.panBy(dx,dy)){updateDrag();scrollFrame=requestAnimationFrame(scrollAtEdge);}
     }
     function cleanup(){
       cancelGesture=null;listeners.abort();cancelAnimationFrame(scrollFrame);
@@ -421,7 +424,16 @@ function createSurfaceCanvas(box){
       entry.card.style.zIndex=i+1;
       place(entry,drafts.get(c.id)?.bounds??savedBounds(c,i-regions.length));entry.display?.(c.value);
     });
-    paintSelection();viewport.fit(canvasViews.panel,true);
+    const view=canvasViews.panel;
+    if(revealPanelOnOpen&&box.clientWidth&&box.clientHeight){
+      revealPanelOnOpen=false;
+      const r=cards.get(controlId)?.rect;
+      if(r){
+        if(r.x<0||r.x>=box.clientWidth)view.x=r.x-16;
+        if(r.y<0||r.y>=box.clientHeight)view.y=r.y-16;
+      }
+    }
+    paintSelection();viewport.fit(view,true);
   }
   function showMeters(readings,revision){
     for(const entry of componentEntries){

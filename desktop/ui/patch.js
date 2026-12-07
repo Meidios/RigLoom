@@ -691,7 +691,7 @@ function createMap(box) {
       node.modPanel.showActivity?.(mod,reading,status.rendered,now,status.ports?.[mod.id]);
     }
   }
-  return {viewport,update,redraw,measureMod,destroy(){for(const node of nodes.values())node.modPanel?.disconnect?.();viewport.destroy();},pointSettings:id=>nodes.get(id)?.modPanel?.pointSettings,
+  return {viewport,update,redraw,measureMod,destroy(){for(const node of nodes.values())node.modPanel?.disconnect?.();viewport.destroy();},
     triggerSettings:id=>nodes.get(id)?.modPanel?.triggerSettings,
     hasSignals:()=>cables.size>0||state.patch.mods?.length>0,showActivity,clearActivity,pulseControl,updateTrace(mod){
     nodes.get(mod.id)?.modPanel?.update(mod);
@@ -859,20 +859,8 @@ async function editSurface(box,rev) {
   auto.onchange=act(()=>{const checked=auto.checked;return editInspector(p=>{panelItem(p,c.id).autoName=checked;});});
   const isBipolar=item=>item.bipolar??(item.min<0);
   const polarity=c.type==='slider'||c.type==='knob'?selectField(form,'Polarity'):null;
-  const group=el('div','','pair');form.append(group);
-  const endpoints=c.type!=='button'?['Minimum','Maximum']:c.buttonMode==='trigger'?['Released Value','Pressed Value']:['Off Value','On Value'];
-  const min=inputField(group,endpoints[0]+' (%)','number',currentText(c.min)),max=inputField(group,endpoints[1]+' (%)','number',currentText(c.max));
-  const current=inputField(form,'Current Value (%)','number','');current.id='editValue';
-  current.readOnly=c.buttonMode==='trigger';
-  showCurrent(current,c.value);
-  const range={min:c.min,max:c.max};
-  const floor=()=>isBipolar(model()??c)?-100:0;
-  function syncLimits(){
-    min.min=floor();min.max=(Math.ceil(range.max*10)-1)/10;
-    max.min=(Math.floor(range.min*10)+1)/10;max.max=100;
-    current.min=range.min;current.max=range.max;
-  }
-  syncLimits();
+  const refreshRange=c.type==='knob'?null:controlValueFields(form,c,model,isBipolar);
+  let refreshMappingScale;
   if(polarity){
     polarity.add(new Option('Unipolar','unipolar'));
     polarity.add(new Option('Bipolar','bipolar'));
@@ -895,13 +883,37 @@ async function editSurface(box,rev) {
         const item=polarity.isConnected&&model();
         if(item){
           polarity.value=isBipolar(item)?'bipolar':'unipolar';
-          range.min=item.min;range.max=item.max;syncLimits();
-          min.value=currentText(item.min);max.value=currentText(item.max);showCurrent(current,item.value);
+          refreshRange?.(item);
+          refreshMappingScale?.();
         }
       }
     });
     bindOptionReset(polarity,'unipolar');
   }
+  panelColorField(form,c);
+  const layout=panelItemLayout(box,bank??c,bank?'controlGroups':'controls');
+  const mappings=el('div','','configCard panelMappings');box.insertBefore(mappings,layout);
+  refreshMappingScale=await editPanelMappings(mappings,c,rev);
+}
+function controlValueFields(form,c,model,isBipolar){
+  const group=el('div','','pair');form.append(group);
+  const endpoints=c.type!=='button'?['Minimum','Maximum']:c.buttonMode==='trigger'?['Released Value','Pressed Value']:['Off Value','On Value'];
+  const min=inputField(group,endpoints[0]+' (%)','number',currentText(c.min)),max=inputField(group,endpoints[1]+' (%)','number',currentText(c.max));
+  const current=inputField(form,'Current Value (%)','number','');current.id='editValue';
+  current.readOnly=c.buttonMode==='trigger';
+  showCurrent(current,c.value);
+  const range={min:c.min,max:c.max};
+  const floor=()=>isBipolar(model()??c)?-100:0;
+  function syncLimits(){
+    min.min=floor();min.max=(Math.ceil(range.max*10)-1)/10;
+    max.min=(Math.floor(range.min*10)+1)/10;max.max=100;
+    current.min=range.min;current.max=range.max;
+  }
+  function refresh(item){
+    range.min=item.min;range.max=item.max;syncLimits();
+    min.value=currentText(item.min);max.value=currentText(item.max);showCurrent(current,item.value);
+  }
+  syncLimits();
   for(const [field,key] of [[min,'min'],[max,'max']]){
     let entry={};
     field.addEventListener('focus',()=>{entry={};});
@@ -934,10 +946,7 @@ async function editSurface(box,rev) {
   },{control:c.id,field:current}),()=>currentText(model().value),c.type==='button'?'Enter the Off or On value.':'Enter a value within the control range.',{
     defaultValue:()=>panelDefaultValue(model()),range:()=>({...range,value:model().value,step:c.type==='button'?range.max-range.min:0})
   });
-  panelColorField(form,c);
-  const layout=panelItemLayout(box,bank??c,bank?'controlGroups':'controls');
-  const mappings=el('div','','configCard panelMappings');box.insertBefore(mappings,layout);
-  await editPanelMappings(mappings,c,rev);
+  return refresh;
 }
 function panelItemLayout(box,c,collection){
   const layout=panelLayoutFields(box,c),items=state.patch[collection],order=items.findIndex(x=>x.id===c.id);
@@ -965,6 +974,11 @@ async function editPanelMappings(mappings,c,rev){
   if(source)vectorChannels(c).forEach((label,i)=>source.add(new Option(label,i)));
   const nodes=selectField(editor,'Target Node'),search=inputField(editor,'Search parameters','search',''),params=selectField(editor,'Target Parameter');
   for(const n of destinations)nodes.add(new Option(nodeName(n.id),n.id));
+  const knob=c.type==='knob';
+  const floor=()=>{const item=panelItem(state.patch,c.id);return (item.bipolar??(item.min<0))?-100:0;};
+  const percent=n=>floor()+n*(100-floor());
+  const pendingLimits=knob?el('div','','pair'):null;
+  if(knob)editor.append(pendingLimits);
   const ends=el('div','','pair');editor.append(ends);
   const low=inputField(ends,'Start (%)','number',0),high=inputField(ends,'End (%)','number',100);
   for(const field of [low,high]){field.min=0;field.max=100;}
@@ -976,28 +990,70 @@ async function editPanelMappings(mappings,c,rev){
     count.textContent='Targets: '+maps().length;
     for(const m of maps()){
       const row=el('div','','mapRow'),desc=el('div');
-      desc.append(el('strong',(source?vectorChannels(c)[m.output]+' → ':'')+(m.label||m.key)),el('small',nodeName(m.node)),el('small',currentText(100*m.low)+'% → '+currentText(100*m.high)+'%'));
+      const name=(source?vectorChannels(c)[m.output]+' → ':'')+(m.label||m.key);
+      const detail=el('small',nodeName(m.node));
+      desc.append(el('strong',name),detail);
+      if(!knob)desc.append(el('small',outputText(m)));
       const edit=action('Edit',()=>switchEditor(m));edit.title='Edit '+nodeName(m.node)+' · '+(m.label||m.key);
       row.append(desc,edit,button('Remove Mapping','trash-2',()=>commit(p=>{
         const item=panelItem(p,c.id);item.maps=item.maps.filter(x=>!same(x,m.node,m.key));
-      })));mappings.insertBefore(row,add);
+      })));
+      if(knob){
+        row.classList.add('knobMapping');
+        const limits=el('div','','pair');
+        row.append(limits);
+        limits.setAttribute('role','group');
+        limits.setAttribute('aria-label',nodeName(m.node)+' · '+name);
+        const updateDetail=map=>{
+          const {start,end}=rangeOf(map);
+          detail.textContent=nodeName(map.node)+(start===0&&end===1?'':' · '+outputText(map));
+        };
+        updateDetail(m);
+        bindLimits(limits,{...rangeOf(m)},(key,value,field)=>editInspector(p=>{
+          const target=panelItem(p,c.id).maps.find(item=>same(item,m.node,m.key));
+          if(!target)return false;
+          applyRange(target,{...rangeOf(target),[key]:value});
+        },{control:c.id,field,applied:()=>{
+          const target=maps().find(item=>same(item,m.node,m.key));
+          if(target)updateDetail(target);
+        }}));
+      }
+      mappings.insertBefore(row,add);
     }
+  }
+  function outputText(m){return currentText(100*m.low)+'% → '+currentText(100*m.high)+'%';}
+  function rangeOf(m){
+    return m?.knobRange??{min:0,max:1,start:m?.low??0,end:m?.high??1};
+  }
+  function applyRange(mapping,{min,max,start,end}){
+    // Keep effective endpoints readable by existing engines, automation and older editors.
+    mapping.low=min===0?start:start+min*(end-start);
+    mapping.high=max===1?end:start+max*(end-start);
+    if(min===0&&max===1)delete mapping.knobRange;
+    else mapping.knobRange={min,max,start,end};
   }
   function writeMapping(endpoint){
     const node=nodes.value,key=params.value,label=params.selectedOptions[0]?.text;
     if(!key)return;
-    const session=editing,mapping={node,key,label,low:session.low,high:session.high,...(source?{output:Number(source.value)}:{})};
+    const session=editing,{start,end}=session;
+    const mapping={node,key,label,low:start,high:end,...(source?{output:Number(source.value)}:{})};
+    // Only explicit range edits should drive the targets. Connecting preserves their values.
+    const changedControl=endpoint?c.id:'';
     return editInspector(p=>{
       const targets=panelItem(p,c.id).maps,original=session.target;
       const index=original?targets.findIndex(m=>same(m,original.node,original.key)):-1;
       if(original&&index<0)throw Error('This mapping has been removed.');
       if(targets.some((m,i)=>i!==index&&same(m,node,key)))throw Error('This parameter is already mapped to the control.');
+      if(knob)applyRange(mapping,{...(index<0?session:rangeOf(targets[index])),start,end});
       if(index<0)targets.push(mapping);else targets[index]=mapping;
-    },{control:c.id,field:session.fields[endpoint],applied:()=>{
+    },{control:changedControl,field:session.fields[endpoint],applied:()=>{
       session.target=mapping;
       if(rev!==paramsRevision||!editor.isConnected)return;
       renderRows();
-      if(editing===session){heading.textContent='Edit Target';add.hidden=false;}
+      if(editing===session){
+        heading.textContent='Edit Target';add.hidden=false;
+        if(knob)pendingLimits.replaceChildren();
+      }
     }});
   }
   function filter(preferred){
@@ -1017,11 +1073,13 @@ async function editPanelMappings(mappings,c,rev){
     parameters=result;filter(preferred);
   }
   async function openEditor(mapping){
-    editing={target:mapping,low:mapping?.low??0,high:mapping?.high??1,fields:{low:{},high:{}}};editor.hidden=false;add.hidden=!mapping;
+    editing={target:mapping,...rangeOf(mapping),fields:{start:{},end:{}}};
+    editor.hidden=false;add.hidden=!mapping;
+    if(knob)showPendingLimits();
     if(source)source.value=String(mapping?.output??0);
     nodes.value=mapping?.node??(destinations.find(d=>!maps().some(m=>m.node===d.id))??destinations[0]).id;
     heading.textContent=mapping?'Edit Target':'Add Target';
-    low.value=currentText(editing.low*100);high.value=currentText(editing.high*100);
+    low.value=currentText(editing.start*100);high.value=currentText(editing.end*100);
     await loadParams(mapping?.key);
   }
   async function switchEditor(mapping){
@@ -1030,10 +1088,37 @@ async function editPanelMappings(mappings,c,rev){
     const current=mapping&&maps().find(m=>same(m,mapping.node,mapping.key));
     if(!mapping||current)await openEditor(current);
   }
-  for(const [field,key] of [[low,'low'],[high,'high']]){
+  function showPendingLimits(){
+    pendingLimits.replaceChildren();
+    if(editing&&!editing.target)bindLimits(pendingLimits,editing,()=>{});
+  }
+  function bindLimits(limits,range,write){
+    const min=inputField(limits,'Min (%)','number',0),max=inputField(limits,'Max (%)','number',100);
+    limits.title='Limit the knob output before applying Start and End.';
+    function sync(){
+      min.min=floor();max.max=100;
+      // A bipolar tenth can become half a tenth on the unipolar scale.
+      min.max=(Math.ceil(Math.round(percent(range.max)*20)/2)-1)/10;
+      max.min=(Math.floor(Math.round(percent(range.min)*20)/2)+1)/10;
+    }
+    sync();
+    for(const [field,key] of [[min,'min'],[max,'max']]){
+      const display=()=>currentText(percent(range[key]));
+      field.value=display();
+      liveField(field,()=>decimalValue(field),value=>{
+        range[key]=(value-floor())/(100-floor());
+        sync();
+        return write(key,range[key],field);
+      },display,'Min must be below Max.',{
+        defaultValue:()=>key==='min'?floor():100,
+        range:()=>({min:Number(field.min),max:Number(field.max),step:1,value:percent(range[key])})
+      });
+    }
+  }
+  for(const [field,key] of [[low,'start'],[high,'end']]){
     liveField(field,()=>decimalValue(field),percent=>{
       editing[key]=percent/100;return writeMapping(key);
-    },()=>currentText(editing[key]*100),'Mapping range must be between 0% and 100%.',{defaultValue:key==='low'?0:100});
+    },()=>currentText(editing[key]*100),'Mapping range must be between 0% and 100%.',{defaultValue:key==='start'?0:100});
   }
   search.oninput=()=>filter(params.value);
   nodes.onchange=act(()=>loadParams(editing.target?.node===nodes.value?editing.target.key:undefined));
@@ -1041,4 +1126,5 @@ async function editPanelMappings(mappings,c,rev){
   if(source)source.onchange=params.onchange;
   renderRows();
   if(c.maps.length)editor.hidden=true;else await openEditor(null);
+  if(knob)return ()=>{renderRows();showPendingLimits();};
 }

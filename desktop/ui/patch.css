@@ -25,7 +25,7 @@
 .canvasArea #notice{position:absolute;z-index:1;top:6px;left:8px;right:8px;pointer-events:none}
 .paneHint{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#unlink{flex:none}
 #chain.map{overflow:scroll;overflow-anchor:none;overscroll-behavior:contain}
-.wires{position:absolute;inset:0;pointer-events:none;overflow:visible}
+.wires{opacity:var(--cable-opacity,.5);position:absolute;inset:0;pointer-events:none;overflow:visible}
 .port,.cable,.cableHit,.wireFlow{--signal:var(--wireAudio)}
 [data-signal=mod]{--signal:var(--wireMod)}[data-signal=gate]{--signal:var(--wireGate)}[data-signal=control]{--signal:var(--wireControl)}
 .cable,.cableHit{fill:none;stroke:var(--signal);stroke-width:2.25px}
@@ -47,7 +47,7 @@
 .patchNode>.port{top:calc(var(--port-edge) + var(--port-start) + var(--port-row,0) * var(--port-pitch))}
 .port.input{left:var(--port-edge)}.port.output{right:var(--port-edge)}
 .port:hover,.port.armed{background:var(--selection)}
-.port::before{content:"";display:block;box-sizing:border-box;width:14px;height:14px;border:2px solid var(--signal);border-radius:50%;background:var(--canvas)}
+.port::before{opacity:var(--port-opacity,.5);content:"";display:block;box-sizing:border-box;width:14px;height:14px;border:2px solid var(--signal);border-radius:50%;background:var(--canvas)}
 .port.output::before{background:var(--signal)}
 .port[data-signal=control]::before{border-radius:3px}
 .port[data-signal=gate]::before{border-radius:1px}

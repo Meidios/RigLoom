@@ -68,6 +68,11 @@ inline double builtinPanelBase(const var& node,const BuiltinBinding& binding){
 inline String builtinPanelText(const var& node,const BuiltinControl& spec,double value){
     const String key(spec.key),kind=node["kind"].toString();
     if(spec.scale==BuiltinControl::toggle)return value>=.5?"On":"Off";
+    if(spec.isDivision()){
+        if(auto* row=beatEntry(value,spec.key))return String(row->label)+(row->modifier[0]?String(" ")+row->modifier:String());
+        if(spec.scale==BuiltinControl::arpIntervalDivision)return panelUnitText(-arpBeatValue((int)value,true),"Bars");
+        return panelUnitText(spec.scale==BuiltinControl::arpRateDivision?8.:value,"beats");
+    }
     if(patchModuleType(kind)){
         if(spec.names[0]!='\0'){
             const auto choices=StringArray::fromTokens(String::fromUTF8(spec.names),"|","");
@@ -75,14 +80,6 @@ inline String builtinPanelText(const var& node,const BuiltinControl& spec,double
         }
         const auto unit=String::fromUTF8(spec.unit);
         return panelUnitText(unit=="%"?value*100.:value,unit,spec.scale==BuiltinControl::integer);
-    }
-    if(spec.scale==BuiltinControl::division || spec.scale==BuiltinControl::triggerDivision){
-        for(int n=1;n<=256;n*=2){
-            if(std::abs(value-4./n)<1.e-7)return "1/"+String(n);
-            if(std::abs(value-6./n)<1.e-7)return "1/"+String(n)+"D";
-            if(std::abs(value-8./(3*n))<1.e-7)return "1/"+String(n)+"T";
-        }
-        return panelUnitText(value,"beats");
     }
     if(key.endsWith("Hz") || spec.scale==BuiltinControl::crossover)return panelUnitText(value,"Hz");
     if(key.endsWith("Db") || (kind=="follower" && (key=="threshold" || key=="hysteresis")))return panelUnitText(value,"dB");

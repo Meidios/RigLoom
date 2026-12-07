@@ -81,6 +81,17 @@ public:
     std::function<void()> onOverlayChange;
 
 private:
+    class SaveButton final : public DrawableButton {
+    public:
+        explicit SaveButton(PanelArtwork& skin) : DrawableButton("Snapshot save menu", ImageOnButtonBackground), artwork(skin) {}
+
+    private:
+        void paintButton(Graphics& g, bool over, bool down) override {
+            artwork.paintToolbarButtonBackground(g, *this, findColour(TextButton::buttonColourId), over, down);
+        }
+        PanelArtwork& artwork;
+    };
+
     class MenuItem final : public TextButton {
     public:
         MenuItem(PanelArtwork& skin, const String& name, String key)
@@ -198,7 +209,7 @@ private:
     static constexpr int menuWidth = 194, menuGap = 4, menuHeight = 70;
     Component& parent;
     PanelArtwork& artwork;
-    DrawableButton trigger{"Snapshot save menu", DrawableButton::ImageOnButtonBackground};
+    SaveButton trigger{artwork};
     Component menu;
     MenuItem save{artwork, "Save", "Ctrl+S"};
     MenuItem saveAs{artwork, String::fromUTF8(u8"Save As…"), "Ctrl+Shift+S"};

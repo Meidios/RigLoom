@@ -10,25 +10,30 @@ function newCrystalRepeatSeed(previous){
   return seed;
 }
 
-function createPatchModulePanel({initial,element,scope,options,knobs,save,current,choice,numeric,mirrored,refreshParameters}){
+function createPatchModulePanel({initial,element,scope,options,knobs,save,current,choice,beatField,numeric,mirrored,refreshParameters}){
   const {id,kind}=initial,refresh=[];
-  const settings=el('section','','configCard patchModuleSettings');
-  settings.append(el('h3','Node Parameters'));
-  const detail=el('div','','modSectionBody');
-  settings.append(detail);
-  let stringNumber,stringFields;
-  if(kind==='loom'){
-    const voiceSettings=el('div','','modSectionBody');
-    stringNumber=selectField(voiceSettings,'String');
-    for(let i=1;i<=8;++i)stringNumber.append(new Option('String '+i,String(i)));
-    stringFields=el('div','','modSectionBody loomStringFields');
-    voiceSettings.append(stringFields);settings.append(voiceSettings);
-    stringNumber.onchange=refreshParameters;
+  const detail=el('div','','nodeControls nodeActions');
+  const groups=new Map();
+  function group(style){
+    if(!groups.has(style))groups.set(style,el('div','','nodeControls '+style));
+    return groups.get(style);
+  }
+  const bank={
+    loom:['String',8,/^loom(?:Tune|Decay|Stiff|Position|Color|Level|On)([1-8])$/],
+    harmonicBand:['Band',4,/^band(?:Harmonic|Offset|Level|Enable)([1-4])$/],
+    paperTrace:['Lane',4,/^trace(?:Head|Draw|Thick|Stepped|Unipolar|Quantize)([1-4])$/],
+    wake:['Cycle',4,/^wake(?:Style|Enable|Division)([1-4])$/]
+  }[kind];
+  let selector;
+  if(bank){
+    const [title,count]=bank;
+    selector=selectField(group('nodeFields bankSelector'),title);
+    for(let n=1;n<=count;n++)selector.append(new Option(title+' '+(kind==='harmonicBand'?'ABCD'[n-1]:n),String(n)));
+    selector.onchange=refreshParameters;
   }
   element.classList.add('patchModulePanel');
   scope.classList.add('patchModuleDisplay');
   const arp=kind==='arpeggiator'?arpeggiatorView(element,scope,options,knobs,save,current):null;
-  if(arp)settings.classList.add('arpSettings');
   const visible=(key,m)=>{
     if(key==='arpSwing')return m.arpGroove!==0;
     if(key==='arpRate'||key==='arpTime')return !!m.arpSync===(key==='arpRate');
@@ -40,9 +45,10 @@ function createPatchModulePanel({initial,element,scope,options,knobs,save,curren
   };
   for(const param of builtinControlCatalog[kind]){
     const {key,name,label=name,initial,min,max,scale,unit,names,front}=param;
-    const stringIndex=kind==='loom'?key.match(/^loom(?:Tune|Decay|Stiff|Position|Color|Level|On)([1-8])$/)?.[1]:null;
-    const show=m=>visible(key,m)&&(!stringIndex||stringIndex===stringNumber.value);
-    const add=(host,frontPanel,caption=label)=>{
+    const index=bank?.[2].exec(key)?.[1];
+    const show=m=>visible(key,m)&&(!index||index===selector.value);
+    const add=(host,control,caption=label)=>{
+      if(key==='arpRate'||key==='arpInterval')return beatField(host,key,caption,initial,show);
       if(key==='arpRepeats')choice(host,key,caption,Array.from({length:max+1},(_,i)=>[i,i?String(i):'Infinite']),initial,Number,show);
       else if(names)choice(host,key,caption,names.map((text,i)=>[i+min,text]),initial,Number,show);
       else if(scale==='toggle'){
@@ -53,12 +59,23 @@ function createPatchModulePanel({initial,element,scope,options,knobs,save,curren
       }else{
         const factor=unit==='%'?100:1;
         numeric(host,{key,label:caption,unit,min:min*factor,max:max*factor,initial:initial*factor,scale:factor,
-          log:scale==='log',step:scale==='integer'?1:'any'},frontPanel,show);
+          log:scale==='log',step:scale==='integer'?1:'any'},control,show);
       }
     };
-    add(stringIndex?stringFields:detail,false);
-    if(front&&arp)arp.control(param,add);
-    else if(front)add(names||scale==='toggle'?options:knobs,scale!=='integer'||!names);
+    if(arp){arp.control(param,add);continue;}
+    const discrete=names||scale==='toggle';
+    if(front||key==='roomHumidity'||key==='roomMove'){
+      add(discrete?options:knobs,true);continue;
+    }
+    const caption=index?label.replace(/^(Band [A-D]|String \d|Cycle \d|Lane \d) /,''):label;
+    const fader=/^(room(SourceLeft|SourceRight|Listener)[XYZ]|crystal[XYZ]|(string|strata)OutputDb|loomLevel\d|bandLevel\d)$/.test(key);
+    const number=/Root$|Seed$/.test(key);
+    const style=discrete||number?'nodeFields':fader?'nodeFaders':'nodeDials';
+    const host=group(style+(index?' bankControls':''));
+    add(host,fader?'fader':!number,caption);
+  }
+  for(const banked of [false,true])for(const [style,host] of groups){
+    if(style.includes('bank')===banked)element.append(host);
   }
   const strike=(trig,velocity=1)=>request('strikePatchModule',{id,port:trig,velocity});
   const play=(caption,index)=>{
@@ -77,12 +94,12 @@ function createPatchModulePanel({initial,element,scope,options,knobs,save,curren
     cistern:()=>roomModuleView(scope,id),
     loom:()=>{play('Strum',0);return stringModuleView(scope,strike,false,save,current);},
     slide:()=>{play('Pick',0);return stringModuleView(scope,strike,true,save,current);},
-    paperTrace:()=>{play('Reset',1);return traceModuleView(scope,options,detail,id,mirrored);},
+    paperTrace:()=>{play('Reset',1);return traceModuleView(scope,options,detail,id,mirrored,selector);},
     wake:()=>{play('Reset',1);return wakeModuleView(scope,strike);},
     strata:()=>strataModuleView(scope,options,detail,id)
   }[kind]();
+  if(detail.childElementCount)element.append(detail);
   return {
-    settings,
     update(m){for(const set of refresh)set(m);display.update?.(m);},
     showActivity(m,status){if(status.patchModule)display.paint(m,status.patchModule);}
   };
@@ -115,16 +132,17 @@ function arpeggiatorView(element,scope,options,knobs,save,current){
       add(right,true);
       timing.after(right.lastElementChild);
     }else if(key==='arpRate'){
-      const wrap=el('div','','modDial arpRate'),model={type:'knob',name:'Rate',min:0,max,step:1,fineStep:1,value:initial};
-      const face=makeSurfaceFace(model,v=>act(()=>save(key,bounded(Math.round(v),0,max),input))(),'map');
+      const wrap=el('div','','modDial arpRate'),picker=add(wrap,false);
+      const model={type:'knob',name:'Rate',min:0,max:picker.count-1,step:1,fineStep:1,value:0};
+      const face=makeSurfaceFace(model,v=>act(()=>picker.step(bounded(Math.round(v),0,model.max),input))(),'map');
       const input=face.element.querySelector('button');
       face.element.querySelector('svg').setAttribute('viewBox','22 8 68 64');
       bindParameterReset(input,()=>save(key,initial,input));
-      wrap.append(el('span','Rate','modCaption'),face.element);add(wrap,false);
-      wrap.lastElementChild.firstChild.remove();parent.append(wrap);
+      picker.select.parentElement.firstChild.remove();
+      wrap.prepend(el('span','Rate','modCaption'),face.element);parent.append(wrap);
       rateDial=m=>{
-        wrap.hidden=!m.arpSync;model.value=m.arpRate;face.display(model.value);
-        input.setAttribute('aria-valuetext',names[m.arpRate]);
+        wrap.hidden=!m.arpSync;model.value=Math.max(0,picker.index(m));face.display(model.value);
+        input.setAttribute('aria-valuetext',picker.text(m));
       };
     }else{
       const caption={arpDegrees:'Distance',arpTime:'Rate',arpVelRetrig:'Retrig'}[key];
@@ -438,7 +456,7 @@ function stringModuleView(scope,strike,slide,save,current){
   }};
 }
 
-function traceModuleView(scope,options,detail,id,mirrored){
+function traceModuleView(scope,options,detail,id,mirrored,selector){
   const svg=moduleGraph(scope,'Draw four modulation lanes with the pointer',206),lanes=[];
   const left=30,right=268,top=7,height=44,span=right-left,bottom=top+4*height,range=18;
   for(const amount of [0,.25,.5,.75,1]){
@@ -446,7 +464,7 @@ function traceModuleView(scope,options,detail,id,mirrored){
     faceLine(svg,x,top,x,bottom,'graphGrid');
     graphText(svg,x,199,amount*100+'%','graphLabel',amount===0?'start':amount===1?'end':'middle');
   }
-  let lane=0,erasing=false,draft=[],draftLane=-1;
+  let erasing=false,draft=[],draftLane=-1;
   for(let i=0;i<4;++i){
     const y=top+i*height,origin=y+height/2;
     const cell=facePart(svg,'g',{'data-lane':i});
@@ -466,7 +484,7 @@ function traceModuleView(scope,options,detail,id,mirrored){
   svg.classList.add('editableMonitor');
   const erase=action('Erase',()=>{erasing=!erasing;erase.setAttribute('aria-pressed',String(erasing));});
   erase.setAttribute('aria-pressed','false');options.append(erase);
-  const clear=action('Clear Lane',()=>draw(lane,[{x:0,y:0}],-2));
+  const clear=action('Clear Lane',()=>draw(Number(selector.value)-1,[{x:0,y:0}],-2));
   detail.append(clear);
   function draw(index,points,pressure){
     return queueGraphEdit(async session=>{
@@ -483,8 +501,8 @@ function traceModuleView(scope,options,detail,id,mirrored){
     const {y}=graphCoords(svg,e);
     if(y>bottom)return;
     e.preventDefault();e.stopPropagation();
-    lane=draftLane=bounded(Math.floor((y-top)/height),0,3);
-    clear.textContent='Clear Lane '+(lane+1);
+    const lane=draftLane=bounded(Math.floor((y-top)/height),0,3);
+    selector.value=String(lane+1);selector.onchange();
     const {origin}=lanes[lane];
     draft=[];
     const append=event=>{

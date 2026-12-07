@@ -590,6 +590,10 @@ std::unique_ptr<XmlElement> Chain::snapshot(const String& title) {
     const bool hasMacroOsc=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"]==var("macroOscillator");});
     const bool hasOperator=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"]==var("operatorFm");});
     const bool hasImageScanner=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"]==var("imageScanner");});
+    const bool extendedTiming=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){
+        return (double)m["beats"]<0 || (double)m["clockBeats"]<0 || (double)m["division"]<0 ||
+            (double)m["division"]>1 || (int)m["arpRate"]>20 || (int)m["arpInterval"]>12;
+    });
     const bool hasArpeggiator=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"]==var("arpeggiator");});
     const bool hasMidiSource=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"]==var("midi");});
     const bool hasTriggerPulse=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){
@@ -635,7 +639,7 @@ std::unique_ptr<XmlElement> Chain::snapshot(const String& title) {
         const auto kind=m["kind"].toString();
         return (kind=="delay" || kind=="reverb") && m["mixCurve"].toString()=="equalPower";
     }));
-    doc->setAttribute("version",hasArpeggiator?45:hasMidiSource?44:hasTriggerPulse?43:expandedModuleRouting?42:repeatPitch?41:hasImageScanner?40:hasPatchModule?39:hasOperator?38:hasMacroOsc?37:hasPhaseDispersion?36:newMix?35:usesOscPwm?34:newPanel?33:usesOscFineTune?32:hasOsc?31:hasAltWarper?30:hasScanner?29:hasSaturator?28:hasEQ?27:hasReverb?26:hasDelay?25:hasFilter?24:extendedSampler?22:hasSampler?21:parameterModulation || namedGain?20:usesTextSeed?19:usesTextChaos?18:layout["mirrors"].size()>0?17:hasText?16:hasSpectrumFollower?15:hasRandom?14:hasInvert?13:builtinBypass?12:builtinMapping?11:outputTrim?10:plan->usesShaperAudio?9:stereoUtility?8:shaper?7:utility?6:mixed?5:musical?4:plan->modulation.size()>0 || plan->modulation.tempo!=120?3:2);
+    doc->setAttribute("version",extendedTiming?46:hasArpeggiator?45:hasMidiSource?44:hasTriggerPulse?43:expandedModuleRouting?42:repeatPitch?41:hasImageScanner?40:hasPatchModule?39:hasOperator?38:hasMacroOsc?37:hasPhaseDispersion?36:newMix?35:usesOscPwm?34:newPanel?33:usesOscFineTune?32:hasOsc?31:hasAltWarper?30:hasScanner?29:hasSaturator?28:hasEQ?27:hasReverb?26:hasDelay?25:hasFilter?24:extendedSampler?22:hasSampler?21:parameterModulation || namedGain?20:usesTextSeed?19:usesTextChaos?18:layout["mirrors"].size()>0?17:hasText?16:hasSpectrumFollower?15:hasRandom?14:hasInvert?13:builtinBypass?12:builtinMapping?11:outputTrim?10:plan->usesShaperAudio?9:stereoUtility?8:shaper?7:utility?6:mixed?5:musical?4:plan->modulation.size()>0 || plan->modulation.tempo!=120?3:2);
     doc->createNewChildElement("Patch")->addTextElement(JSON::toString(model,true));
     doc->setAttribute("name", title);
     for (const auto& slot : slots) {
@@ -657,7 +661,7 @@ std::unique_ptr<XmlElement> Chain::snapshot(const String& title) {
 bool Chain::restore(const XmlElement& doc) {
     const ScopedLock edit(editLock);
     int version = doc.getIntAttribute("version");
-    require(doc.hasTagName("VSPST") && version>=1 && version<=45, "Unsupported snapshot version.");
+    require(doc.hasTagName("VSPST") && version>=1 && version<=46, "Unsupported snapshot version.");
     const XmlElement* bank=version>=21?doc.getChildByName("Samples"):nullptr;
     const XmlElement* pictureBank=version>=40?doc.getChildByName("Images"):nullptr;
     require(doc.getNumChildElements() <= maxSlots + (version >= 2 ? 1 : 0) + (bank?1:0) + (pictureBank?1:0), "Too many effects.");

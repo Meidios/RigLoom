@@ -17,7 +17,7 @@ public:
     ~StereoDelay();
     void inherit(StereoDelay&);
     void setParameter(std::string_view key,double value);
-    void setTempo(double bpm);
+    void setTempo(double bpm,double bar=4.);
     void reset();
     float frame(float& left,float& right);
     double seconds(double bpm) const;
@@ -28,7 +28,7 @@ private:
     void retarget(bool initialise);
     double lowpassCoefficient(double hz) const;
     Settings config;
-    double rate,tempo=120,period=0,pcmScale=2048;
+    double rate,tempo=120,beatsPerBar=4,period=0,pcmScale=2048;
     std::shared_ptr<History> history;
 };
 }

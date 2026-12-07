@@ -154,7 +154,7 @@ def check_settings_theme(page, work, desktop, startup, job, env):
         assert page.locator('#libraryGrouping option').all_text_contents() == ['By Type', 'By Vendor']
         assert page.locator('#save').inner_text().split('Ctrl+S')[0].strip() == 'Save'
         assert page.locator('#modules [data-section="category:Modulation"] .groupHeading span').text_content() == 'Modulation'
-    def choose(expected, choice, action, gpu_from=None, prefer_from=None):
+    def choose(expected, choice, action, gpu_from=None, prefer_from=None, opacity=None):
         page.evaluate("() => { window.settingsClosed = request('settings'); }")
         def settings_window():
             found = []
@@ -171,6 +171,7 @@ def check_settings_theme(page, work, desktop, startup, job, env):
         shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
         args = [str(shell), "-NoProfile", "-NonInteractive", "-File", str(Path(__file__).with_name("ThemeSettings.ps1").resolve()),
                 str(hwnd), expected, choice, action, str(error_file)]
+        if opacity: args.extend(["-Ports",str(opacity[0]),"-Cables",str(opacity[1])])
         if gpu_from: args.extend(["-ToggleGpuFrom",gpu_from])
         if prefer_from: args.extend(["-TogglePreferVst3From",prefer_from])
         proc, thread, _, _ = win32process.CreateProcess(str(shell), subprocess.list2cmdline(args), None, None, False,
@@ -197,9 +198,15 @@ def check_settings_theme(page, work, desktop, startup, job, env):
         choose("DarkTheme","DarkTheme","SaveSettings",previous)
         assert gpu_preference.read_text(encoding='utf-8-sig').strip()==saved
     print("PASS: GPU acceleration defaults on and can be disabled and re-enabled in Settings.",flush=True)
-    choose("DarkTheme", "LightTheme", "CancelSettings")
-    assert not preference.exists() and scheme() == "dark"
-    choose("DarkTheme", "LightTheme", "SaveSettings")
+    def opacity():
+        return page.evaluate("""()=>[
+            Number(getComputedStyle(document.querySelector('.port'),'::before').opacity),
+            Number(getComputedStyle(document.querySelector('.wires')).opacity)]""")
+    assert opacity() == [.5,.5]
+    choose("DarkTheme", "LightTheme", "CancelSettings", opacity=(0,100))
+    assert not preference.exists() and scheme() == "dark" and opacity() == [.5,.5]
+    choose("DarkTheme", "LightTheme", "SaveSettings", opacity=(17,82))
+    wait_until(lambda: opacity() == [.17,.82])
     wait_until(lambda: scheme() == "light")
     check_english_workspace()
     check_materials("light")
@@ -207,7 +214,9 @@ def check_settings_theme(page, work, desktop, startup, job, env):
     check_panel_shelf_previews(page, "light")
     check_favorite_star(page, "rgb(164, 116, 8)")
     assert preference.read_text(encoding="utf-8-sig").strip() == "light"
-    choose("LightTheme", "SystemTheme", "SaveSettings")
+    assert opacity() == [.17,.82]
+    choose("LightTheme", "SystemTheme", "SaveSettings", opacity=(50,50))
+    wait_until(lambda: opacity() == [.5,.5])
     system = (work / "system-palette").read_text(encoding="utf-8-sig").strip()
     wait_until(lambda: scheme() == system)
     check_materials(system)
@@ -425,6 +434,7 @@ def check_builtin_control_sizes(page):
                     throw Error('New Utility overlaps an existing node');
             }
         }""")
+        page.evaluate(Path(__file__).with_name("BuiltinParameterPanels.js").read_text(encoding="utf-8"))
         assert not errors, errors
         print("PASS: built-in node hit targets, four-column ADSR, Utility, Shaper, LFO and Band Split.",sizes,flush=True)
     finally:
@@ -553,8 +563,18 @@ def check_trigger_module(page):
         assert mode.get_by_role('button',name='Free').get_attribute('aria-pressed')=='true'
         assert unit.get_by_role('button',name='BPM').get_attribute('aria-pressed')=='true'
         assert source.locator('select[data-param=beats]').input_value()=='1'
+        division=source.locator('select[data-param=beats]')
+        assert division.locator('option').all_text_contents()==['1/256','1/128','1/64','1/32','1/16','1/8','1/4','1/2','1/1','1 Bar','2 Bars','4 Bars']
+        triplet,dotted=source.locator('.beatModifiers button').all()
+        for button in (triplet,dotted):
+            button.press('Enter');page.evaluate('edits')
+            assert button.get_attribute('aria-pressed')=='true'
+        assert triplet.get_attribute('aria-pressed')=='false'
+        division.select_option(label='4 Bars');page.evaluate('edits')
+        assert dotted.is_disabled() and dotted.get_attribute('aria-pressed')=='false'
         mode.get_by_role('button',name='Envelope').evaluate('b=>b.click()');page.evaluate('edits')
         source.locator('select[data-param=beats]').select_option(str(4/256));page.evaluate('edits')
+        assert triplet.is_disabled()
         source.locator('[data-port=gate]').evaluate('p=>p.click()')
         target.locator('[data-port=reset]').evaluate('p=>p.click()')
         wait_until(lambda: page.evaluate("modById('test-lfo').gates.includes(state.patch.mods.find(m=>m.kind==='trigger').id)"))
@@ -574,7 +594,7 @@ def check_trigger_module(page):
             selectNodes(['test-lfo'],'test-lfo');await renderParams();
         }""")
         assert target.locator('[data-param=unit]').is_visible()
-        assert page.locator('#params select[data-param=phaseMode]').input_value()=='timeline'
+        assert target.locator('select[data-param=phaseMode]').input_value()=='timeline'
     finally:
         page.evaluate("""async()=>{selectNodes([]);await commit(p=>{
             for(const key of Object.keys(p))delete p[key];Object.assign(p,beforeTrigger);});
@@ -834,20 +854,20 @@ def check_shapers(page):
         for kind in ('segments','curves','transfer','curve'):
             graph_gestures(kind)
         curve=node('curve')
-        inspector=page.locator('#params')
-        inspector.get_by_label('Point',exact=True).select_option('0')
-        endpoint=inspector.locator('input[data-point=x]')
+        point_fields=curve.locator('.pointSettings')
+        point_fields.get_by_label('Point',exact=True).select_option('0')
+        endpoint=point_fields.locator('input[data-point=x]')
         endpoint.fill('22.2');endpoint.press('Tab')
         wait_until(lambda:page.evaluate("state.patch.mods.find(m=>m.kind==='curve').points[0].x")==.222)
-        bend=inspector.locator('input[data-point=bend]')
+        bend=point_fields.locator('input[data-point=bend]')
         bend.fill('45.0');bend.press('Tab')
         wait_until(lambda:page.evaluate("state.patch.mods.find(m=>m.kind==='curve').points[0].bend")==.45)
         transfer=node('transfer')
         transfer.evaluate("async n=>{selectNodes([n.dataset.node],n.dataset.node);await renderParams();}")
-        inspector.get_by_label('Curve Preset').select_option('Stairs')
+        transfer.get_by_label('Curve Preset').select_option('Stairs')
         wait_until(lambda: page.evaluate("state.patch.mods.find(m=>m.kind==='transfer').points[0].step"))
-        inspector.get_by_label('Draw Tool').select_option('Triangle')
-        inspector.get_by_label('Snap',exact=True).select_option('4')
+        transfer.get_by_label('Draw Tool').select_option('Triangle')
+        transfer.get_by_label('Snap',exact=True).select_option('4')
         frame('transfer')
         cdp.send('Emulation.setTouchEmulationEnabled',{'enabled':True})
         chart=transfer.locator('svg.curveEditor')
@@ -1015,6 +1035,10 @@ def check_workspace_toolbar(page):
                 const rect=s=>document.querySelector(s).getBoundingClientRect();
                 const row=['#mapTab','#panelTab','#nodePanels','#dualView','#gridSnap'].map(rect);
                 const canvas=rect('#chain'),deck=rect('#canvasDeck'),nav=rect('header nav'),brand=rect('.brand');
+                const [presets,save]=['#open','#saveMenuButton'].map(rect);
+                const gap=width>=821&&width<=1280?4:7;
+                if(presets.height!==32||save.height!==32||presets.top!==save.top||Math.abs(save.left-presets.right-gap)>.01
+                    || ['open','saveMenuButton'].some(id=>getComputedStyle($(id)).borderRadius!=='7px'))return false;
                 if(innerWidth!==width||row.some((r,i)=>!r.width||r.left<0||r.right>width||
                     Math.abs((r.top+r.bottom-row[0].top-row[0].bottom)/2)>2||(i&&r.left<row[i-1].right)))return false;
                 if(canvas.top!==deck.top||canvas.top-rect('header').bottom>17||nav.right>width)return false;
@@ -1189,6 +1213,28 @@ def check_panel_pan(page):
         box = page.locator('#chain').bounding_box()
         drag(graph, (box['x']+box['width']/2,box['y']+box['height']/2), (-28,24))
         assert world.bounding_box()==panel_origin
+        page.evaluate("""async()=>{
+            await activateView('panel');
+            const canvas=$('surfaceCanvas'),v=canvasViews.panel;
+            v.scale=1;
+            panelRenderer.viewport.fit({x:0,y:0},true);
+            canvas.dispatchEvent(new WheelEvent('wheel',{deltaX:-352,deltaY:-264,bubbles:true,cancelable:true}));
+            if(Math.abs(v.x+352)>1||Math.abs(v.y+264)>1)throw Error('Panel stopped at the origin');
+            const preset=surfacePresets.find(p=>p.key==='knob-vertical-uni');
+            await addSurfacePreset(preset);
+            const id=controlId,rect=()=>panelItem(state.patch,id).bounds;
+            if(rect().x>=0||rect().y>=0)throw Error('Panel insertion ignored the visible area');
+            const {x,y}=rect();
+            setPanelSelection([id,'pan-knob'],id);
+            await nudgePanelItems(-1,-1,false);
+            const step=snapGrid.panel?gridStep:1;
+            const other=panelItem(state.patch,'pan-knob').bounds;
+            if(rect().x!==x-step||rect().y!==y-step||other.x-rect().x!==48-x||other.y-rect().y!==64-y)
+                throw Error('Panel group movement changed spacing across the origin');
+            await addSurfacePreset(preset,{x:-82016,y:94984});
+            const far=panelItem(state.patch,controlId).bounds;
+            if(far.x!==-82016||far.y!==94984)throw Error('Panel still clamps to its old coordinate range');
+        }""")
     finally:
         cdp.detach()
         page.evaluate("""async()=>{
@@ -1198,7 +1244,7 @@ def check_panel_pan(page):
             Object.assign(canvasViews.panel,beforePan.panel);panelRenderer.viewport.fit(canvasViews.panel,true);
             await activateView('map');Object.assign(camera,beforePan.map);mapRenderer.viewport.fit(camera,true);
         }""")
-    print('PASS: middle-button pan on the empty panel and zoomed knob, pointer capture and independent dual-view canvases.', flush=True)
+    print('PASS: Panel pan, signed placement and group movement, zoom and independent dual-view canvases.', flush=True)
 
 
 def check_panel_text(page):
@@ -1324,6 +1370,8 @@ def check_analysis_plots(page,work):
 def check_panel_percentages(page):
     page.evaluate("""async()=>{
         window.beforePercent=structuredClone(state.patch);await activateView('panel');
+        await commit(p=>{p.mods??=[];p.mods.push({...modDefaults('filter'),id:'range-filter',
+            cutoffHz:3456.7,resonance:.37,inputGainDb:6});});
         await addSurfacePreset(surfacePresets.find(p=>p.key==='knob-vertical-uni'));
     }""")
     form=page.locator('#params')
@@ -1335,6 +1383,44 @@ def check_panel_percentages(page):
         field.fill(text);field.press('Tab');page.evaluate('edits')
     try:
         assert not page.locator('.presetTile[data-preset$="-bi"]').count()
+        assert not low.count() and not high.count() and not current.count()
+        page.evaluate("chooseMappedParameter(controlId,'range-filter',250,250)")
+        page.locator('.parameterMenu button[data-key="cutoffHz"]').press('Enter')
+        page.evaluate('edits')
+        assert page.evaluate("request('patch').then(p=>modById('range-filter',p).cutoffHz)")==3456.7
+        form.get_by_role('button',name='Add Target',exact=True).press('Enter')
+        form.get_by_label('Target Node',exact=True).select_option('range-filter')
+        target=form.get_by_label('Target Parameter',exact=True)
+        for key in ('inputGainDb','resonance'):
+            target.select_option(key);page.evaluate('edits')
+            assert page.evaluate("""async()=>{
+                const p=await request('patch'),m=modById('range-filter',p);
+                return panelItem(p,controlId).maps.length===2&&m.cutoffHz===3456.7&&m.resonance===.37&&m.inputGainDb===6;
+            }""")
+        enter(form.get_by_label('Start (%)',exact=True),'100')
+        enter(form.get_by_label('End (%)',exact=True),'0')
+        cutoff=form.locator('.mapRow').first
+        minimum=cutoff.get_by_label('Min (%)',exact=True)
+        assert not form.locator('.mappingEditor').get_by_label('Min (%)',exact=True).count()
+        enter(minimum,'20')
+        assert page.evaluate("""async()=>{
+            const c=panelItem(state.patch,controlId);
+            for(const value of [0,50,100]){
+                await request('controlValue',{id:c.id,value});
+                const m=modById('range-filter',await request('patch'));
+                if(Math.abs(m.cutoffHz-20*1000**(.2+.008*value))>1e-5||
+                   Math.abs(m.resonance-(1-value/100))>1e-6)return false;
+            }
+            await request('controlValue',{id:c.id,value:c.value});
+            return true;
+        }""")
+        polarity.select_option('bipolar');page.evaluate('edits')
+        assert float(minimum.input_value())==-60
+        cutoff.get_by_text('Edit',exact=True).press('Enter')
+        enter(form.get_by_label('End (%)',exact=True),'50')
+        assert page.evaluate("""()=>{const [a,b]=panelItem(state.patch,controlId).maps;
+            return a.low===.1&&a.high===.5&&b.low===1&&b.high===0;}""")
+        page.evaluate("""async()=>{await addSurfacePreset(surfacePresets.find(p=>p.key==='slider-horizontal-uni'));}""")
         assert polarity.input_value()=='unipolar' and low.input_value()=='0.0'
         enter(current,'37.4')
         polarity.select_option('bipolar');page.evaluate('edits')
@@ -1404,8 +1490,11 @@ def check_grouped_controls(page):
             const group=state.patch.controlGroups[1];
             await editIoItem(group.members[2]);
         }""")
-        current=page.locator('#editValue')
-        current.fill("37.4");current.press("Tab")
+        assert not page.locator('#editValue').count()
+        page.evaluate("""async()=>{
+            const c=panelItem(state.patch,state.patch.controlGroups[1].members[2]);
+            await setLive(c,37.4,()=>panelRenderer.update());
+        }""")
         wait_until(lambda:page.evaluate("state.patch.controlGroups[1].members.map(id=>panelItem(state.patch,id).value).join()")=="0,0,37.4,0")
         page.evaluate("""async()=>{
             await activateView('map');
@@ -1755,7 +1844,7 @@ def check_parameter_reset(page):
             await reset('[data-node="reset-band"] input[data-cut="0"]');
             check(modById('reset-band').cuts.join(',')==='250,1800','Reset only the selected crossover');
             selectNodes(['reset-curve'],'reset-curve');await renderParams();
-            const level='#params input[data-point="y"]';
+            const level='[data-node="reset-curve"] input[data-point="y"]';
             const field=document.querySelector(level);field.value=71;field.dispatchEvent(new Event('input'));await edits;
             check(modById('reset-curve').points[0].y===.71,'Breakpoint edit');
             await reset(level);
@@ -2382,10 +2471,11 @@ def check_scanner_workspace(page, work):
     depth = page.get_by_label('Depth (%)', exact=True)
     depth.fill('50'); depth.press('Enter')
     wait_until(lambda: page.evaluate("id=>state.patch.modRoutes.find(r=>r.to===id).depth===.5", scanner))
-    exact = page.locator('#params [data-param=scan]')
+    exact = node.locator('input.scannerReadout')
     exact.fill('41.234567'); exact.press('Enter')
     wait_until(lambda: page.evaluate("id=>Math.abs(modById(id).scan-.41234567)<1e-10", scanner))
-    assert node.locator('.scannerReadout').inner_text() == '41.2%'
+    exact.blur()
+    wait_until(lambda: exact.input_value() == '41.2')
     assert not advisory.is_visible()
     scan_range = node.locator('.scannerFader .modBand')
     wait_until(lambda: scan_range.count() and scan_range.evaluate('path=>path.getTotalLength()') > 30)
@@ -2488,10 +2578,10 @@ def check_osc_workspace(page, work):
     width_input.blur()
     wait_until(lambda: abs(page.evaluate("id=>modById(id).pulseWidth", osc)-.2345678) < 1e-10)
     assert width_input.input_value() == '23.5'
-    width_right = page.locator('#params input[data-param=pulseWidth]')
-    width_right.fill('50')
-    width_right.press('Enter')
-    width_right.blur()
+    assert not page.locator('#params [data-param]').count()
+    width_input.fill('50')
+    width_input.press('Enter')
+    width_input.blur()
     wait_until(lambda: page.evaluate("id=>modById(id).pulseWidth===.5", osc))
     detune = node.locator('input[data-param=detune]')
     detune.fill('6.43218')
@@ -2500,17 +2590,16 @@ def check_osc_workspace(page, work):
     wait_until(lambda: page.evaluate("id=>modById(id).detune===6.43218", osc))
     assert detune.input_value() == '6.4'
     assert node.locator('[aria-label="Detune (ct)"][role=slider]').get_attribute('aria-valuenow') == '6.4'
-    warmth = page.locator('#params input[data-param=warmth]')
+    warmth = node.locator('input[data-param=warmth]')
     warmth.fill('71.287')
     warmth.press('Enter')
     warmth.blur()
     wait_until(lambda: abs(page.evaluate("id=>modById(id).warmth", osc)-.71287) < 1e-10)
-    sidebar_tune = page.locator('#params input[data-param=fineTune]')
-    sidebar_tune.fill('-99.87654')
-    sidebar_tune.press('Enter')
-    sidebar_tune.blur()
+    fine.fill('-99.87654')
+    fine.press('Enter')
+    fine.blur()
     wait_until(lambda: page.evaluate("id=>modById(id).fineTune===-99.87654", osc))
-    assert fine.input_value() == '-99.9' and sidebar_tune.input_value() == '-99.9'
+    assert fine.input_value() == '-99.9'
     for theme in ('dark', 'light'):
         page.evaluate("""async theme=>{
             const palette=(await (await fetch('./theme.json')).json())[theme];
@@ -2686,7 +2775,7 @@ def check_alt_warper_workspace(page, work):
         svg.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,clientX:p.x,clientY:p.y,button:0}));
     }""")
     wait_until(lambda: curve.locator('.curvePoint').count() == 5)
-    value = page.locator('#params .warperPoints input[data-point=y]')
+    value = node.locator('.warperPoints input[data-point=y]')
     value.fill('62.3456')
     value.press('Enter')
     value.blur()
@@ -3253,8 +3342,8 @@ def check_image_scanner_workspace(page, work):
     rate.blur()
     wait_until(lambda: page.evaluate("id=>modById(id).imageRateX===110.012345", scanner))
     assert rate.input_value() == '110'
-    page.locator('#params select[data-param=imageLoop]').select_option('pingPong')
-    page.locator('#params select[data-param=imageBipolar]').select_option('false')
+    node.locator('select[data-param=imageLoop]').select_option('pingPong')
+    node.locator('select[data-param=imageBipolar]').select_option('false')
     node.locator('.imageScanPreview').press('ArrowRight')
     wait_until(lambda: page.evaluate("id=>modById(id).imageStartX>0", scanner))
 

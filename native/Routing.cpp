@@ -80,11 +80,13 @@ String stockControlName(const String& name) {
     return {};
 }
 void validatePanelBounds(const var& rect,int minimumHeight=80) {
+    // Keep the full signed span at 4x zoom below Chromium's layout limit (see panel-layout.js).
+    constexpr int positionLimit=1<<21;
     for(auto key:{"x","y","width","height"}){
         const auto& v=rect[key];
         const bool size=std::strcmp(key,"width")==0 || std::strcmp(key,"height")==0;
         const double value=(double)v;
-        require(number(v) && std::floor(value)==value && value>=(std::strcmp(key,"height")==0?minimumHeight:size?80:0) && value<=(size?4096:65536),
+        require(number(v) && std::floor(value)==value && value>=(size?(std::strcmp(key,"height")==0?minimumHeight:80):-positionLimit) && value<=(size?4096:positionLimit),
                 "Control position or size is outside the canvas bounds.");
     }
 }
@@ -1064,7 +1066,7 @@ bool collectBuiltinEdits(const var& previous,const var& next,std::vector<Builtin
             const auto& spec=*binding.spec;
             const auto validType=spec.scale==BuiltinControl::toggle?candidate.isBool():number(candidate);
             require(validType && value>=spec.low && value<=spec.high
-                && (spec.scale!=BuiltinControl::integer || value==std::floor(value)),
+                && (!spec.discreteId() || value==std::floor(value)),
                 "Invalid module parameter: "+key.toString());
             edits.push_back({i,binding,value});
         }

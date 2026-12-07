@@ -80,23 +80,25 @@ def check(page, work):
     change("arpSync", False)
     change("arpTime", 138.5)
     change("arpSync", True)
+    for key in ("arpRate","arpInterval"):
+        labels=node.locator(f'select[data-param="{key}"] option').all_text_contents()
+        assert labels==['1/256','1/128','1/64','1/32','1/16','1/8','1/4','1/2','1/1','1 Bar','2 Bars','4 Bars']
     node.locator('.arpRate [role=slider]').evaluate("""b=>b.dispatchEvent(
         new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true,cancelable:true}))""")
     page.evaluate("edits")
-    assert page.evaluate("id=>modById(id).arpRate", ident) == 8
+    assert page.evaluate("id=>modById(id).arpRate", ident) == 10
     change("arpRate", 7)
     change("arpHold", True)
     change("arpOffset", 1)
     change("arpOffset", 0)
     dial = node.locator('.arpTiming [role=slider]')
     swing = node.locator('input[data-param=arpSwing]')
-    precise = page.locator('#params input[data-param=arpSwing]')
+    assert page.locator('#params [data-param]').count() == 0
 
     def check_swing(visible, percent):
         assert dial.count() == 1 and dial.is_visible() == visible
-        for field in (swing, precise):
-            assert field.count() == 1 and field.is_visible() == visible
-            assert float(field.input_value()) == percent
+        assert swing.count() == 1 and swing.is_visible() == visible
+        assert float(swing.input_value()) == percent
         assert float(dial.get_attribute("aria-valuenow")) == percent
 
     check_swing(False, 60)

@@ -43,7 +43,7 @@ function panelDisplacement(rects,anchor,dx,dy){
   function delta(axis,distance){
     if(!distance)return 0;
     const positions=rects.map(r=>r[axis]),start=anchor[axis];
-    return constrainedPixel(start+distance,start-Math.min(...positions),start+panelMaxPosition-Math.max(...positions),step)-start;
+    return constrainedPixel(start+distance,start-panelMaxPosition-Math.min(...positions),start+panelMaxPosition-Math.max(...positions),step)-start;
   }
   return {x:delta('x',dx),y:delta('y',dy)};
 }

@@ -1,4 +1,5 @@
 #include "StereoDelay.h"
+#include "BeatDivision.h"
 
 namespace vstools {
 using namespace juce;
@@ -13,8 +14,9 @@ struct StereoDelay::History {
     std::array<double,2> tapeLow{},pcmLow{};
     double readTime=0,nextTime=0,phase=0;
     int fade=0,fadeLength;
-    explicit History(double rate)
-        :line((int)std::ceil(9.03*rate)+2),fadeLength(jmax(1,roundToInt(.012*rate))){
+    const double capacity;
+    History(double rate,double seconds)
+        :line((int)std::ceil(seconds*3.01*rate)+2),capacity(seconds),fadeLength(jmax(1,roundToInt(.012*rate))){
         line.prepare({rate,1,2});
         for(auto& r:taps)r.reset(rate,.008);
         for(auto& r:returns)r.reset(rate,.008);
@@ -22,16 +24,19 @@ struct StereoDelay::History {
     }
 };
 StereoDelay::StereoDelay(double fs,const Settings& s,const StereoDelay* previous)
-    :config(s),rate(fs),history(previous?previous->history:std::make_shared<History>(fs)){
+    :config(s),rate(fs),history(previous?previous->history:nullptr){
+    // Reserve all three tape heads off the audio thread, including slow host tempos.
+    const auto duration=s.sync?jmax(3.,beatLength(s.beats,8.)*60./20.):3.;
+    if(!history || history->capacity<duration)history=std::make_shared<History>(fs,duration);
     // An edit can build on the UI thread while the old graph is still playing.
     // Defer changes to its existing buffer and ramps until install takes the audio lock.
-    if(!previous)retarget(true);
+    if(!previous || history!=previous->history)retarget(true);
 }
 StereoDelay::~StereoDelay()=default;
 double StereoDelay::seconds(double bpm) const {
-    return config.sync?jlimit(.001,3.,60*config.beats/bpm):config.timeMs*.001;
+    return config.sync?jlimit(.001,history->capacity,60*beatLength(config.beats,beatsPerBar)/bpm):config.timeMs*.001;
 }
-void StereoDelay::setTempo(double bpm){tempo=bpm;period=seconds(bpm)*rate;}
+void StereoDelay::setTempo(double bpm,double bar){beatsPerBar=bar;tempo=bpm;period=seconds(bpm)*rate;}
 double StereoDelay::lowpassCoefficient(double hz) const {
     return 1-std::exp(-MathConstants<double>::twoPi*jmin(hz,rate*.47)/rate);
 }
@@ -49,10 +54,10 @@ void StereoDelay::retarget(bool initialise){
     set(h.pcmPole,lowpassCoefficient(config.bandwidth));
     set(h.tapePole,lowpassCoefficient(14500*std::pow(.14,config.age)));
     pcmScale=std::ldexp(1.,config.bits-1);
-    setTempo(tempo);
+    setTempo(tempo,beatsPerBar);
 }
 void StereoDelay::inherit(StereoDelay& old){
-    history.swap(old.history);tempo=old.tempo;retarget(false);
+    tempo=old.tempo;beatsPerBar=old.beatsPerBar;retarget(history!=old.history);
 }
 void StereoDelay::reset(){
     auto& h=*history;
@@ -62,7 +67,7 @@ void StereoDelay::reset(){
 void StereoDelay::setParameter(std::string_view key,double v){
     auto& h=*history;
     if(key=="mode"){config.mode=(Mode)(int)v;retarget(false);}
-    else if(key=="timeMs"){config.timeMs=v;setTempo(tempo);}
+    else if(key=="timeMs"){config.timeMs=v;setTempo(tempo,beatsPerBar);}
     else if(key=="feedback"){config.feedback=v;h.feedback.setTargetValue(v);}
     else if(key=="wetMix"){config.mix=v;h.mix.setTargetValue(v);}
     else if(key=="age"){
@@ -132,7 +137,7 @@ float StereoDelay::frame(float& left,float& right){
 double StereoDelay::tail(double bpm,double maximumFeedback,double maximumTimeMs,double maximumMix) const {
     const auto& h=*history;
     if(maximumMix==0 && h.mix.getCurrentValue()==0)return 0;
-    const double base=jmax(config.sync?(bpm>0?seconds(bpm):3.):maximumTimeMs*.001,jmax(h.readTime,h.nextTime)/rate);
+    const double base=jmax(config.sync?(bpm>0?seconds(bpm):history->capacity):maximumTimeMs*.001,jmax(h.readTime,h.nextTime)/rate);
     int head=config.mode==tape?lastHead(config.heads):1;
     for(int i=0;i<3;++i)if(h.taps[i].getCurrentValue()>0 || h.returns[i].getCurrentValue()>0)head=jmax(head,i+1);
     const double f=jmax(maximumFeedback,h.feedback.getCurrentValue());

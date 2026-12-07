@@ -2,6 +2,7 @@
 #include "Chain.h"
 #include "BinaryData.h"
 #include <juce_javascript/juce_javascript.h>
+#include <optional>
 
 namespace vstools {
 struct PanelFonts {
@@ -62,10 +63,10 @@ public:
         label.setColour(Label::textColourId, ink);
         label.setInterceptsMouseClicks(false, false);
     }
-    void card(Graphics& g, Rectangle<float> bounds, Colour background, Colour border) const {
+    void card(Graphics& g, Rectangle<float> bounds, Colour background, Colour border, float radius = 8.5f) const {
         const auto frame = bounds.reduced(.5f);
-        g.setColour(background); g.fillRoundedRectangle(frame, 8.5f);
-        g.setColour(border); g.drawRoundedRectangle(frame, 8.5f, 1.f);
+        g.setColour(background); g.fillRoundedRectangle(frame, radius);
+        g.setColour(border); g.drawRoundedRectangle(frame, radius, 1.f);
     }
     void relief(Graphics& g, Rectangle<float> bounds, float radius, Colour top, Colour bottom, bool inset) const {
         if (bounds.isEmpty()) return;
@@ -83,34 +84,48 @@ public:
     void drawButtonBackground(Graphics& g, Button& button, const Colour& base, bool over, bool down) override {
         paintButtonBackground(g,button,base,over,down,true);
     }
-    void paintButtonBackground(Graphics& g, Button& button, const Colour& base, bool over, bool down, bool outlineFocus) {
+    void paintToolbarButtonBackground(Graphics& g, Button& button, const Colour& base, bool over, bool down) {
+        paintButtonBackground(g, button, base, over, down, true, (float) toolbar["button-radius"]);
+    }
+    void paintButtonBackground(Graphics& g, Button& button, const Colour& base, bool over, bool down, bool outlineFocus,
+                               std::optional<float> outerRadius = {}) {
         const bool focused = button.hasKeyboardFocus(false);
         const bool focusFill = focused && !outlineFocus;
-        if (!theme.hasProperty("surfaceBase")) {
+        const bool dark = theme.hasProperty("surfaceBase");
+        if (!dark && !outerRadius) {
             LookAndFeel_V4::drawButtonBackground(g,button,focusFill ? base.darker(.12f) : base,over,down);
             return;
         }
         const bool pressed = down || button.getToggleState();
         const bool neutral = base == colour("card");
-        auto top = neutral ? colour("surfaceTop") : base.brighter(.14f);
-        auto bottom = neutral ? colour("surfaceBottom") : base.darker(.12f);
-        if (over && button.isEnabled()) top = top.brighter(.12f);
-        if (focusFill) {
-            top = top.brighter(.16f);
-            bottom = bottom.brighter(.16f);
-        }
-        if (pressed) std::swap(top,bottom);
-        const auto frame = button.getLocalBounds().toFloat().reduced(1.25f,1.5f);
+        const auto bounds = button.getLocalBounds().toFloat();
+        const auto frame = outerRadius ? bounds : bounds.reduced(1.25f,1.5f);
+        const float radius = outerRadius ? *outerRadius - .5f : 6.f;
+        const bool hovered = over && button.isEnabled();
         Graphics::ScopedSaveState scope(g);
         if (!button.isEnabled()) g.beginTransparencyLayer(.5f);
-        if (!pressed) {
-            g.setColour(Colours::black.withAlpha(.30f));
-            g.fillRoundedRectangle(frame.translated(.75f,1.25f),6.f);
+        if (dark) {
+            auto top = neutral ? colour("surfaceTop") : base.brighter(.14f);
+            auto bottom = neutral ? colour("surfaceBottom") : base.darker(.12f);
+            if (hovered) top = top.brighter(.12f);
+            if (focusFill) {
+                top = top.brighter(.16f);
+                bottom = bottom.brighter(.16f);
+            }
+            if (pressed) std::swap(top,bottom);
+            if (!pressed && !outerRadius) {
+                g.setColour(Colours::black.withAlpha(.30f));
+                g.fillRoundedRectangle(frame.translated(.75f,1.25f),radius);
+            }
+            relief(g,frame,radius,top,bottom,pressed);
+        } else {
+            const auto fill = neutral ? colour(down ? "pressed" : hovered ? "hover" : "card")
+                : down ? base.darker(.12f) : hovered ? base.brighter(.05f) : base;
+            card(g,frame,fill,neutral ? colour("border") : fill,radius);
         }
-        relief(g,frame,6.f,top,bottom,pressed);
         if (focused && outlineFocus) {
             g.setColour(colour("muted"));
-            g.drawRoundedRectangle(frame.reduced(.5f),6.f,1.4f);
+            g.drawRoundedRectangle(frame.reduced(.5f),radius,1.4f);
         }
         if (!button.isEnabled()) g.endTransparencyLayer();
     }
@@ -166,6 +181,7 @@ public:
     }
     SharedResourcePointer<PanelFonts> fonts;
     var theme;
+    var toolbar;
     int nextId = 0;
 private:
     JavascriptEngine engine;

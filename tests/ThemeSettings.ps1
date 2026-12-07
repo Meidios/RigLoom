@@ -1,5 +1,5 @@
 # Invoked on the private desktop used by EditModeWindows.py.
-param([long]$Window, [string]$Expected, [string]$Choice, [string]$Action, [string]$ErrorFile, [string]$ToggleGpuFrom, [string]$TogglePreferVst3From)
+param([long]$Window, [string]$Expected, [string]$Choice, [string]$Action, [string]$ErrorFile, [string]$ToggleGpuFrom, [string]$TogglePreferVst3From, [int]$Ports = -1, [int]$Cables = -1)
 $ErrorActionPreference = 'Stop'
 try {
     Add-Type -AssemblyName UIAutomationClient
@@ -12,6 +12,7 @@ try {
         GeneralNav = 'General'; FoldersNav = 'Plugin Folders'; PresetsNav = 'Presets'; GuideNav = 'User Guide';
         UpdateNav = 'Updates'; FeedbackNav = 'Feedback'; AboutNav = 'About';
         DarkTheme = 'Dark'; LightTheme = 'Light'; SystemTheme = 'Follow System';
+        PortOpacity = 'Port Opacity'; CableOpacity = 'Cable Opacity';
         SaveSettings = 'Save'; CancelSettings = 'Cancel'
     }
     foreach ($id in $labels.Keys) {
@@ -25,6 +26,12 @@ try {
         throw "Expected $Expected to be selected."
     }
     (FindControl $Choice).GetCurrentPattern($selection).Select()
+    foreach ($pair in @{PortOpacity=$Ports; CableOpacity=$Cables}.GetEnumerator()) {
+        if ($pair.Value -lt 0) { continue }
+        $range = (FindControl $pair.Key).GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern)
+        $range.SetValue($pair.Value)
+        if ($range.Current.Value -ne $pair.Value) { throw "Unexpected opacity for $($pair.Key)." }
+    }
     if ($ToggleGpuFrom) {
         $gpu=(FindControl 'GpuAcceleration').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
         if ($gpu.Current.ToggleState.ToString() -ne $ToggleGpuFrom) { throw "Unexpected GPU acceleration preference." }

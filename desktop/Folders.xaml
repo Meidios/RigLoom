@@ -24,6 +24,36 @@
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
+    <Style x:Key="OpacitySlider" TargetType="Slider">
+      <Setter Property="Minimum" Value="0"/><Setter Property="Maximum" Value="100"/>
+      <Setter Property="TickFrequency" Value="1"/><Setter Property="IsSnapToTickEnabled" Value="True"/>
+      <Setter Property="SmallChange" Value="1"/><Setter Property="LargeChange" Value="10"/>
+      <Setter Property="IsMoveToPointEnabled" Value="True"/><Setter Property="Height" Value="32"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Slider">
+        <Grid Background="Transparent">
+          <Border Height="6" CornerRadius="3" Background="{DynamicResource wellFace}" BorderBrush="{DynamicResource wellRim}" BorderThickness="1"/>
+          <Track x:Name="PART_Track">
+            <Track.DecreaseRepeatButton>
+              <RepeatButton Focusable="False" Command="Slider.DecreaseLarge">
+                <RepeatButton.Template><ControlTemplate TargetType="RepeatButton">
+                  <Border Background="Transparent"><Border Height="4" Margin="1,0,0,0" CornerRadius="2" Background="{DynamicResource link}"/></Border>
+                </ControlTemplate></RepeatButton.Template>
+              </RepeatButton>
+            </Track.DecreaseRepeatButton>
+            <Track.Thumb>
+              <Thumb Width="16" Focusable="False"><Thumb.Template><ControlTemplate TargetType="Thumb">
+                <Border Background="Transparent"><Ellipse Height="16" Fill="{DynamicResource link}" Stroke="{DynamicResource wellFace}"/></Border>
+              </ControlTemplate></Thumb.Template></Thumb>
+            </Track.Thumb>
+            <Track.IncreaseRepeatButton><RepeatButton Focusable="False" Command="Slider.IncreaseLarge" Template="{StaticResource ClearRepeat}"/></Track.IncreaseRepeatButton>
+          </Track>
+          <Border x:Name="FocusRing" BorderBrush="{DynamicResource muted}" BorderThickness="1" CornerRadius="5" Visibility="Hidden" IsHitTestVisible="False"/>
+        </Grid>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
     <Style TargetType="RadioButton">
       <Setter Property="Foreground" Value="{DynamicResource ink}"/><Setter Property="MinHeight" Value="30"/>
       <Setter Property="VerticalContentAlignment" Value="Center"/>
@@ -133,6 +163,21 @@
                 </WrapPanel>
                 <CheckBox x:Name="GpuAcceleration" Content="GPU Acceleration" Margin="0,12,0,0"/>
                 <TextBlock Style="{StaticResource Body}" Text="Save and reopen the plugin window to apply this change."/>
+              </StackPanel>
+            </ContentControl>
+            <ContentControl Style="{StaticResource Card}" Margin="0,0,0,14">
+              <StackPanel>
+                <TextBlock Text="Routing" Style="{StaticResource SectionTitle}"/>
+                <Grid Margin="0,6,0,0">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="54"/></Grid.ColumnDefinitions>
+                  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                  <TextBlock Text="Port Opacity" VerticalAlignment="Center" Margin="0,0,16,0"/>
+                  <Slider x:Name="PortOpacity" Grid.Column="1" Style="{StaticResource OpacitySlider}" AutomationProperties.Name="Port Opacity"/>
+                  <TextBlock Grid.Column="2" Text="{Binding Value, ElementName=PortOpacity, StringFormat={}{0:0}%}" TextAlignment="Right" VerticalAlignment="Center"/>
+                  <TextBlock Grid.Row="1" Text="Cable Opacity" VerticalAlignment="Center" Margin="0,0,16,0"/>
+                  <Slider x:Name="CableOpacity" Grid.Row="1" Grid.Column="1" Style="{StaticResource OpacitySlider}" AutomationProperties.Name="Cable Opacity"/>
+                  <TextBlock Grid.Row="1" Grid.Column="2" Text="{Binding Value, ElementName=CableOpacity, StringFormat={}{0:0}%}" TextAlignment="Right" VerticalAlignment="Center"/>
+                </Grid>
               </StackPanel>
             </ContentControl>
             <ContentControl Style="{StaticResource Card}">

@@ -4,33 +4,43 @@ const libraryKey='snapshot-studio.library.v1';
 let libraryPrefs, editingGroup=null;
 const expansion=new Map();
 const librarySelection=new Set(),groupDragType='application/x-snapshot-library-selection';
-let multiMode=false,rangeAnchor=null;
+let rangeAnchor=null;
+
+function bindShelfActivation(button,load,select) {
+  const unmodified=e=>!e.ctrlKey&&!e.shiftKey&&!e.altKey&&!e.metaKey;
+  button.ondblclick=act(e=>{if(unmodified(e))return load();});
+  button.onclick=act(e=>{
+    if(e.detail===0&&unmodified(e))return load();
+    select?.(e);
+  });
+}
 
 function syncLibrarySelection() {
-  $('library').classList.toggle('multiMode',multiMode);
-  $('multiMode').setAttribute('aria-pressed',String(multiMode));
-  $('bulkTools').hidden=!multiMode;
+  const multiple=librarySelection.size>1;
+  $('libraryOptions').hidden=multiple;
+  $('bulkTools').hidden=!multiple;
   $('bulkCount').textContent=librarySelection.size+' selected';
-  $('assignSelected').disabled=!librarySelection.size;
+  $('assignSelected').disabled=!multiple;
   for(const row of $('modules').querySelectorAll('.moduleRow')){
-    const checked=librarySelection.has(row.dataset.plugin);
-    row.classList.toggle('picked',checked);
-    row.querySelector('.pickPlugin').checked=checked;
+    const selected=librarySelection.has(row.dataset.plugin);
+    row.classList.toggle('picked',selected);
+    row.querySelector('.module').setAttribute('aria-pressed',String(selected));
   }
 }
 function endLibrarySelection() {
-  multiMode=false;rangeAnchor=null;librarySelection.clear();syncLibrarySelection();
+  rangeAnchor=null;librarySelection.clear();syncLibrarySelection();
 }
 function visiblePluginKeys() {
   return [...$('modules').querySelectorAll('.groupItems:not([hidden]) .moduleRow')].map(el=>el.dataset.plugin);
 }
-function pickPlugin(key,range) {
-  multiMode=true;
-  const visible=range?visiblePluginKeys():[],start=visible.indexOf(rangeAnchor),end=visible.indexOf(key);
+function pickPlugin(key,{ctrlKey,shiftKey}) {
+  const visible=shiftKey?visiblePluginKeys():[],start=visible.indexOf(rangeAnchor),end=visible.indexOf(key);
+  if(!ctrlKey)librarySelection.clear();
   if(start>=0&&end>=0){
     for(const k of visible.slice(Math.min(start,end),Math.max(start,end)+1))librarySelection.add(k);
   }else{
-    if(librarySelection.has(key))librarySelection.delete(key);else librarySelection.add(key);
+    if(ctrlKey&&!shiftKey&&librarySelection.has(key))librarySelection.delete(key);
+    else librarySelection.add(key);
     rangeAnchor=key;
   }
   syncLibrarySelection();
@@ -120,9 +130,7 @@ async function saveGroup(remove=false) {
 function moduleRow(module,favorites) {
   const path=module.Path,key=path.toLowerCase(),name=moduleName(path);
   const row=el('div','','moduleRow');row.dataset.plugin=key;
-  const check=el('input','','pickPlugin');check.type='checkbox';check.setAttribute('aria-label','Select '+name);
-  check.checked=librarySelection.has(key);row.classList.toggle('picked',check.checked);
-  check.onclick=e=>pickPlugin(key,e.shiftKey);
+  const selected=librarySelection.has(key);row.classList.toggle('picked',selected);
   const starred=favorites.has(key);
   const star=button((starred?'Remove from favorites: ':'Add to favorites: ')+name,starred?'star-filled':'star',async()=>{
     await changeLibrary(p=>{
@@ -132,19 +140,19 @@ function moduleRow(module,favorites) {
     focusLibraryItem(key,'.moduleStar');
   });
   star.classList.add('moduleStar');star.setAttribute('aria-pressed',String(starred));
-  const load=el('button','','module');load.title=path+(module.Vendor?'\nVendor · '+module.Vendor:'')+(module.Declaration?'\nDeclared categories · '+module.Declaration:'')+'\nCtrl-click to select multiple plugins. Shift-click to select a range.';
+  const load=el('button','','module');load.title=path+(module.Vendor?'\nVendor · '+module.Vendor:'')+(module.Declaration?'\nDeclared categories · '+module.Declaration:'')+'\nDouble-click to add. Ctrl-click to select multiple plugins. Shift-click to select a range.';
+  load.setAttribute('aria-pressed',String(selected));
   load.append(el('span',name),el('small',key.endsWith('.dll')?'VST2':'VST3','format'));
   load.draggable=true;
   load.ondragstart=e=>{
-    const keys=organizeKeys(key);
-    if(keys.length===1)e.dataTransfer.setData(moduleDragType,path);
-    e.dataTransfer.setData(groupDragType,JSON.stringify(keys));e.dataTransfer.effectAllowed='copy';
+    e.dataTransfer.setData(moduleDragType,path);
+    e.dataTransfer.setData(groupDragType,JSON.stringify(organizeKeys(key)));e.dataTransfer.effectAllowed='copy';
   };
-    load.ondragend=()=>{$('chain').classList.remove('dropActive');clearInsertion($('chain').querySelector('.graphWorld'));};
-  load.onclick=act(e=>multiMode||e.ctrlKey||e.shiftKey?pickPlugin(key,e.shiftKey):inspect(path,name));
+  load.ondragend=()=>{$('chain').classList.remove('dropActive');clearInsertion($('chain').querySelector('.graphWorld'));};
+  bindShelfActivation(load,()=>inspect(path,name),e=>pickPlugin(key,e));
   const organize=button('Organize '+name,'ellipsis',()=>groupDialog({paths:organizeKeys(key)}));organize.classList.add('groupAssign');
   row.oncontextmenu=e=>{e.preventDefault();groupDialog({paths:organizeKeys(key)});};
-  row.append(check,star,load,organize);
+  row.append(star,load,organize);
   return row;
 }
 function allowGroupDrop(section,id) {
@@ -190,7 +198,7 @@ function renderLibrary() {
   }
   $('moduleCount').textContent='Plugins: '+count;
   const fragment=document.createDocumentFragment();
-  if(!prefs.onlyFavorites && !multiMode)appendModShelf(fragment,term);
+  if(!prefs.onlyFavorites)appendModShelf(fragment,term);
   const ordered=[...groups.values()].sort((a,b)=>{
     if(a.custom&&b.custom)return 0;
     if(a.custom!==b.custom)return a.custom?-1:1;
@@ -233,12 +241,18 @@ function initLibrary(){
     const mode=e.target.value;
     return changeLibrary(p=>{p.grouping=mode;});
   });
-  $('multiMode').onclick=()=>{if(multiMode)endLibrarySelection();else{multiMode=true;syncLibrarySelection();}};
   $('assignSelected').onclick=()=>groupDialog({paths:[...librarySelection]});
   $('modules').addEventListener('keydown',e=>{
-    if(multiMode&&e.ctrlKey&&e.key.toLowerCase()==='a'){
+    if(librarySelection.size&&e.ctrlKey&&e.key.toLowerCase()==='a'){
       e.preventDefault();for(const key of visiblePluginKeys())librarySelection.add(key);syncLibrarySelection();
     }
+  });
+  $('library').addEventListener('keydown',e=>{
+    if(e.key!=='Escape'||!librarySelection.size||e.target.matches('input,select'))return;
+    e.preventDefault();e.stopPropagation();
+    const restoreFocus=$('bulkTools').contains(e.target),key=rangeAnchor??[...librarySelection][0];
+    endLibrarySelection();
+    if(restoreFocus)focusLibraryItem(key,'.module');
   });
   $('search').oninput=()=>{for(const key of expansion.keys())if(key.startsWith('filtered:'))expansion.delete(key);renderLibrary();};
   $('createGroup').onclick=()=>groupDialog();

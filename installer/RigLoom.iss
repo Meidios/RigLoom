@@ -36,8 +36,6 @@ en.SelectDirLabel3=Choose the VST3 directory used by your DAW. Setup places RigL
 
 [Files]
 Source: "..\dist\RigLoom.vst3\*"; DestDir: "{app}\RigLoom.vst3"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\licenses\*"; DestDir: "{app}\RigLoom.vst3\Contents\Resources\licenses"; Flags: ignoreversion
-Source: "..\dist\Factory\*.vspst"; DestDir: "{app}\RigLoom.vst3\Contents\Resources\Factory"; Flags: ignoreversion recursesubdirs
 
 [Code]
 var

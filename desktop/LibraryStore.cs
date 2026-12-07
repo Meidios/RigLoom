@@ -3,6 +3,8 @@ using System.Text.Json;
 
 namespace SnapshotStudio;
 
+internal sealed record RoutingOpacity(int Ports = 50, int Cables = 50);
+
 internal enum ScanMode { Incremental, Full }
 
 internal sealed class LibraryStore(string settingsDirectory, string libraryDirectory) {
@@ -18,6 +20,7 @@ internal sealed class LibraryStore(string settingsDirectory, string libraryDirec
 
     // The native host also reads roots.txt when loading an effect.
     private readonly string rootsFile = Path.Combine(settingsDirectory, "roots.txt");
+    private readonly string routingOpacityFile = Path.Combine(settingsDirectory, "routing-opacity.json");
     private readonly string preferVst3File = Path.Combine(settingsDirectory, "prefer-vst3.txt");
     // PresetLibrary in the native editor reads the same preference.
     private readonly string presetFolderFile = Path.Combine(Path.GetDirectoryName(libraryDirectory)!, "RigLoom", "preset-directory.txt");
@@ -73,6 +76,18 @@ internal sealed class LibraryStore(string settingsDirectory, string libraryDirec
         var setting = StringComparer.OrdinalIgnoreCase.Equals(folder, DefaultPresetFolder) ? "default" : folder;
         WriteAtomic(presetFolderFile, temp => File.WriteAllText(temp, setting));
     }
+
+    internal RoutingOpacity ReadRoutingOpacity() {
+        try {
+            var value = JsonSerializer.Deserialize<RoutingOpacity>(File.ReadAllText(routingOpacityFile));
+            return value is { Ports: >= 0 and <= 100, Cables: >= 0 and <= 100 } ? value : new();
+        } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) {
+            return new();
+        }
+    }
+
+    internal void SaveRoutingOpacity(RoutingOpacity value) =>
+        WriteAtomic(routingOpacityFile, temp => File.WriteAllText(temp, JsonSerializer.Serialize(value)));
 
     public bool ReadPreferVst3() => !File.Exists(preferVst3File) || File.ReadAllText(preferVst3File).Trim() != "0";
     public void SavePreferVst3(bool enabled) => WriteAtomic(preferVst3File, temp => File.WriteAllText(temp, enabled ? "1" : "0"));

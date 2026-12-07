@@ -118,8 +118,9 @@ public partial class Desk : Window {
         int value = dark ? 1 : 0;
         ApplyCaption(this, value);
         if (settingsWindow != null) ApplyCaption(settingsWindow, value);
-        if (ready) Send(new { theme = colors, dark });
+        if (ready) SendTheme();
     }
+    void SendTheme() => Send(new { theme = themes[dark ? "dark" : "light"], dark, toolbar = themes["toolbar"] });
     internal void ApplyCaption(Window window) => ApplyCaption(window, dark ? 1 : 0);
     void ApplyCaption(Window window, int value) {
         var hwnd = new WindowInteropHelper(window).Handle;
@@ -295,7 +296,8 @@ public partial class Desk : Window {
                     project = (string?)context["source"] is { Length: > 0 } source ? source : null;
                     projectRevision = (string?)context["sourceRevision"] ?? "";
                 }
-                Send(new { theme = themes[dark ? "dark" : "light"], dark });
+                SendTheme();
+                Send(new { routingOpacity = libraryStore.ReadRoutingOpacity() });
                 return State(routingReview: routingReview);
             }
             case "editorPresented": case "editorError": return engine.Call(req);
@@ -466,6 +468,10 @@ public partial class Desk : Window {
             dialog.Resources.MergedDictionaries.Add(Resources);
             dialog.SourceInitialized += (_, _) => ApplyCaption(dialog, dark ? 1 : 0);
             settingsWindow.SetScanStatus(scanMessage, categoryScan != null);
+            void PreviewOpacity(object sender, RoutedPropertyChangedEventArgs<double> e) =>
+                Send(new { routingOpacity = dialog.SelectedOpacity });
+            dialog.PortOpacity.ValueChanged += PreviewOpacity;
+            dialog.CableOpacity.ValueChanged += PreviewOpacity;
             if (dialog.ShowDialog() != true)return;
             if ((dialog.GpuAcceleration.IsChecked==true)!=previousGpu)
                 engine.Call(new {cmd="setGpu",enabled=dialog.GpuAcceleration.IsChecked==true});
@@ -474,6 +480,9 @@ public partial class Desk : Window {
                 Send(new { modules = DisplayedModules });
             }
         } catch (Exception ex) { MessageBox.Show(this, ex.Message, "Settings"); }
-        finally { settingsWindow = null; }
+        finally {
+            settingsWindow = null;
+            if (!closing) Send(new { routingOpacity = libraryStore.ReadRoutingOpacity() });
+        }
     }
 }

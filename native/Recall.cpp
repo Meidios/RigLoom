@@ -1417,7 +1417,7 @@ public:
             delayHeads=mode=="tape"?(int)model.getProperty("heads",1):1;
             const double bpm=owner.chain.previewTempo();
             delayMs=model.getProperty("timeBase","sync").toString()=="free"?(double)model.getProperty("timeMs",250.):
-                jlimit(1.,3000.,60000.*(double)model.getProperty("division",.5)/bpm);
+                jmax(1.,60000.*beatLength((double)model.getProperty("division",.5))/bpm);
         }
         if(kind=="filter"){
             const auto style=model.getProperty("style","ladder").toString();
@@ -1842,7 +1842,7 @@ private:
 
     void paintButton(Graphics& g, bool over, bool down) override {
         const bool selected = getToggleState();
-        getLookAndFeel().drawButtonBackground(g, *this, findColour(selected ? buttonOnColourId : buttonColourId), over, down);
+        artwork.paintToolbarButtonBackground(g, *this, findColour(selected ? buttonOnColourId : buttonColourId), over, down);
         const int label = textWidth();
         const bool showLabel = getWidth() >= iconSize + iconGap + label + 12;
         const auto bounds = getLocalBounds().toFloat();
@@ -1871,6 +1871,7 @@ public:
         setOpaque(true);
         dark=usesDarkPalette();
         theme = JSON::parse(String::fromUTF8(BinaryData::theme_json, BinaryData::theme_jsonSize));
+        artwork.toolbar = theme["toolbar"];
         presets.setTitle("Preset Library");
         presets.setTooltip(String::fromUTF8("Browse snapshots in the preset folder")); presets.setWantsKeyboardFocus(true);
         presets.setClickingTogglesState(true);
@@ -2026,7 +2027,10 @@ public:
         auto bar = bounds.removeFromTop(barHeight);
         const int snapshotWidth=32;
         const int snapshotSpace=snapshotToggle.isVisible()?snapshotWidth+6:0;
-        const int saveWidth=saveControl.isVisible()?SnapshotSaveControl::buttonWidth+6:0;
+        const int buttonHeight=(int)artwork.toolbar["button-height"];
+        const int toolbarWidth=visible.getWidth();
+        const int buttonGap=(int)artwork.toolbar[toolbarWidth>=821 && toolbarWidth<=1280?"compact-gap":"gap"];
+        const int saveWidth=saveControl.isVisible()?SnapshotSaveControl::buttonWidth+buttonGap:0;
         const int editWidth=116;
         const int fullPresetsWidth=presets.isVisible()?presets.labelledWidth(11):0;
         const bool compact = bar.getWidth() < 32+6+editWidth+6+fullPresetsWidth+saveWidth+snapshotSpace+(mode.isVisible()?102:0);
@@ -2042,13 +2046,15 @@ public:
             if(b->isVisible()){b->setBounds(bar.removeFromLeft(32));bar.removeFromLeft(4);}
         }
         if (saveControl.isVisible()) {
-            saveControl.placeAt(bar.removeFromRight(SnapshotSaveControl::buttonWidth));
-            bar.removeFromRight(6);
+            const auto button=bar.removeFromRight(SnapshotSaveControl::buttonWidth);
+            saveControl.placeAt(button.withSizeKeepingCentre(button.getWidth(),buttonHeight));
+            bar.removeFromRight(buttonGap);
         }
         if (presets.isVisible()) {
             const int labelled=compact?presets.labelledWidth(6):fullPresetsWidth;
             const int available=bar.getWidth()-snapshotSpace-(mode.isVisible()?modeWidth+6:0);
-            presets.setBounds(bar.removeFromRight(available>=labelled?labelled:PresetsButton::iconOnlyWidth));
+            const auto button=bar.removeFromRight(available>=labelled?labelled:PresetsButton::iconOnlyWidth);
+            presets.setBounds(button.withSizeKeepingCentre(button.getWidth(),buttonHeight));
         }
         if(snapshotToggle.isVisible()){bar.removeFromRight(6);snapshotToggle.setBounds(bar.removeFromRight(snapshotWidth));}
         if (mode.isVisible()) {
@@ -2709,7 +2715,7 @@ private:
         return {jmax(limits->getMinimumWidth(),available.getWidth()),jmax(limits->getMinimumHeight(),available.getHeight())};
     }
     void configurePanelBounds() {
-        const int toolbarWidth=2*margin+248+SnapshotSaveControl::buttonWidth+6+(hasBothPages?62:0);
+        const int toolbarWidth=2*margin+248+SnapshotSaveControl::buttonWidth+(int)artwork.toolbar["gap"]+(hasBothPages?62:0);
         panelBounds.configure(panel.getLocalBounds().getBottomRight(),panelChrome(),toolbarWidth,availableWindowSize(),snapshotPanel.isVisible()?128:1);
         setConstrainer(&panelBounds);
     }

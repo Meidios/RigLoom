@@ -18,8 +18,8 @@
 <main>
 <aside id="library" aria-label="Plugin Library"><section id="pluginShelf" class="shelf"><div class="heading"><h2>Plugin Library</h2><button class="icon" id="scan" title="Run an incremental scan of plugin folders" aria-label="Run an incremental scan of plugin folders"><i data-icon="refresh-cw"></i></button></div>
 <div class="librarySearch"><label class="search"><i data-icon="search"></i><input id="search" type="search" placeholder="Search plugins" aria-label="Search plugins"></label><button class="icon" id="favoriteFilter" title="Show favorites only" aria-label="Show favorites only" aria-pressed="false"><i data-icon="star"></i></button></div>
-<div class="subhead"><select id="libraryGrouping" aria-label="Group plugins by"><option value="category">By Type</option><option value="vendor">By Vendor</option></select><span id="moduleCount">Plugins: 0</span><div class="row"><button id="multiMode" aria-pressed="false">Multi-select</button><button class="icon" id="createGroup" title="New custom group" aria-label="New custom group"><i data-icon="folder-plus"></i></button></div></div>
-<div id="bulkTools" hidden><span id="bulkCount" aria-live="polite"></span><button id="assignSelected">Assign to Group</button></div>
+<div class="subhead" id="libraryOptions"><select id="libraryGrouping" aria-label="Group plugins by"><option value="category">By Type</option><option value="vendor">By Vendor</option></select><span id="moduleCount">Plugins: 0</span><button class="icon" id="createGroup" title="New custom group" aria-label="New custom group"><i data-icon="folder-plus"></i></button></div>
+<div class="subhead" id="bulkTools" hidden><span id="bulkCount" aria-live="polite"></span><button id="assignSelected">Assign to Group</button></div>
 <p id="scanStatus" class="meta" role="status" hidden></p>
 <div id="modules" class="scroll" aria-label="Local Plugins"></div></section>
 <section id="controlShelf" class="shelf" hidden><div class="heading"><h2>Controls</h2></div><div id="controlPresets" class="scroll" aria-label="Control Presets"></div></section></aside>

@@ -525,6 +525,40 @@ void acousticGates(){
     r.audio(12,.9f);expect(r.value("random")!=first,"second step independent");
     Render again(p);again.audio(2,0);again.audio(5,.8f);closeTo(again.value("random"),first,"repeatable event seed");
 }
+void beatGridTiming(){
+    for(const auto& row:beatGrid){
+        const double length=beatLength(row.value);
+        expect(length>=1./64 && length<=16,"Beat grid bounds");
+        closeTo(arpBeatValue(row.rate,false),row.value,"Rate ID matches shared grid");
+        closeTo(arpBeatValue(row.interval,true),row.value,"Interval ID matches shared grid");
+        for(const auto& spec:builtinControls)if(spec.isDivision()){
+            const double code=spec.scale==BuiltinControl::division?row.value:
+                spec.scale==BuiltinControl::arpRateDivision?row.rate:row.interval;
+            closeTo(spec.fromNormalized(spec.toNormalized(code)),code,"Mapped beat choice round trip");
+        }
+    }
+    closeTo(beatLength(-4.,3.),12.,"Four bars in 3/4");
+    closeTo(beatLength(4.,3.),4.,"Whole note in 3/4");
+    closeTo(arpBeatValue(20,false),8.,"Legacy ARP rate");
+    closeTo(arpBeatValue(12,true),-16.,"Legacy ARP retrigger");
+    auto model=patch(parse(R"([{"id":"tr","kind":"trigger","unit":"beat","beats":-4},
+        {"id":"l","kind":"lfo","wave":"saw","bipolar":false,"gates":["tr"]},
+        {"id":"ar","kind":"ar","gates":["@beat"],"clockBeats":-1,"attack":0,"release":0}])"));
+    Chain stored;stored.editPatch(model.clone());
+    auto xml=stored.snapshot("Bar timing");expect(xml->getIntAttribute("version")==46,"Extended timing declares v46");
+    stored.restore(*xml);closeTo(stored.patch()["mods"][0]["beats"],-4.,"Host bars survive recall");
+    Render r(model);r.position=4000;r.audio(1);
+    closeTo(r.value("l"),.5,"Trigger four-bar midpoint");
+    closeTo(r.value("ar"),1.,"Beat Pulse at measure boundary");
+    r.position=5100;r.audio(1);closeTo(r.value("ar"),0.,"Beat Pulse duty within measure");
+    StereoDelay::Settings settings;settings.beats=-4;settings.mix=1;settings.feedback=0;
+    StereoDelay delay(8000,settings);delay.setTempo(120,3);
+    closeTo(delay.seconds(120),6.,"Four-bar delay in 3/4");
+    for(int i=0;i<=48000;++i){
+        float left=i==0?.5f:0.f,right=0;delay.frame(left,right);
+        if(i==24000 || i==48000)closeTo(left,i==48000?.5:0.,"Long synchronized delay impulse");
+    }
+}
 void clocksAndCurves(){
     auto p=patch(parse(R"([
       {"id":"clock","kind":"ar","attack":0,"release":0,"gates":["@beat"],"clockBeats":0.5,"width":0.5},
@@ -569,8 +603,8 @@ void clocksAndCurves(){
     closeTo(before["beats"]["effectiveChoice"],.46,"Zero CV preserves a legacy Beat Division");
     closeTo(after["bipolar"]["effectiveChoice"],1.,"Routing reports the applied Bipolar option");
     expect((double)active["lfo"]["value"]<-.9,"The oscillator uses the reported polarity");
-    closeTo(after["beats"]["effectiveChoice"],1.,"Routing reports the snapped LFO division");
-    closeTo(active["trigger"]["parameterMeters"]["beats"]["effectiveChoice"],16.,"Trigger uses its own division list");
+    closeTo(after["beats"]["effectiveChoice"],8./3,"Routing reports the snapped LFO division");
+    closeTo(active["trigger"]["parameterMeters"]["beats"]["effectiveChoice"],-4.,"Trigger reaches four host bars on the shared grid");
     closeTo(chain.patch()["mods"][1]["beats"],.46,"The applied division never overwrites the base");
     choices["mods"][0].getDynamicObject()->setProperty("bypass",true);
     chain.editPatch(choices);
@@ -2209,8 +2243,9 @@ void recallEditorFit(){
             const auto left=editor->getLocalArea(presets,presets->getLocalBounds());
             const auto right=editor->getLocalArea(save,save->getLocalBounds());
             expect(right.getRight()==b.getRight()-12 && right.getWidth()==32,"Save at the right toolbar margin");
-            expect(left.getRight()+6==right.getX() && left.getY()==right.getY() && left.getHeight()==right.getHeight(),
-                   "Presets and Save are aligned with a six-pixel gap");
+            const int expectedGap=b.getWidth()>=821 && b.getWidth()<=1280 ? 4 : 7;
+            expect(left.getRight()+expectedGap==right.getX() && left.getY()==right.getY() && left.getHeight()==right.getHeight(),
+                   "Presets and Save are aligned with the responsive toolbar gap");
             expect(std::abs(r.getX()-4)<=1 && std::abs(b.getRight()-r.getRight()-4)<=1,"no panel side gutters");
             expect(std::abs(r.getY()-48)<=1 && std::abs(b.getBottom()-r.getBottom()-4)<=1,"fixed toolbar and bottom rim");
             closeTo(double(r.getWidth())/r.getHeight(),480./304.,"uniform panel scale",.01);
@@ -3175,16 +3210,24 @@ void verifyApplicationSave(const File& work) {
     expect(updated.contains("Updated Source") && PresetLibrary::metadataForFile(original,folder)==metadata,
            "Save replaces the chain while preserving preset metadata");
 
+    const auto verifyToolbar=[&](int width) {
+        editor->setSize(width,325);
+        const auto saveBounds=editor->getLocalArea(&trigger,trigger.getLocalBounds());
+        auto& presets=button("Preset Library");
+        const auto presetsBounds=editor->getLocalArea(&presets,presets.getLocalBounds());
+        const int actualWidth=editor->getWidth();
+        const int expectedGap=actualWidth>=821 && actualWidth<=1280 ? 4 : 7;
+        expect(presetsBounds.getHeight()==32 && saveBounds.getHeight()==32 && presetsBounds.getY()==saveBounds.getY()
+               && saveBounds.getX()-presetsBounds.getRight()==expectedGap && saveBounds.getRight()<=actualWidth,
+               "Presets and Save match the Edit Mode toolbar height, alignment and gap");
+    };
     const auto capture=[&](const String& theme,int width) {
         expect(appearance.replaceWithText(theme),"Change the isolated palette");
         const auto expected=theme=="dark"?Colour(0xff323335):Colour(0xfff4f6f9);
         waitFor([&]{return editor->createComponentSnapshot({1,1,1,1}).getPixelAt(0,0)==expected;},"Apply the palette to native chrome");
-        editor->setSize(width,325);
+        verifyToolbar(width);
         trigger.onClick();
-        const auto buttonBounds=editor->getLocalArea(&trigger,trigger.getLocalBounds());
-        const auto presetsBounds=editor->getLocalArea(&button("Preset Library"),button("Preset Library").getLocalBounds());
-        expect(save.isShowing() && presetsBounds.getRight()<buttonBounds.getX() && buttonBounds.getRight()<=editor->getWidth(),
-               "The save button follows Presets, inside the compact toolbar");
+        expect(save.isShowing(),"The save menu opens beneath the toolbar");
         const auto clip=Rectangle<int>(0,0,editor->getWidth(),116);
         const auto image=editor->createComponentSnapshot(clip);
         MemoryOutputStream png;
@@ -3193,6 +3236,7 @@ void verifyApplicationSave(const File& work) {
             "Capture the application save menu");
     };
     capture("dark",480);
+    for (int width:{820,821,1280,1281}) verifyToolbar(width);
     capture("light",310);
 
     trigger.grabKeyboardFocus();
@@ -4195,6 +4239,7 @@ void testAnalysisPlots();
 void testOperatorSynth(const File&);
 void testImageScanner(const File&);
 void testPatchModules(const File&);
+void testArpTiming(const File&);
 void renderCrystalComparison(const File&,const File&,const File&);
 void testNestedBridge(const File&, const StringArray&);
 void testVst2Insert(const File&,const File&);
@@ -4207,6 +4252,10 @@ int wmain(int argc, wchar_t** argv){
     try{
         ScopedJuceInitialiser_GUI init;
         if(argc==3 && String(argv[1])=="--embedded"){runEmbeddedStartupChild(argv[2]);return 0;}
+        if(argc==3 && String(argv[1])=="--beat-grid"){
+            beatGridTiming();clocksAndCurves();triggerModule();triggerOutputModes();randomModulator();testArpTiming(File(String(argv[2])));
+            std::cout<<"PASS: shared beat grid, delay, clocks, Trigger, ARP and snapshots.\n";return 0;
+        }
         if(argc==2 && String(argv[1])=="--embedded-startup"){testEmbeddedStartup();return 0;}
         if(argc==2 && String(argv[1])=="--panel-components"){testPerformanceComponents();return 0;}
         if(argc==3 && String(argv[1])=="--osc-compare"){compareLegacyOscPulse(File(String(argv[2])));return 0;}

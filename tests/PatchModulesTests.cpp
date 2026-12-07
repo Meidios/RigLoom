@@ -511,6 +511,12 @@ void verifyArpeggiator(const File& bundle) {
     auto fade=capture(2200,31,attack,run);
     require(fade.size()==8 && fade[2][3]==48 && fade[3][0]==710 && fade[3][3]==96 && fade[6][3]==48,
         "Velocity restarts at Note retrigger and reaches silence.");
+    for(const auto& row:beatGrid){
+        configure(object({{"arpSync",true},{"arpRate",row.rate},{"arpInterval",row.interval},{"arpGate",.25}}));
+        const int samples=roundToInt(24000.*beatLength(row.value));
+        auto events=capture(samples+2,127,chord({64}),run);
+        require(events.size()==3 && std::abs(events[2][0]-samples)<=1,"ARP timing: "+String(row.label)+row.modifier);
+    }
     configure(object({{"arpSync",true},{"arpRate",7},{"arpGroove",2},{"arpGate",.03}}));
     auto legacy=arp.snapshot("Fixed Swing");
     auto* body=legacy->getChildByName("Patch");
@@ -943,6 +949,8 @@ void verifyGraph(const File& bundle) {
     std::cout<<"Strata: imported a 2 x 2 x 2 wt3d table; v39 and DAW state render delta "<<error(first,hosted)<<".\n";
 }
 }
+
+void testArpTiming(const juce::File& bundle){verifyArpeggiator(bundle);}
 
 void testPatchModules(const juce::File& bundle) {
     verifyArpeggiator(bundle);

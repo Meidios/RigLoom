@@ -421,8 +421,7 @@ function initNodeEditors(){
   try{showNodePanels=localStorage.getItem('studio.nodePanels')!=='off';}catch{}
   function updateToggle(){
     toggle.setAttribute('aria-pressed',String(showNodePanels));
-    $('nodePanelLabel').textContent=showNodePanels?'VST Window':'Compact View';
-    toggle.title=showNodePanels?'Switch to Compact View':'Switch to VST Window';
+    toggle.title=showNodePanels?'Hide VST windows':'Show VST windows';
   }
   updateToggle();
   toggle.onclick=act(async()=>{

@@ -82,6 +82,15 @@ function createCanvasViewport(box,mode,sheet,world,contentBounds) {
     box.scrollLeft=(point.x-bounds.left)*scale;box.scrollTop=(point.y-bounds.top)*scale;
     capture();
   }
+  // Move in project space even when the DOM has no remaining scroll range.
+  function panBy(dx,dy){
+    capture();
+    const {x,y,scale}=view;
+    fit({x:x+dx/scale,y:y+dy/scale});
+    if(x===view.x&&y===view.y)return false;
+    if(mode==='panel'&&hasPluginMirrors())scheduleCanvasEditors();
+    return true;
+  }
   frame.addEventListener('pointerdown',e=>{
     if(e.button!==1)return;
     e.preventDefault();e.stopPropagation();
@@ -124,16 +133,19 @@ function createCanvasViewport(box,mode,sheet,world,contentBounds) {
     if(bounds && box.clientWidth && box.clientHeight)fit(view,mode==='panel');
   });
   resize.observe(box);
-  return {capture,fit,zoomAt,destroy(){cancelPan?.();resize.disconnect();frame.remove();}};
+  return {capture,fit,panBy,zoomAt,destroy(){cancelPan?.();resize.disconnect();frame.remove();}};
 }
 
 function initCanvasZoom(mode,box) {
   box.addEventListener('wheel',event=>{
     if(!event.ctrlKey){
-      if(mode!=='map'||!nativePanels||event.target.closest('input,textarea,select,.nodeEditorSlot'))return;
+      if((mode==='map'&&!nativePanels)||event.target.closest('input,textarea,select,.nodeEditorSlot,.sharinganBody'))return;
       const units=event.deltaMode===1?16:event.deltaMode===2?box.clientHeight:1;
       const x=(event.shiftKey&&!event.deltaX?event.deltaY:event.deltaX)*units,y=event.shiftKey?0:event.deltaY*units;
-      event.preventDefault();moveCanvasWithEditors(()=>box.scrollBy(x,y));return;
+      event.preventDefault();
+      if(mode==='panel')panelRenderer?.viewport.panBy(x,y);
+      else moveCanvasWithEditors(()=>box.scrollBy(x,y));
+      return;
     }
     event.preventDefault();
     const renderer=mode==='map'?mapRenderer:panelRenderer;

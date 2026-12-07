@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_core/juce_core.h>
+#include "BeatDivision.h"
 
 namespace vstools {
 inline bool isLegacyWavetablePositionLabel(const juce::String& label){
@@ -18,22 +19,29 @@ struct BuiltinControl {
     const char* key;
     const char* name;
     double low=0, high=1;
-    enum Scale { linear, logarithmic, toggle, integer, crossover, point, division, triggerDivision } scale=linear;
+    enum Scale { linear, logarithmic, toggle, integer, crossover, point, division, arpRateDivision, arpIntervalDivision } scale=linear;
     double initial=0.;
     const char* unit="";
     bool front=false;
     const char* names="";
 
+    bool isDivision() const {return scale==division || scale==arpRateDivision || scale==arpIntervalDivision;}
+    bool discreteId() const {return scale==integer || scale==arpRateDivision || scale==arpIntervalDivision;}
     const std::vector<double>& divisions() const {
-        static const std::vector<double> beats{.0625,.125,.25,1./3,.5,.75,1,1.5,2,4,8,16};
-        static const auto trigger=[]{
-            std::vector<double> values{8,16};
-            for(int n=256;n>=1;n/=2)for(double factor:{1.,2./3,1.5})values.push_back(4./n*factor);
-            std::sort(values.begin(),values.end());return values;
+        static const auto lists=[]{
+            std::array<std::vector<double>,3> result;
+            for(const auto& row:beatGrid){
+                result[0].push_back(row.value);
+                result[1].push_back(row.rate);
+                result[2].push_back(row.interval);
+            }
+            return result;
         }();
-        return scale==triggerDivision?trigger:beats;
+        return lists[scale==arpRateDivision?1:scale==arpIntervalDivision?2:0];
     }
-
+    double divisionLength(double v) const {
+        return beatLength(scale==division?v:arpBeatValue((int)v,scale==arpIntervalDivision));
+    }
     bool supports(const juce::String& kind) const {
         const std::string_view list{kinds},name{kind.toRawUTF8()};
         size_t start=1;
@@ -70,7 +78,7 @@ struct BuiltinControl {
         if(scale==logarithmic || scale==crossover){
             const double offset=low==0?1.:0.;
             v=juce::jlimit(low,high,(low+offset)*std::pow((high+offset)/(low+offset),v)-offset);
-        }else if(scale==division || scale==triggerDivision){
+        }else if(isDivision()){
             const auto& choices=divisions();v=choices[std::lround(v*(choices.size()-1))];
         }else v=low+v*(high-low);
         return scale==integer || scale==toggle?std::round(v):v;
@@ -80,9 +88,15 @@ struct BuiltinControl {
             const double offset=low==0?1.:0.;
             return std::log((v+offset)/(low+offset))/std::log((high+offset)/(low+offset));
         }
-        if(scale==division || scale==triggerDivision){
+        if(isDivision()){
             const auto& choices=divisions();
-            auto nearest=std::min_element(choices.begin(),choices.end(),[v](double a,double b){return std::abs(a-v)<std::abs(b-v);});
+            auto nearest=std::find(choices.begin(),choices.end(),v);
+            if(nearest==choices.end()){
+                const auto duration=divisionLength(v);
+                nearest=std::min_element(choices.begin(),choices.end(),[&](double a,double b){
+                    return std::abs(divisionLength(a)-duration)<std::abs(divisionLength(b)-duration);
+                });
+            }
             return double(nearest-choices.begin())/(choices.size()-1);
         }
         return (v-low)/(high-low);
@@ -127,7 +141,7 @@ inline constexpr BuiltinControl builtinControls[]={
     {"|lfo|curves|wavetable|sh|trigger|","rate","Rate",.01,50,BuiltinControl::logarithmic},
     {"|random|","rate","Rate",.02,50,BuiltinControl::logarithmic},
     {"|lfo|curves|wavetable|sh|random|","beats","Beat Division",0,1,BuiltinControl::division},
-    {"|trigger|","beats","Beat Division",0,1,BuiltinControl::triggerDivision},
+    {"|trigger|","beats","Beat Division",0,1,BuiltinControl::division},
     {"|lfo|curves|wavetable|","phase","Phase"},
     {"|lfo|curves|wavetable|sh|random|","bipolar","Bipolar",0,1,BuiltinControl::toggle},
     {"|textModulator|","glide","Glide"},

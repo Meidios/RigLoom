@@ -12,6 +12,8 @@ public partial class Folders : Window {
     private readonly Action<ScanMode> startScan;
     private readonly string initialTheme;
     private readonly Action<string> saveTheme;
+    private readonly RoutingOpacity initialOpacity;
+    internal RoutingOpacity SelectedOpacity => new((int)PortOpacity.Value, (int)CableOpacity.Value);
     private readonly bool initialPreferVst3;
     private readonly bool initialAutoUpdates;
     private readonly string initialPresetFolder;
@@ -34,6 +36,9 @@ public partial class Folders : Window {
         LightTheme.IsChecked = themeMode == "light";
         SystemTheme.IsChecked = themeMode == "system";
         DarkTheme.IsChecked = themeMode == "dark";
+        initialOpacity = store.ReadRoutingOpacity();
+        PortOpacity.Value = initialOpacity.Ports;
+        CableOpacity.Value = initialOpacity.Cables;
         initialAutoUpdates = store.AutoUpdates;
         initialPreferVst3 = store.ReadPreferVst3();
         PreferVst3.IsChecked = initialPreferVst3;
@@ -141,6 +146,7 @@ public partial class Folders : Window {
             string theme = LightTheme.IsChecked == true ? "light" : SystemTheme.IsChecked == true ? "system" : "dark";
             if (theme != initialTheme) saveTheme(theme);
             if (PresetFolderChanged) store.SavePresetFolder(PresetFolderPath.Text);
+            if (SelectedOpacity != initialOpacity) store.SaveRoutingOpacity(SelectedOpacity);
             DialogResult = true;
         } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) {
             SettingsError.Text = "Could not save Settings: " + ex.Message;

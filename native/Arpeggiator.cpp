@@ -7,12 +7,6 @@ namespace {
 using namespace juce;
 enum Style { up, down, upDown, downUp, upAndDown, downAndUp, converge, diverge, conAndDiverge,
              pinkyUp, pinkyUpDown, thumbUp, thumbUpDown, playOrder, chord, randomNote, randomOther, randomOnce };
-constexpr double divisions[]{1./32,1./24,1./16,1./12,1./8,1./6,3./16,1./4,1./3,3./8,1./2,2./3,
-                             .75,1,4./3,1.5,2,8./3,3,4,8};
-double retriggerBeats(int choice,double bar){
-    constexpr double beats[]{.25,1./3,.5,2./3,1,2}, bars[]{1,2,3,4,6,8,16};
-    return choice<6?beats[choice]:bars[choice-6]*bar;
-}
 int wrap(int i,int n){return (i%n+n)%n;}
 int length(int style,int n){
     if(n<=1 || style==chord)return 1;
@@ -147,11 +141,11 @@ public:
         if(s.now>=s.nextOff)release(out,at,-1);
         if(!bypass && s.keyCount){
             if(s.dirty || s.style!=(int)style)reorder();
-            const double span=retriggerBeats((int)interval,clock.beatsPerBar);
+            const double span=beatLength(arpBeatValue((int)interval,true),clock.beatsPerBar);
             const bool boundary=retrigger==2 && (std::floor((beat+1.e-9)/span)!=std::floor((s.previousBeat+1.e-9)/span)
                 || (clock.playing && !s.wasPlaying));
             if(empty || (hit && retrigger==1) || boundary)start(empty);
-            const double beats=sync?divisions[(int)rate]:timeMs*clock.bpm/60000.;
+            const double beats=sync?beatLength(arpBeatValue((int)rate,false),clock.beatsPerBar):timeMs*clock.bpm/60000.;
             if(s.phase>=s.stretch-1.e-9){
                 s.phase-=s.stretch;
                 // Subtract the delay actually used for this onset. Changing Swing mid-pair

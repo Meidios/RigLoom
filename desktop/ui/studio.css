@@ -14,6 +14,8 @@ button:hover{background:var(--hover);border-color:var(--muted)}button:active{bac
 :is(button,input,select,textarea,summary):focus-visible{outline:2px solid var(--muted);outline-offset:1px}
 button[aria-pressed=true]{background:var(--selection);color:var(--link)}
 button.icon{width:32px;height:32px;padding:0}
+header nav{gap:var(--toolbar-gap,7px)}
+header nav :is(#open,#saveMenuButton){height:var(--toolbar-button-height,32px);min-height:var(--toolbar-button-height,32px);border-radius:var(--toolbar-button-radius,7px)}
 main{position:relative;min-height:0;flex:1;display:grid;grid-template-columns:var(--workspace-columns)}
 aside,.workspace{min-height:0;min-width:0;display:flex;flex-direction:column}aside{background:var(--panel);padding:14px 12px}#library{border-right:1px solid var(--edge)}#inspector{border-left:1px solid var(--edge)}.heading{gap:8px;min-height:33px}.heading>i{color:var(--muted)}.search{display:flex;align-items:center;gap:8px;border:1px solid var(--border);border-radius:7px;padding:0 9px;height:33px;background:var(--card);margin:14px 0 12px;color:var(--muted)}.search:focus-within{outline:1px solid var(--muted)}.search input{width:100%;border:none;background:transparent;outline:none}input::placeholder{color:var(--muted)}.subhead{padding:3px 6px 9px;font-size:12px}
 .scroll{overflow:auto;min-height:0;scrollbar-color:var(--border) transparent;scrollbar-width:thin}.module{display:flex;justify-content:flex-start;width:100%;text-align:left;border:1px solid transparent;background:transparent;min-height:36px;padding:6px 7px;gap:8px}.module>i{color:var(--muted);width:15px}.module span,.fxname{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.module .add{margin-left:auto;opacity:0}.module:hover .add,.module:focus-visible .add{opacity:1}
@@ -22,7 +24,7 @@ aside,.workspace{min-height:0;min-width:0;display:flex;flex-direction:column}asi
 input[type=number]{font-variant-numeric:tabular-nums}input[type=number]{width:68px;background:var(--card);border:1px solid var(--border);border-radius:6px;padding:4px}#notice{border:1px solid var(--border);border-radius:7px;padding:7px 10px;background:var(--panel);font-size:13px;overflow-wrap:anywhere}#notice.error{color:var(--danger)}#libraryToggle{display:none}dialog{color:var(--ink);background:var(--panel);border:1px solid var(--border);border-radius:9px;padding:16px;width:320px}dialog button{margin-top:8px}#types button{width:100%}
 @media(max-width:1100px){main{grid-template-columns:minmax(0,1fr) 236px}header{grid-template-columns:minmax(110px,1fr) minmax(max-content,2fr) auto}#library{display:none}#library.open{display:flex;position:absolute;z-index:2;inset:0 auto 0 0;width:270px;box-shadow:4px 0 15px #0003}#libraryToggle{display:inline-flex}}
 @media(min-width:821px) and (max-width:1280px){
-  header nav{gap:4px;padding-right:12px}
+  header nav{gap:var(--toolbar-compact-gap,4px);padding-right:12px}
   header nav #open{padding-inline:6px;gap:4px}
 }
 @media(max-width:820px){
@@ -41,7 +43,7 @@ input[type=number]{font-variant-numeric:tabular-nums}input[type=number]{width:68
 .librarySearch{display:flex;align-items:center;gap:6px;margin:14px 0 8px}
 .librarySearch .search{flex:1;min-width:0;margin:0}.librarySearch input{min-width:0}
 #favoriteFilter{flex:none}.subhead #moduleCount{margin-left:5px;font-variant-numeric:tabular-nums}
-#library .subhead{padding:1px 2px 5px 5px}#createGroup{border-color:transparent;background:transparent}
+#library .subhead{min-height:38px;padding:1px 2px 5px 5px}#createGroup{border-color:transparent;background:transparent}
 .libraryGroup{border-top:1px solid var(--edge)}.groupHead,.moduleRow{display:flex;align-items:center;min-width:0;gap:2px}
 .groupHeading{flex:1;min-width:0;justify-content:flex-start;min-height:32px;padding:4px;border:0;background:transparent;font-size:13px;font-weight:600}
 .groupHeading span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
@@ -60,12 +62,10 @@ input[type=number]{font-variant-numeric:tabular-nums}input[type=number]{width:68
 #libraryDialog .field{margin:12px 0}#libraryDialog select,#libraryDialog input{min-width:0;width:100%;min-height:32px;border:1px solid var(--border);border-radius:7px;padding:4px 7px;background:var(--card);color:var(--ink);font:inherit}
 .libraryActions{display:flex;justify-content:flex-end;gap:7px}.libraryActions #deleteGroup{margin-right:auto;color:var(--danger)}
 #libraryDialogTitle{overflow-wrap:anywhere}#groupError{color:var(--danger);font-size:12px}#libraryDialog::backdrop{background:#0005}
-#multiMode,#assignSelected{min-height:25px;padding:2px 7px;font-size:12px}
-#bulkTools{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:2px 5px 7px;color:var(--muted);font-size:12px}
+#assignSelected{min-height:25px;padding:2px 7px;font-size:12px}
 #scanStatus{padding:2px 5px 8px;font-size:11px;font-variant-numeric:tabular-nums}
-.moduleRow .pickPlugin{display:none;flex:none;width:16px;height:16px;margin:0 4px;accent-color:var(--link);cursor:pointer}
-.multiMode .pickPlugin{display:block}.multiMode .moduleStar{display:none}
 .moduleRow.picked{background:var(--selection);border-radius:6px}
+.moduleRow.picked .module{background:transparent;color:inherit}
 #libraryGrouping{min-height:28px;max-width:90px;font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--border);border-radius:7px;padding:2px 4px}
 #library .subhead{gap:4px}#library .subhead #moduleCount{margin:0 auto 0 0;white-space:nowrap}
 #exportReview{--severity:var(--warning);width:min(460px,calc(100vw - 32px));max-height:calc(100vh - 32px);padding:0;overflow:hidden}

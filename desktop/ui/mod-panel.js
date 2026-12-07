@@ -110,11 +110,16 @@ const modNumbers={
   seed:{label:'Seed',min:0,max:2147483647,initial:1,step:1},
   width:{label:'Gate Length',unit:'%',min:1,max:99,initial:50,scale:100}
 };
-const beatDivisions=[[.0625,'1/64'],[.125,'1/32'],[.25,'1/16'],[1/3,'1/8T'],[.5,'1/8'],[.75,'1/8D'],
-  [1,'1/4'],[1.5,'1/4D'],[2,'1/2'],[4,'1/1'],[8,'8 beats'],[16,'16 beats']];
-
-const triggerDivisions=[256,128,64,32,16,8,4,2,1].flatMap(n=>
-  [[4/n,'1/'+n],[4/n*2/3,'1/'+n+'T'],[4/n*1.5,'1/'+n+'D']]).concat([[8,'8 beats'],[16,'16 beats']]).sort((a,b)=>a[0]-b[0]);
+// The native catalog owns durations, modifier availability and persistent ARP IDs.
+function beatOptions(key){
+  const grid=builtinControlCatalog.beatGrid,code=key==='arpRate'||key==='arpInterval'?key:'value';
+  const bases=grid.filter(row=>!row.modifier);
+  const lookup=value=>grid.find(row=>Math.abs(row[code]-value)<1e-7);
+  const variant=(base,modifier)=>grid.find(row=>row.label===base?.label&&row.modifier===modifier);
+  const baseOf=row=>variant(row,'');
+  const describe=row=>row.label+(row.modifier?' '+row.modifier:'');
+  return {bases,lookup,variant,baseOf,describe,code};
+}
 function syncModOptions(select,choices){
   const signature=JSON.stringify(choices);if(select.dataset.choices===signature)return;
   select.replaceChildren(...choices.map(([value,label])=>new Option(label,String(value))));
@@ -268,7 +273,7 @@ function createMidiPanel(id,element){
 }
 function createModPanel(initial,port,mirrored=false){
   const {id,kind}=initial,spec=modKinds[kind],lfo=spec.group==='LFO',updates=[];
-  const controlMeters=new Map();
+  const controlMeters=new Map(),faces=[];
   const element=el('div','','modPanel'),scope=el('div','','modWave'),options=el('div','','modOptions');
   const knobs=el('div','','modKnobs');
   element.dataset.kind=kind;element.append(scope,options,knobs);
@@ -302,7 +307,7 @@ function createModPanel(initial,port,mirrored=false){
       m[key]=value;
     },{field});
   }
-  function choice(parent,key,label,choices,initialValue,convert=v=>v,visible=()=>true){
+  function choice(parent,key,label,choices,initialValue,convert=v=>v,visible=()=>true,division=null){
     const select=selectField(parent,label);select.dataset.param=key;
     const parameter=builtinControlCatalog[kind]?.find(parameter=>parameter.key===key),scale=parameter?.scale;
     if(scale==='toggle'||scale==='choice'||parameter?.names||key==='operatorBank'||key==='operatorVoice'){
@@ -319,7 +324,8 @@ function createModPanel(initial,port,mirrored=false){
         let text='';
         if(Number.isFinite(value)){
           const option=[...select.options].find(item=>scale==='toggle'?item.value===String(value!==0):Math.abs(Number(item.value)-value)<1e-6);
-          const name=option?.text??(key==='beats'?roundTenth(value)+' beats':'');
+          const row=division?.lookup(value);
+          const name=row?division.describe(row):option?.text??(key==='beats'?roundTenth(value)+' beats':'');
           if(name)text='Live: '+name;
         }
         if(text)select.setAttribute('aria-description',text);
@@ -333,7 +339,7 @@ function createModPanel(initial,port,mirrored=false){
       let value=parameterModel(m)?.[key]??initialValue;
       if(kind==='operatorFm' && (key==='operatorBank'||key==='operatorVoice'))
         value=bounded(value,0,items.length-1);
-      if(key==='beats'&&!items.some(([n])=>Math.abs(n-value)<1e-6))items=[...items,[value,roundTenth(value)+' beats']];
+      if(division)value=division.baseOf(division.lookup(value))?.[division.code]??'';
       syncModOptions(select,items);
       if(!pending){
         const match=items.find(([n])=>typeof n==='number'&&Math.abs(n-value)<1e-6);
@@ -348,10 +354,56 @@ function createModPanel(initial,port,mirrored=false){
     bindOptionReset(select,modDefaults(kind)[key]??initialValue);
     return select;
   }
+  function beatField(parent,key,label,initialValue,visible=()=>true){
+    const grid=beatOptions(key),{bases,lookup,variant,baseOf,code}=grid;
+    const wrap=el('div','','beatField');parent.append(wrap);
+    const value=m=>m?.[key]??initialValue;
+    const resolve=base=>variant(base,lookup(value(current()))?.modifier)??base;
+    const select=choice(wrap,key,label,bases.map(row=>[row[code],row.label]),initialValue,
+      raw=>resolve(lookup(Number(raw)))[code],visible,grid);
+    const switches=el('div','','beatModifiers');wrap.append(switches);
+    const buttons=['T','D'].map((modifier,i)=>{
+      const title=i?'Dotted':'Triplet';
+      const b=action(modifier,()=>{
+        const row=lookup(value(current()));
+        if(row)return save(key,(row.modifier===modifier?baseOf(row):variant(row,modifier))[code],b);
+      });
+      b.title=title;b.setAttribute('aria-label',label+' · '+title);switches.append(b);
+      bindParameterReset(b,()=>{if(b.getAttribute('aria-pressed')==='true')return b.onclick();});
+      return b;
+    });
+    const index=m=>bases.indexOf(baseOf(lookup(value(m))));
+    const text=m=>{
+      const row=lookup(value(m));
+      if(row)return grid.describe(row);
+      if(key==='arpInterval')return [6,8,16][value(m)-10]+' Bars';
+      return currentText(key==='arpRate'?8:value(m))+' beats';
+    };
+    updates.push(m=>{
+      wrap.hidden=!visible(m);
+      const row=lookup(value(m)),locked=key==='arpInterval'&&m.arpRetrigger!==2&&element.contains(wrap);
+      select.disabled=locked;
+      // Preserve off-grid legacy timings until the user explicitly selects a new base.
+      const legacy=select.querySelector('option[hidden]');
+      if(row)legacy?.remove();
+      else{
+        const option=legacy??new Option('','');option.hidden=true;option.text=text(m);
+        if(!legacy)select.add(option);select.value='';
+      }
+      select.title=text(m);
+      for(const b of buttons){
+        b.setAttribute('aria-pressed',String(row?.modifier===b.textContent));
+        b.disabled=locked||!variant(row,b.textContent);
+      }
+    });
+    bindParameterReset(select,()=>save(key,initialValue,select));
+    return {wrap,select,index,text,count:bases.length,step:(i,field)=>save(key,resolve(bases[i])[code],field)};
+  }
   function numeric(parent,name,dial,visible=()=>true){
     const number=typeof name==='string'?modNumbers[name]:name;
     const {key=name,label,unit='',min,max,initial,scale=1,log,step='any',hint}=number;
-    const wrap=el('div','',dial?'modDial':'modNumber'),caption=el('span',label,'modCaption');
+    const fader=dial==='fader';
+    const wrap=el('div','',fader?'nodeFader':dial?'modDial':'modNumber'),caption=el('span',label,'modCaption');
     const entry=el('label','','modValue'),input=el('input');input.type='number';input.step=step;input.min=min;input.max=max;input.dataset.param=key;
     const accessible=label+(unit?' ('+unit+')':'');input.setAttribute('aria-label',accessible);wrap.title=hint??accessible;
     const suffix=unit?el('span',unit):null;
@@ -364,11 +416,11 @@ function createModPanel(initial,port,mirrored=false){
       entry.classList.add('panValue');panReadout.setAttribute('aria-hidden','true');entry.append(panReadout);
     }
     const start=log?Math.log(min||1):min,end=log?Math.log(max+(min===0?1:0)):max;
-    const signed=pan||['correlation','satFocus','oscCoarse','fineTune','macroTune','operatorTune','brightness','feedbackOffset'].includes(name)
+    const signed=fader||pan||['correlation','satFocus','oscCoarse','fineTune','macroTune','operatorTune','brightness','feedbackOffset'].includes(name)
       || typeof name==='object'&&min===-max;
     const position=v=>signed?v:log?(Math.log(v+(min===0?1:0))-start)/(end-start):(v-min)/(max-min);
     const physical=t=>log?Math.exp(start+t*(end-start))-(min===0?1:0):min+t*(max-min);
-    const model={type:'knob',name:accessible,min:signed?min:0,max:signed?max:1,value:position(initial)};
+    const model={type:fader?'slider':'knob',orientation:fader?'horizontal':undefined,name:accessible,min:signed?min:0,max:signed?max:1,value:position(initial)};
     if(name==='fineTune'){model.step=1;model.fineStep=.1;}
     if(name==='feedbackOffset'){model.step=1;model.fineStep=1;}
     let face,slider,pending=0,lastShown,lastUnit;
@@ -444,9 +496,10 @@ function createModPanel(initial,port,mirrored=false){
     if(dial){
       face=makeSurfaceFace(model,t=>act(()=>write(fromDial(t)))(),'map');
       controlMeters.set(key,face.meter);
-      slider=face.element.querySelector('button');slider.setAttribute('aria-valuemin',min);slider.setAttribute('aria-valuemax',max);
+      slider=face.element.querySelector('.faceInput');slider.setAttribute('aria-valuemin',min);slider.setAttribute('aria-valuemax',max);
       if(envelopeTime)slider.setAttribute('aria-label',label);
-      face.element.querySelector('svg').setAttribute('viewBox','22 8 68 64');wrap.append(face.element);
+      if(fader)faces.push(face);else face.element.querySelector('svg').setAttribute('viewBox','22 8 68 64');
+      wrap.append(face.element);
     }
     wrap.append(entry);updates.push(refresh);
     const limits=frequency?(min<.1?roundTenth(min*1000)+' mHz':frequencyText(min))+' and '+frequencyText(max):min+' and '+max;
@@ -459,7 +512,11 @@ function createModPanel(initial,port,mirrored=false){
     });
     return display;
   }
-  let bandView,pointSettings,triggerSettings;
+  let bandView,triggerSettings;
+  function controls(style='nodeDials'){
+    const group=el('div','','nodeControls '+style);
+    element.append(group);return group;
+  }
   const clocked=m=>kind==='random'?!!m.gates?.length:!!triggerSource(m);
   if(kind==='trigger'){
     function switches(parent,key,label,items){
@@ -490,7 +547,7 @@ function createModPanel(initial,port,mirrored=false){
       ['envelope','Envelope','Run one cycle per MIDI Note On and hold the endpoint.']]);
     knobs.append(el('span','Rate','triggerCaption'));
     switches(knobs,'unit','Time Base',[['beat','BPM','Sync to the host tempo.'],['hz','Hz','Cycles per second.']]);
-    choice(knobs,'beats','Beat Division',triggerDivisions,1,Number,m=>m.unit!=='hz');
+    beatField(knobs,'beats','Beat Division',1,m=>m.unit!=='hz');
     numeric(knobs,'rate',true,m=>m.unit==='hz');
   }
   if(spec.group==='Shaper' && kind!=='curve'){
@@ -508,10 +565,10 @@ function createModPanel(initial,port,mirrored=false){
     [['once','One-Shot'],['hold','Hold'],['loop','Loop'],['pingpong','Ping-Pong']],'once');
   if(lfo){
     const bases=[['hz','Hz'],['beat','Beats']];
-    if(kind==='random')bases.push(['bar','Bars']);
-    choice(options,'unit','Time Base',bases,'hz',v=>v,m=>!clocked(m));
+    const timeBases=m=>kind==='random'&&m.unit==='bar'?[...bases,['bar','Bars']]:bases;
+    choice(options,'unit','Time Base',timeBases,'hz',v=>v,m=>!clocked(m));
     choice(options,'bipolar','Polarity',[[true,'Bipolar'],[false,'Unipolar']],kind!=='random',v=>v==='true');
-    choice(options,'beats','Beat Division',beatDivisions,1,Number,m=>!clocked(m)&&m.unit==='beat');
+    beatField(options,'beats','Beat Division',1,m=>!clocked(m)&&m.unit==='beat');
   }
   if(kind==='random')numeric(knobs,'randomRate',true,m=>!clocked(m)&&m.unit!=='beat');
   const knobVisible=(name,m)=>{
@@ -530,9 +587,9 @@ function createModPanel(initial,port,mirrored=false){
   if(kind==='midi'){
     bandView=createMidiPanel(id,element);updates.push(bandView.update);
   }else if(patchModuleSpec(kind)){
-    bandView=createPatchModulePanel({initial,element,scope,options,knobs,save,current,choice,numeric,mirrored,
+    bandView=createPatchModulePanel({initial,element,scope,options,knobs,save,current,choice,beatField,numeric,mirrored,
       refreshParameters:()=>{const m=current();if(m)for(const update of updates)update(m);}});
-    updates.push(bandView.update);pointSettings=bandView.settings;
+    updates.push(bandView.update);
   }else if(spec.sampler){
     function toggle(parent,key,label,hint){
       const b=action(label,()=>save(key,!current()?.[key],b));b.title=hint;b.dataset.param=key;
@@ -583,11 +640,13 @@ function createModPanel(initial,port,mirrored=false){
         }else seam.textContent='';
       });
       numeric(knobs,'loopCrossfade',true,m=>m.playback==='loop'&&m.loopStyle!=='pingpong');
-      pointSettings=el('section','','configCard sampleSettings');
-      for(const [title,fields] of [['Playback',['start','end','loopIn','loopOut']],['Pitch & Velocity',['rootNote','keyTrack','velocityAmount']],['Amp Envelope',['sampleAttack','sampleDecay','sampleSustain','sampleRelease']]]){
-        const detail=el('div','','sampleParameters');pointSettings.append(el('h3',title),detail);
-        for(const name of fields)numeric(detail,name,false,m=>name.startsWith('loop')?m.playback==='loop':name!=='sampleRelease'||m.playback!=='once');
-      }
+      const markers=controls('nodeFields');
+      for(const name of ['start','end','loopIn','loopOut'])numeric(markers,name,false,m=>!name.startsWith('loop')||m.playback==='loop');
+      const pitch=controls('nodeFields');
+      numeric(pitch,'rootNote',false);numeric(pitch,'keyTrack',true);
+      const envelope=controls();
+      for(const name of ['sampleAttack','sampleDecay','sampleSustain','sampleRelease'])
+        numeric(envelope,name,true,m=>name!=='sampleRelease'||m.playback!=='once');
     }else{
       options.remove();toggle(knobs,'invertPolarity','Invert Polarity','Invert polarity on both channels');
     }
@@ -602,11 +661,9 @@ function createModPanel(initial,port,mirrored=false){
     choice(options,'type','Type',eqTypes,'bell',String,hasBand);
     choice(options,'slope','Slope',[[12,'12 dB/oct'],[24,'24 dB/oct']],12,Number,m=>eqParameterVisible(activeBand(m),'slope'));
     bandView=createEQPlot(scope,current,activeBand,selectBand,(change,after,field)=>editInspector(p=>change(modById(id,p)),{field,applied:after}));
-    pointSettings=el('section','','configCard');
-    const detail=el('div','','modSectionBody'),title=el('h3');pointSettings.append(title,detail);
     for(const name of ['eqFreq','eqGain','eqQ','eqBoost','eqAtten']){
       const visible=m=>eqParameterVisible(activeBand(m),modNumbers[name].key);
-      numeric(knobs,name,true,visible);numeric(detail,name,false,visible);
+      numeric(knobs,name,true,visible);
     }
     let lastBand;
     updates.push(m=>{
@@ -617,20 +674,19 @@ function createModPanel(initial,port,mirrored=false){
       }
       syncModOptions(select,m.bands.map(b=>[b.id,'Band '+b.id]));select.disabled=!band;
       if(band)select.value=String(band.id);
-      pointSettings.hidden=!band;title.textContent=band?'Band '+band.id:'';
       bandView.update(m);
     });
   }else if(kind==='reverb'||kind==='saturator'){
     options.remove();bandView=kind==='saturator'?createSaturatorPlot(scope):createReverbPlot(scope);
-    pointSettings=el('section','','configCard');
-    const detail=el('div','','modSectionBody');pointSettings.append(el('h3',spec.name),detail);
-    const parameters=kind==='reverb'?[...spec.knobs,'roomSize','damping','modDepth']:spec.knobs;
-    for(const name of parameters)numeric(detail,name,false);
-    if(kind==='reverb')choice(detail,'mixCurve','Mix Curve',[['linear','Linear'],['equalPower','Equal Power']],'linear');
+    if(kind==='reverb'){
+      const extra=controls();
+      for(const name of ['roomSize','damping','modDepth'])numeric(extra,name,true);
+      choice(controls('nodeFields'),'mixCurve','Mix Curve',[['linear','Linear'],['equalPower','Equal Power']],'linear');
+    }
   }else if(kind==='delay'){
     choice(options,'mode','Mode',[['clean','Clean'],['digital','Digital'],['tape','Tape']],'clean');
     choice(options,'timeBase','Time Base',[['sync','Sync'],['free','Free']],'sync');
-    choice(options,'division','Beat Division',triggerDivisions.filter(([v])=>v>=1/64&&v<=1),.5,Number,m=>m.timeBase!=='free');
+    beatField(options,'division','Beat Division',.5,m=>m.timeBase!=='free');
     choice(options,'bits','Resolution',[[8,'8 bit'],[12,'12 bit'],[16,'16 bit']],12,Number,m=>m.mode==='digital');
     options.after(scope);scope.classList.add('delayHeads');
     scope.setAttribute('role','group');scope.setAttribute('aria-label','Delay taps');
@@ -656,12 +712,9 @@ function createModPanel(initial,port,mirrored=false){
         b.title=title;b.setAttribute('aria-label',title);b.setAttribute('aria-pressed',String(active));
       });
     }
-    updates.push(m=>displayHeads(m,m.timeBase==='free'?(m.timeMs??250):60000*(m.division??.5)/(state.patch.bpm??120)));
+    updates.push(m=>displayHeads(m,m.timeBase==='free'?(m.timeMs??250):60000*(m.division<0?-4*m.division:m.division??.5)/(state.patch.bpm??120)));
     bandView={showActivity(m,reading){if(m&&reading.delayMs>0)displayHeads(m,reading.delayMs);}};
-    pointSettings=el('section','','configCard');const detail=el('div','','modSectionBody');
-    pointSettings.append(el('h3','Delay'),detail);
-    for(const name of spec.knobs)numeric(detail,name,false,m=>knobVisible(name,m));
-    choice(detail,'mixCurve','Mix Curve',[['linear','Linear'],['equalPower','Equal Power']],'linear');
+    choice(options,'mixCurve','Mix Curve',[['linear','Linear'],['equalPower','Equal Power']],'linear');
   }else if(kind==='phaseDispersion'){
     options.remove();
     const plot=createPhaseDispersionPlot(scope,current,(hz,field)=>save('dispersionHz',hz,field));
@@ -672,9 +725,6 @@ function createModPanel(initial,port,mirrored=false){
       if(m&&reading.phaseDispersionPlot&&base?.[0]===m.dispersionHz&&base[1]===m.dispersionAmount&&base[2]===m.pinch)
         plot.draw(m,reading.phaseDispersionPlot,rendered&&!!reading.parameterMeters?.dispersionHz);
     }};
-    pointSettings=el('section','','configCard');
-    const detail=el('div','','modSectionBody');pointSettings.append(el('h3','Phase Dispersion'),detail);
-    for(const name of ['dispersionHz',...spec.knobs])numeric(detail,name,false);
   }else if(kind==='filter'){
     choice(options,'style','Style',[['ladder','Ladder'],['ms20','MS-20'],['ripples','Ripples']],'ladder');
     choice(options,'slope','Slope',[[12,'12 dB/oct'],[24,'24 dB/oct']],24,Number);
@@ -697,9 +747,6 @@ function createModPanel(initial,port,mirrored=false){
       const peak=rendered?Math.max(0,reading.value||0):0;
       fill.style.transform='scaleX('+Math.max(0,Math.min(1,1+20*Math.log10(peak)/60))+')';
     }};
-    pointSettings=el('section','','configCard');
-    const detail=el('div','','modSectionBody');pointSettings.append(el('h3','Filter'),detail);
-    for(const name of spec.knobs)numeric(detail,name,false);
   }else if(kind==='textModulator'){
     const seedRow=el('div','','textSeedRow');
     knobs.after(seedRow);
@@ -737,16 +784,13 @@ function createModPanel(initial,port,mirrored=false){
     choice(options,'mode','Mode',[['level','Band Level'],['share','Band Share']],'level');
     const cuts=el('div','','spectrumCuts');options.after(cuts);
     const showLow=numeric(cuts,'lowHz',false),showHigh=numeric(cuts,'highHz',false);
-    pointSettings=el('section','','configCard spectrumRange');
-    pointSettings.append(el('h3','Band Level Range'));
-    const range=el('div','','modSectionBody');pointSettings.append(range);
+    const range=controls('nodeFields');
     numeric(range,'floorDb',false);numeric(range,'ceilingDb',false);
-    updates.push(m=>pointSettings.hidden=m.mode==='share');
+    updates.push(m=>range.hidden=m.mode==='share');
     bandView=createSpectrumBand(scope,id,(lo,hi)=>{showLow(lo);showHigh(hi);});
     updates.push(bandView.update);
   }else if(spec.curve){
-    pointSettings=el('div','','configCard pointSettings');
-    updates.push(createModCurve(scope,pointSettings,initial));
+    updates.push(createModCurve(scope,controls('pointSettings'),initial));
     if(kind==='segments'){
       const points=m=>m.points.map((_,i)=>[i,String(i+1)]);
       choice(options,'loopStart','Loop Start',m=>points(m).slice(0,m.loopEnd),0,Number,m=>['loop','pingpong'].includes(m.mode));
@@ -764,10 +808,6 @@ function createModPanel(initial,port,mirrored=false){
     faceLine(svg,2,23,254,23,'traceAxis');
     const trace=facePart(svg,'path',{class:'traceLine',fill:'none'});
     const pitch=el('output','MIDI','oscPitch');options.append(pitch);
-    pointSettings=el('section','','configCard');
-    const detail=el('div','','modSectionBody');pointSettings.append(el('h3','OSC'),detail);
-    numeric(detail,'pulseWidth',false);
-    for(const name of spec.knobs)numeric(detail,name,false);
     bandView={showActivity(m,reading){
       const plot=reading?.oscPlot;if(!plot)return;
       const path=plot.points.map((v,i)=>(i?'L':'M')+(2+252*i/(plot.points.length-1)).toFixed(1)+' '+(23-21*v).toFixed(2)).join(' ');
@@ -808,9 +848,10 @@ function createModPanel(initial,port,mirrored=false){
     }
     updates.push(display);
     bandView={showActivity(m,reading){if(m&&reading.macroOsc)display(m,reading.macroOsc);}};
-    pointSettings=el('section','','configCard');
-    const detail=el('div','','modSectionBody');pointSettings.append(el('h3','Macro Oscillator'),detail);
-    for(const name of [...spec.knobs,'macroRoot','macroLevel','macroDecay','lpgColour','oscOutput','pitchEnvelope','timbreEnvelope','morphEnvelope'])numeric(detail,name,false);
+    const extra=controls();
+    for(const name of ['macroLevel','macroDecay','lpgColour','pitchEnvelope','timbreEnvelope','morphEnvelope'])numeric(extra,name,true);
+    const output=controls('nodeFields');
+    numeric(output,'macroRoot',false);numeric(output,'oscOutput','fader');
   }else if(kind==='imageScanner'){
     bandView=createImageScannerPanel(scope,initial,save,current);
     updates.push(bandView.update);
@@ -818,19 +859,17 @@ function createModPanel(initial,port,mirrored=false){
     choice(options,'imageBlend','Blend Mode',[
       ['add','Add'],['multiply','Multiply'],['divide','Divide'],['subtract','Subtract'],['difference','Difference']
     ],'add');
-    pointSettings=el('section','','configCard');
-    const detail=el('div','','modSectionBody imageScanSettings');
-    pointSettings.append(el('h3','Image Scanner'),detail);
+    const detail=controls('nodeFields');
     choice(detail,'imageLoop','Loop Style',[['wrap','Wrap'],['pingPong','Ping-Pong']],'wrap');
     choice(detail,'imageBipolar','Modulation Polarity',[[true,'Bipolar'],[false,'Unipolar']],true,value=>value==='true');
-    for(const name of [...spec.knobs,'imageStartX','imageStartY','imageHue','imageOutputDb'])numeric(detail,name,false);
+    const extra=controls();
+    for(const name of ['imageStartX','imageStartY','imageHue'])numeric(extra,name,true);
+    numeric(extra,'imageOutputDb','fader');
   }else if(kind==='operatorFm'){
     bandView=createOperatorPanel(scope,options,initial,port,save,current,choice);
     updates.push(bandView.update);
-    pointSettings=el('section','','configCard');
-    const detail=el('div','','modSectionBody');
-    pointSettings.append(el('h3','Operator'),detail);
-    for(const name of [...spec.knobs,'rootNote','triggerVelocity','operatorOutput'])numeric(detail,name,false);
+    const detail=controls('nodeFields');
+    numeric(detail,'rootNote',false);numeric(detail,'triggerVelocity',true);numeric(detail,'operatorOutput','fader');
     updates.push(bandView.bankActions(detail));
   }else if(kind==='scanner'){
     options.remove();knobs.remove();
@@ -844,10 +883,7 @@ function createModPanel(initial,port,mirrored=false){
       ['remap4','Remap 4'],['quantize','Quantize'],['oddEven','Odd/Even']
     ];
     const mode=choice(options,'warpMode','Mode',modes,'bendPlus');
-    pointSettings=el('section','','configCard pointSettings');
-    const detail=el('div','','modSectionBody'),remap=el('div','','modSectionBody warperPoints');
-    pointSettings.append(el('h3','Alt Warper'),detail,remap);
-    for(const name of spec.knobs)numeric(detail,name,false);
+    const remap=controls('pointSettings warperPoints');
     scope.classList.add('warperScope');
     const preview=facePart(scope,'svg',{viewBox:'0 0 220 80',preserveAspectRatio:'none',
       role:'img','aria-label':'Warp preview on a reference waveform',class:'warperPreview'});
@@ -911,7 +947,8 @@ function createModPanel(initial,port,mirrored=false){
     triggerSettings=el('section','','configCard');
     triggerSettings.append(el('h3',kind==='trigger'?'Panel Triggers':'Legacy Trigger'));
     const gate=el('div','','modSectionBody');triggerSettings.append(gate);
-    if(lfo)choice(gate,'phaseMode','Phase Mode',[['free','Free-Running'],['timeline','Transport Sync'],['reset',kind==='sh'?'Sample on Trigger':'Reset on Trigger']],'free');
+    const timing=kind==='trigger'?null:controls('nodeFields');
+    if(lfo)choice(timing,'phaseMode','Phase Mode',[['free','Free-Running'],['timeline','Transport Sync'],['reset',kind==='sh'?'Sample on Trigger':'Reset on Trigger']],'free');
     const sources=el('div','','modGateSources');gate.append(sources);
     let signature;
     updates.push(m=>{
@@ -919,6 +956,7 @@ function createModPanel(initial,port,mirrored=false){
       const choices=kind==='trigger'?buttons:[['@play','Transport Start'],['@beat','Beat Pulse'],...buttons,
         ...(state.patch.mods??[]).filter(n=>n.kind==='follower').map(n=>[n.id,n.name+' · Gate'])];
       triggerSettings.hidden=kind==='trigger'?(!buttons.length||m.mode==='free'):clocked(m)||!(m.phaseMode||m.gates.length);
+      if(timing)timing.hidden=triggerSettings.hidden||(!lfo&&!m.gates.includes('@beat'));
       const next=JSON.stringify(choices);
       if(next!==signature){
         signature=next;sources.replaceChildren();
@@ -942,8 +980,8 @@ function createModPanel(initial,port,mirrored=false){
     });
     const clock=m=>m.gates.includes('@beat');
     if(kind!=='trigger'){
-      choice(gate,'clockBeats','Trigger Interval',beatDivisions,1,Number,clock);
-      numeric(gate,'width',false,clock);
+      beatField(timing,'clockBeats','Trigger Interval',1,clock);
+      numeric(timing,'width',true,clock);
     }
   }
   function selectPanel(){
@@ -959,7 +997,7 @@ function createModPanel(initial,port,mirrored=false){
     for(const [key,meter] of controlMeters)meter(meters?.[band?eqParameterKey(band.id,key):key]);
     showNodeActivity?.(m,reading,rendered,now,ports);
   }
-  return {element,showActivity,pointSettings,triggerSettings,disconnect:bandView?.disconnect,update(m){for(const refresh of updates)refresh(m);}};
+  return {element,showActivity,triggerSettings,disconnect(){for(const face of faces)face.disconnect();bandView?.disconnect?.();},update(m){for(const refresh of updates)refresh(m);}};
 
   function outputFader(host,label,key,audio){
     const scale=audio?1:100,initialValue=audio?0:1;

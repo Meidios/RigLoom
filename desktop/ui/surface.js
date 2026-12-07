@@ -147,7 +147,8 @@ function initControlShelf(){
         tile.title=preset.title+' · '+detail;tile.setAttribute('aria-label','Add '+tile.title);
         tile.append(makeSurfaceFace(preset).element);
       }
-      tile.onclick=act(()=>addSurfacePreset(preset));
+      tile.title+=' · Double-click to add';
+      bindShelfActivation(tile,()=>addSurfacePreset(preset));
       tile.ondragstart=e=>{e.dataTransfer.setData(presetDragType,preset.key);e.dataTransfer.effectAllowed='copy';};
       tile.ondragend=()=>$('surfaceCanvas').classList.remove('dropActive');
       grid.append(tile);

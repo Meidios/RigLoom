@@ -287,7 +287,7 @@ public:
                 auto result=object({});
                 for(const auto& s:builtinControls){
                     auto entry=object({{"key",s.key},{"name",s.name},{"min",s.low},{"max",s.high},
-                        {"scale",StringArray{"linear","log","toggle","integer","cut","point","choice","choice"}[(int)s.scale]}});
+                        {"scale",StringArray{"linear","log","toggle","integer","cut","point","choice","choice","choice"}[(int)s.scale]}});
                     auto* properties=entry.getDynamicObject();
                     properties->setProperty("initial",s.initial);
                     properties->setProperty("unit",String::fromUTF8(s.unit));
@@ -297,7 +297,7 @@ public:
                         for(const auto& name:StringArray::fromTokens(String::fromUTF8(s.names),"|",""))names.add(name);
                         properties->setProperty("names",names);
                     }
-                    if(s.scale==BuiltinControl::division || s.scale==BuiltinControl::triggerDivision){
+                    if(s.isDivision()){
                         Array<var> values;for(double value:s.divisions())values.add(value);
                         entry.getDynamicObject()->setProperty("choices",values);
                     }
@@ -312,6 +312,10 @@ public:
                         catalog->getProperty(kind).getArray()->add(entry);
                     }
                 }
+                Array<var> grid;
+                for(const auto& row:beatGrid)grid.add(object({{"label",row.label},{"modifier",row.modifier},
+                    {"value",row.value},{"arpRate",row.rate},{"arpInterval",row.interval}}));
+                result.getDynamicObject()->setProperty("beatGrid",grid);
                 result.getDynamicObject()->setProperty("operatorCatalog",OperatorSynth::catalog());
                 result.getDynamicObject()->setProperty("instrumentHost",chain.instrumentHost);
                 result.getDynamicObject()->setProperty("patchModules",patchModuleCatalog());

@@ -71,6 +71,7 @@
 .resizeGrip:hover::after,.resizeGrip:active::after{background:var(--link)}
 .autoName,.mappingHeading{display:flex;align-items:center;gap:7px}
 .autoName{font-size:12px;color:var(--muted)}
+.configCard>.autoName+.autoName{margin-top:7px}
 .configCard .autoName input{width:15px;height:15px;min-height:0;margin:0;accent-color:var(--link)}
 .panelColors{min-width:0;margin:8px 0;padding:0;border:0}
 .panelColors legend{margin-bottom:4px;padding:0;font-size:12px;color:var(--muted)}
@@ -87,6 +88,10 @@
 .customColor input[type=text]{min-width:0;font-variant-numeric:tabular-nums}
 .mappingHeading{justify-content:space-between}.mappingHeading h3{margin:0}.mappingHeading small{color:var(--muted)}
 .panelMappings>.mapRow{gap:4px}.panelMappings .mapRow>div{flex:1}
+.panelMappings>.knobMapping{display:grid;grid-template-columns:minmax(0,1fr) auto auto}
+.knobMapping>.pair{grid-column:1/-1}
+.knobMapping .field{margin:0;min-width:0}
+.mappingEditor>.pair:empty{display:none}
 .panelMappings .mapRow button{min-height:26px;padding:2px 6px;font-size:12px}
 .panelMappings>button{width:100%;margin-top:8px}
 .mappingEditor{margin-top:9px;border-top:1px solid var(--edge);padding-top:8px}

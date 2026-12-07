@@ -236,6 +236,11 @@ Modulation::Modulation(const Slots& slots,const var& model,double rate,SampleBan
             if(base!=parameterBases.end())base->second.set(key,value);
             return value;
         };
+        auto readDivision=[&](const char* key,double initial,double legacyMin,double legacyMax){
+            const auto v=readNumber(key,initial,-4.,legacyMax);
+            require(v>=legacyMin || (v<0 && beatEntry(v)),String("Invalid beat division: ")+key);
+            return v;
+        };
         n.kind=(Kind)choice(m,"kind",kindIds);
         require(!m.hasProperty("bypass") || m["bypass"].isBool(),"Invalid module bypass state.");
         n.bypassed=(bool)m["bypass"];
@@ -259,7 +264,7 @@ Modulation::Modulation(const Slots& slots,const var& model,double rate,SampleBan
                     if(base!=parameterBases.end())base->second.set(spec.key,m.getProperty(spec.key,spec.initial));
                 }else {
                     const auto value=readNumber(spec.key,spec.initial,spec.low,spec.high);
-                    require(spec.scale!=BuiltinControl::integer || value==std::floor(value),String("Invalid module choice: ")+spec.key);
+                    require(!spec.discreteId() || value==std::floor(value),String("Invalid module choice: ")+spec.key);
                 }
             }
             const auto old=previous?previous->find(n.id):-1;
@@ -401,7 +406,7 @@ Modulation::Modulation(const Slots& slots,const var& model,double rate,SampleBan
             StereoDelay::Settings s;
             s.mode=(StereoDelay::Mode)choice(m,"mode",{"clean","digital","tape"});
             s.sync=choice(m,"timeBase",{"sync","free"})==0;
-            s.beats=numberOr(m,"division",.5,1./64,1.);
+            s.beats=readDivision("division",.5,1./64,6.);
             const double heads=numberOr(m,"heads",1,1,7),bits=numberOr(m,"bits",12,8,16);
             require(heads==std::floor(heads) && (bits==8 || bits==12 || bits==16),"Invalid Delay heads or PCM resolution.");
             s.heads=(int)heads;s.bits=(int)bits;
@@ -432,8 +437,8 @@ Modulation::Modulation(const Slots& slots,const var& model,double rate,SampleBan
         n.bars=n.kind==randomMod && m["unit"].toString()=="bar";
         n.inBeats=!n.bars && choice(m,"unit",{"hz","beat"},n.kind==triggerClock?1:0)==1;
         n.rate=readNumber("rate",1,n.kind==randomMod?.02:.01,50);
-        n.beats=readNumber("beats",1,n.kind==triggerClock?1./96:1./64,64);
-        n.clockBeats=readNumber("clockBeats",1,1./64,64);
+        n.beats=readDivision("beats",1,n.kind==triggerClock?1./96:1./64,64);
+        n.clockBeats=readDivision("clockBeats",1,1./64,64);
         n.offset=readNumber("phase",0,0,1);
         n.width=readNumber("width",.5,.01,.99);
         n.period=readNumber("duration",1000,1,60000)*.001;
@@ -808,12 +813,12 @@ double Modulation::envelope(Node& n,bool gate,bool trigger) {
 }
 void Modulation::renderTrigger(Node& n,const ModClock& c,int sample,int offset,bool note,bool& gate,bool& hit){
     auto& r=n.run;
-    const double hz=n.inBeats?c.bpm/(60*n.beats):n.rate;
+    const double hz=n.inBeats?c.bpm/(60*beatLength(n.beats,c.beatsPerBar)):n.rate;
     n.clockIntervals[sample]=1./hz;
     double position;
     if(n.mode==0){
         const double elapsed=c.playing?offset/sampleRate:0.;
-        position=n.inBeats?(c.beat+elapsed*c.bpm/60)/n.beats:(c.seconds+elapsed)*hz;
+        position=n.inBeats?(c.beat+elapsed*c.bpm/60)/beatLength(n.beats,c.beatsPerBar):(c.seconds+elapsed)*hz;
     }else{
         if(note){r.phase=0;r.stage=1;}
         if(!r.stage){
@@ -915,7 +920,7 @@ double Modulation::oscillator(Node& n,bool trigger,const ModClock& c,int offset,
         if(triggeredRandom && trigger && n.kind==sampleHold)++r.step;
     }else if(n.sync==1){
         double t=c.playing?offset*dt:0;
-        position=n.inBeats?(c.beat+t*c.bpm/60)/n.beats:(c.seconds+t)*n.rate;
+        position=n.inBeats?(c.beat+t*c.bpm/60)/beatLength(n.beats,c.beatsPerBar):(c.seconds+t)*n.rate;
     }else if(n.sync==2 && trigger){r.phase=position=0;if(n.kind==sampleHold)++r.step;}
     double p=endpoint && (n.offset==0 || n.offset==1)?1.:unit(position+n.offset), value=0;
     if(n.kind==sampleHold){
@@ -925,7 +930,7 @@ double Modulation::oscillator(Node& n,bool trigger,const ModClock& c,int offset,
     }else if(n.kind==curves){r.curvePosition=p;value=shape(n,p);}
     else if(n.kind==wavetable)value=tableSample(n.index,p);
     else value=wave(n.wave,p);
-    if(n.timingSource<0 && n.sync!=1)r.phase+=(n.inBeats?c.bpm/(60*n.beats):n.rate)*dt;
+    if(n.timingSource<0 && n.sync!=1)r.phase+=(n.inBeats?c.bpm/(60*beatLength(n.beats,c.beatsPerBar)):n.rate)*dt;
     return n.bipolar?2*value-1:value;
 }
 void Modulation::renderNode(int index,int count,const float* left,const float* right,const ModClock& c,int offset) {
@@ -939,7 +944,7 @@ void Modulation::renderNode(int index,int count,const float* left,const float* r
         if(n.kind==triggerClock){
             r.clockGate=false;
             std::fill_n(n.positions.begin(),count,std::numeric_limits<double>::quiet_NaN());
-            std::fill_n(n.clockIntervals.begin(),count,n.inBeats?60.*n.beats/c.bpm:1./n.rate);
+            std::fill_n(n.clockIntervals.begin(),count,n.inBeats?60.*beatLength(n.beats,c.beatsPerBar)/c.bpm:1./n.rate);
         }
         if(n.panelTrace)n.panelTrace->feed(n.signal.data(),count,traceStep);
         return;
@@ -998,7 +1003,7 @@ void Modulation::renderNode(int index,int count,const float* left,const float* r
                 if(n.play){gate|=c.playing;hit|=c.playing&&!r.playing;}
                 if(n.clock){
                     double beat=c.beat+(c.playing?(offset+i)*c.bpm/(60*sampleRate):0);
-                    double cycle=beat/n.clockBeats;
+                    double cycle=beat/beatLength(n.clockBeats,c.beatsPerBar);
                     bool high=c.playing && unit(cycle)<n.width;
                     auto step=(int64)std::floor(cycle);
                     hit|=high && (!r.clockGate || !r.clockSeen || step!=r.lastClockStep);
@@ -1016,7 +1021,7 @@ void Modulation::renderNode(int index,int count,const float* left,const float* r
                     if(hit){if(r.step>0)r.eventInterval=jmax(1./sampleRate,r.eventAge);r.eventAge=0;}
                     r.eventAge+=1./sampleRate;interval=r.eventInterval;
                 }else{
-                    interval=n.bars?60.*c.beatsPerBar*n.rate/c.bpm:n.inBeats?60.*n.beats/c.bpm:1./n.rate;
+                    interval=n.bars?60.*c.beatsPerBar*n.rate/c.bpm:n.inBeats?60.*beatLength(n.beats,c.beatsPerBar)/c.bpm:1./n.rate;
                     if(r.phase>=1. || r.step==0){hit=true;r.phase=unit(r.phase);}
                     r.phase+=1./(sampleRate*interval);
                 }
@@ -1104,7 +1109,7 @@ double Modulation::reverbTail(int index) const {
     return n.reverb->tail(pre,decay,mix);
 }
 void Modulation::renderDelay(int index,AudioBuffer<float>& buffer,int count,const ModClock& clock,float* dryGains){
-    auto& delay=*nodes[index].delay;delay.setTempo(clock.bpm);
+    auto& delay=*nodes[index].delay;delay.setTempo(clock.bpm,clock.beatsPerBar);
     auto* left=buffer.getWritePointer(0);auto* right=buffer.getWritePointer(1);
     for(int i=0;i<count;++i){
         applyBuiltinTargets(index,i);
@@ -1659,7 +1664,7 @@ void Modulation::readBuiltinMeters(std::vector<ParameterMeter>& readings) const 
         const auto value=std::isfinite(t.lastApplied)?t.lastApplied:t.base;
         const auto scale=t.binding.spec->scale;
         std::optional<double> choice;
-        if(scale==BuiltinControl::toggle || scale==BuiltinControl::division || scale==BuiltinControl::triggerDivision)
+        if(scale==BuiltinControl::toggle || t.binding.spec->isDivision())
             choice=t.builtinValue(value);
         if(t.key=="operatorBank" || t.key=="operatorVoice"){
             const auto selected=operatorSynth(t.mod)->reading(false);
