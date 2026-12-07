@@ -34,6 +34,8 @@ function createPatchModulePanel({initial,element,scope,options,knobs,save,curren
   element.classList.add('patchModulePanel');
   scope.classList.add('patchModuleDisplay');
   const arp=kind==='arpeggiator'?arpeggiatorView(element,scope,options,knobs,save,current):null;
+  const effect=effectModulePanel(kind,element,scope,options,knobs,refreshParameters)
+    ??classicEffectPanel(kind,element,scope,options,knobs,refreshParameters);
   const visible=(key,m)=>{
     if(key==='arpSwing')return m.arpGroove!==0;
     if(key==='arpRate'||key==='arpTime')return !!m.arpSync===(key==='arpRate');
@@ -43,26 +45,41 @@ function createPatchModulePanel({initial,element,scope,options,knobs,save,curren
     if(kind==='strata'&&key==='strataTable')return !m.strataWave;
     return true;
   };
+  const toggleIcons={textureFreeze:'snowflake',amFreeze:'snowflake',roomFreeze:'snowflake',
+    el8DetectorHp:'filter-hp',el8DetectorBand:'filter-bp',el8AudioHp:'filter-hp',eqpTube:'audio-waveform',
+    limitAuto:'timer',
+    traceRun:'play',traceReverse:'arrow-up',traceStepped:'stepped',traceUnipolar:'unipolar',
+    wakeWrap:'repeat-2',wakeLifetime:'trophy',wakeEnable:'power',strataDrone:'play'};
   for(const param of builtinControlCatalog[kind]){
-    const {key,name,label=name,initial,min,max,scale,unit,names,front}=param;
+    const {key,name,label=name,initial,min,max,scale,unit,names,front,legacy}=param;
+    if(legacy||key==='pitchOctave'||key==='pitchCents')continue;
     const index=bank?.[2].exec(key)?.[1];
-    const show=m=>visible(key,m)&&(!index||index===selector.value);
+    const parameterKey=index?key.slice(0,-index.length):key;
+    const show=m=>visible(key,m)&&(!index||index===selector.value)&&(effect?.visible(key,m)??true);
     const add=(host,control,caption=label)=>{
       if(key==='arpRate'||key==='arpInterval')return beatField(host,key,caption,initial,show);
       if(key==='arpRepeats')choice(host,key,caption,Array.from({length:max+1},(_,i)=>[i,i?String(i):'Infinite']),initial,Number,show);
-      else if(names)choice(host,key,caption,names.map((text,i)=>[i+min,text]),initial,Number,show);
+      else if(names)choice(host,key,caption,names.map((text,i)=>[i+min,key==='classicMeter'&&i===0?'GR':text]),initial,Number,show);
       else if(scale==='toggle'){
-        const b=action(caption,()=>save(key,!current()?.[key],b));b.dataset.param=key;host.append(b);
+        const glyph=toggleIcons[parameterKey];
+        const toggle=()=>save(key,!current()?.[key],b);
+        const b=glyph?button(label,glyph,toggle):action(caption,toggle);
+        b.dataset.param=key;host.append(b);
         if(caption!==label){b.title=label;b.setAttribute('aria-label',label);}
         bindParameterReset(b,()=>save(key,!!initial,b));
-        refresh.push(m=>{b.hidden=!show(m);b.setAttribute('aria-pressed',String(!!m[key]));});
+        refresh.push(m=>{
+          const pressed=!!m[key];
+          b.hidden=!show(m);b.setAttribute('aria-pressed',String(pressed));
+          if(glyph==='play')paintIcon(b.firstElementChild,pressed?'pause':'play');
+        });
       }else{
         const factor=unit==='%'?100:1;
-        numeric(host,{key,label:caption,unit,min:min*factor,max:max*factor,initial:initial*factor,scale:factor,
+        numeric(host,{key,label:effect?label:caption,caption,unit,min:min*factor,max:max*factor,initial:initial*factor,scale:factor,
           log:scale==='log',step:scale==='integer'?1:'any'},control,show);
       }
     };
     if(arp){arp.control(param,add);continue;}
+    if(effect){effect.control(param,add);continue;}
     const discrete=names||scale==='toggle';
     if(front||key==='roomHumidity'||key==='roomMove'){
       add(discrete?options:knobs,true);continue;
@@ -71,31 +88,45 @@ function createPatchModulePanel({initial,element,scope,options,knobs,save,curren
     const fader=/^(room(SourceLeft|SourceRight|Listener)[XYZ]|crystal[XYZ]|(string|strata)OutputDb|loomLevel\d|bandLevel\d)$/.test(key);
     const number=/Root$|Seed$/.test(key);
     const style=discrete||number?'nodeFields':fader?'nodeFaders':'nodeDials';
-    const host=group(style+(index?' bankControls':''));
+    const besideSelector=['traceStepped','traceUnipolar','wakeStyle','wakeDivision','wakeEnable'].includes(parameterKey);
+    const host=group(besideSelector?'nodeFields bankSelector':style+(index?' bankControls':''));
     add(host,fader?'fader':!number,caption);
+    if(parameterKey==='wakeDivision')host.querySelector('[data-param="wakeEnable'+index+'"]').before(host.lastElementChild);
   }
   for(const banked of [false,true])for(const [style,host] of groups){
     if(style.includes('bank')===banked)element.append(host);
   }
   const strike=(trig,velocity=1)=>request('strikePatchModule',{id,port:trig,velocity});
-  const play=(caption,index)=>{
-    const b=action(caption,()=>strike(index));options.append(b);return b;
+  const audition=label=>{
+    const control=button(label,'play',()=>strike(0));
+    control.type='button';
+    return control;
   };
-  if(kind==='crystal'){
-    const reroll=action('Re-roll Repeat Pitches',()=>save('crystalRepeatSeed',
-      newCrystalRepeatSeed(current()?.crystalRepeatSeed),reroll));
-    detail.append(reroll);
-    refresh.push(m=>{reroll.hidden=m.crystalRepeatPitch!==8;});
-  }
-  const display={
+  const reset=()=>{
+    const control=button('Reset','refresh-cw',()=>strike(1));
+    control.type='button';
+    options.append(control);
+  };
+  if(effect?.trigger)options.append(audition(effect.trigger));
+  if(kind==='ametista')options.append(options.querySelector('[data-param=amFreeze]'));
+  const display=effect?.display??{
     arpeggiator:()=>arp,
     harmonicBand:()=>harmonicBandView(scope,save),
-    crystal:()=>{play('Ping',0);return crystalModuleView(scope,id);},
+    crystal:()=>{
+      const pitch=options.querySelector('select[data-param=crystalRepeatPitch]').parentElement;
+      const row=el('div','','crystalPitchRow');
+      const reroll=button('Re-roll Repeat Pitches','dice-5',()=>save('crystalRepeatSeed',
+        newCrystalRepeatSeed(current()?.crystalRepeatSeed),reroll));
+      reroll.type='button';
+      pitch.replaceWith(row);row.append(pitch,reroll,audition('Ping'));
+      refresh.push(m=>{reroll.hidden=m.crystalRepeatPitch!==8;});
+      return crystalModuleView(scope,id);
+    },
     cistern:()=>roomModuleView(scope,id),
-    loom:()=>{play('Strum',0);return stringModuleView(scope,strike,false,save,current);},
-    slide:()=>{play('Pick',0);return stringModuleView(scope,strike,true,save,current);},
-    paperTrace:()=>{play('Reset',1);return traceModuleView(scope,options,detail,id,mirrored,selector);},
-    wake:()=>{play('Reset',1);return wakeModuleView(scope,strike);},
+    loom:()=>{options.append(audition('Strum'));return stringModuleView(scope,strike,false,save,current);},
+    slide:()=>{options.append(audition('Pick'));return stringModuleView(scope,strike,true,save,current);},
+    paperTrace:()=>{reset();return traceModuleView(scope,options,id,mirrored,selector);},
+    wake:()=>{reset();return wakeModuleView(scope,strike);},
     strata:()=>strataModuleView(scope,options,detail,id)
   }[kind]();
   if(detail.childElementCount)element.append(detail);
@@ -103,6 +134,232 @@ function createPatchModulePanel({initial,element,scope,options,knobs,save,curren
     update(m){for(const set of refresh)set(m);display.update?.(m);},
     showActivity(m,status){if(status.patchModule)display.paint(m,status.patchModule);}
   };
+}
+
+function classicEffectPanel(kind,element,scope,options,knobs,refresh){
+  const ott=kind==='ott',eq=kind==='eqp1a',limiter=kind==='limiter';
+  if(!ott&&!eq&&!limiter&&!['fet76','opto2a','gBus','el8'].includes(kind))return null;
+  element.classList.add('effectModulePanel','classicEffectPanel');
+  let selector,detector,audio,bandDials;
+  const bandOf=key=>/^ott(Low|Mid|High)(?:Gain|Threshold)$/.exec(key)?.[1];
+  if(ott){
+    const row=el('div','','nodeControls classicDetail');
+    selector=selectField(row,'Band');
+    for(const band of ['Low','Mid','High'])selector.append(new Option(band,band));
+    selector.onchange=refresh;
+    bandDials=el('div','','modKnobs classicBandDials');
+    knobs.after(row,bandDials);
+  }
+  if(kind==='el8'){
+    const row=el('div','','nodeControls classicDetail');
+    const switches=label=>{
+      const host=el('div','','classicSwitches');
+      host.append(el('span',label));row.append(host);return host;
+    };
+    detector=switches('Detector');audio=switches('Audio');
+    knobs.after(row);
+  }
+  function control({key,scale,names,label},add){
+    if(ott&&bandOf(key))add(bandDials,key.endsWith('Gain')?'fader':true,key.endsWith('Gain')?'Gain':'Threshold');
+    else if(/^el8Detector/.test(key))add(detector,true);
+    else if(key==='el8AudioHp')add(audio,true);
+    else if(names||scale==='toggle')add(options,true);
+    else add(knobs,true,({optoEmphasis:'Emphasis',optoPeak:'Peak Red.',busSideHp:'SC HP'})[key]??label);
+  }
+  return {control,visible(key,m){
+    if(limiter&&key==='limitRelease')return !m.limitAuto;
+    return !ott||!bandOf(key)||bandOf(key)===selector.value;
+  },display:ott?ottGainDisplay(scope):eq?passiveResponseDisplay(scope):classicMeterDisplay(scope,limiter)};
+}
+
+function classicMeterDisplay(scope,limiter=false){
+  const svg=moduleGraph(scope,limiter?'Limiter gain reduction and output peak':'Compressor gain reduction and levels',limiter?90:68);
+  facePart(svg,'rect',{x:13,y:33,width:254,height:8,rx:2,class:'classicMeterLane'});
+  const fill=facePart(svg,'rect',{x:13,y:33,width:0,height:8,rx:2,class:'classicMeterFill'});
+  const name=graphText(svg,13,19,'Gain Reduction','graphKey');
+  const reading=graphText(svg,267,19,'0.0 dB','graphReading','end');
+  const marks=Array.from({length:5},(_,i)=>{
+    const at=13+254*i/4;
+    faceLine(svg,at,43,at,48,'graphGrid');
+    return graphText(svg,at,60,'','graphLabel',i===0?'start':i===4?'end':'middle');
+  });
+  const output=limiter?graphText(svg,267,81,'','graphReading','end'):null;
+  if(limiter)graphText(svg,13,81,'Output Peak','graphKey');
+  let latest;
+  function draw(mode){
+    const value=latest?.[mode]??(mode?-96:0);
+    const ratio=bounded(mode?(value+48)/48:value/28,0,1);
+    fill.setAttribute('width',254*ratio);
+    name.textContent=['Gain Reduction','Input','Output'][mode];
+    reading.textContent=mode&&value<=-96?'':currentText(mode?value:-value)+(mode?' dBFS':' dB');
+    const scale=mode?['−48','−36','−24','−12','0']:['0','−7','−14','−21','−28'];
+    marks.forEach((mark,i)=>mark.textContent=scale[i]);
+    if(output)output.textContent=latest?.[2]>-96?currentText(latest[2])+' dBFS':'';
+  }
+  draw(0);
+  return {update(m){draw(m.classicMeter??0);},paint(m,r){latest=r.data;draw(m.classicMeter??0);}};
+}
+
+function ottGainDisplay(scope){
+  const svg=moduleGraph(scope,'Low, mid and high band gain change',100);
+  const rows=['Low','Mid','High'].map((band,i)=>{
+    const at=19+i*29;
+    graphText(svg,12,at+3,band,'graphKey');
+    facePart(svg,'rect',{x:54,y:at-5,width:162,height:10,rx:2,class:'classicMeterLane'});
+    const fill=facePart(svg,'rect',{x:135,y:at-5,width:0,height:10,rx:2,class:'classicMeterFill'});
+    faceLine(svg,135,at-7,135,at+7,'graphAxis');
+    const readout=graphText(svg,267,at+3,'0.0 dB','graphReading','end');
+    return {fill,readout};
+  });
+  return {paint(m,r){
+    rows.forEach(({fill,readout},i)=>{
+      const change=r.data[i]??0,width=81*bounded(Math.abs(change)/24,0,1);
+      fill.setAttribute('x',change<0?135-width:135);
+      fill.setAttribute('width',width);
+      readout.textContent=(change>0?'+':'')+currentText(change)+' dB';
+    });
+  }};
+}
+
+function passiveResponseDisplay(scope){
+  const svg=moduleGraph(scope,'Passive equalizer frequency response',104);
+  const y=db=>49-1.8*bounded(db,-22,22);
+  for(const level of [18,0,-18]){
+    faceLine(svg,35,y(level),268,y(level),level===0?'graphAxis':'graphGrid');
+    graphText(svg,29,y(level)+3,String(level),'graphLabel','end');
+  }
+  for(const [x,label] of [[35,'20 Hz'],[89,'100'],[167,'1k'],[245,'10k']]){
+    faceLine(svg,x,14,x,86,'graphGrid');
+    graphText(svg,x,99,label,'graphLabel','middle');
+  }
+  const curve=modulePath(svg,'moduleTrace');
+  curve.setAttribute('d','M35 49 H268');
+  return {paint(m,r){
+    if(r.data.length>1)curve.setAttribute('d',pathPoints(r.data.map((level,i)=>[35+233*i/(r.data.length-1),y(level)])));
+  }};
+}
+
+function effectModulePanel(kind,element,scope,options,knobs,refresh){
+  const texture=['clouds','typhoon','mesoTyphoon'].includes(kind);
+  const spectral=kind==='spectralCompressor';
+  if(!texture&&!spectral&&kind!=='ametista')return null;
+  element.classList.add('effectModulePanel',texture?'textureModulePanel':spectral?'spectralModulePanel':'ametistaModulePanel');
+  const details=el('div','','modKnobs effectDetails');
+  const faders=el('div','','nodeControls textureFaders');
+  const repeatOptions=kind==='typhoon'?el('div','','nodeControls nodeFields textureRepeatOptions'):null;
+  let section;
+  if(texture){
+    knobs.before(faders);
+    if(repeatOptions)knobs.after(repeatOptions);
+  }
+  else{
+    const row=el('div','','nodeControls nodeFields effectSections');
+    knobs.after(row,details);
+    section=selectField(row,'Controls');
+    const pages=spectral?['Threshold Curve','Knees & Limits']:['Space','Chimes'];
+    for(const page of pages)section.append(new Option(page,page));
+    section.onchange=refresh;
+  }
+  const baseSliders=['texturePosition','textureDensity','textureSize','textureShape'];
+  const extraFaders=new Set(['textureOliverbDecay','textureOliverbSize','textureOliverbDamping',
+    'textureRepeat','textureRepeatSize','mesoPreDecay','mesoPostDecay',
+    'mesoFuzz','mesoTone','mesoAttack','mesoDecay','mesoSustain','mesoRelease']);
+  const oliverb=new Set(['texturePosition','texturePitch','textureMix','textureFeedback','textureReverb']);
+  const main=new Set(spectral?['specThreshold','specDown','specUp','specAttack','specRelease','specMix','specGain']
+    :['amMix','amShimmer','amSize','amDecay','amPreDelay']);
+  function visible(key,m){
+    if(spectral){
+      if(['specCenter','specSlope','specCurve'].includes(key))return section.value==='Threshold Curve'&&m.specMode!==1;
+      if(/^spec(?:DownKnee|UpKnee|RollOff|UpLimit)$/.test(key))return section.value==='Knees & Limits';
+      return true;
+    }
+    if(!texture){
+      if(key.startsWith('amChime')||key==='amOctave')return section.value==='Chimes';
+      return !['amTone','amSwell','amMotion','amDensity','amWidth'].includes(key)||section.value==='Space';
+    }
+    const mode=m.textureMode,meso=kind==='mesoTyphoon';
+    if(key==='textureMode')return true;
+    if(key==='textureQuality'||key==='textureFreeze')return !meso||mode<6;
+    if(key.startsWith('meso')){
+      if(/^meso(?:Pre|Post|Fuzz|Tone|Feedback|ModDepth)/.test(key))return mode===6;
+      if(/^meso(?:Attack|Decay|Sustain|Release)$/.test(key))return mode>=7;
+      return mode===7;
+    }
+    if(key.startsWith('textureOliverb'))return mode===4;
+    if(key.startsWith('textureRepeat'))return mode===6;
+    if(key==='texturePitch'&&meso&&mode===7)return true;
+    if(meso&&mode>=6)return false;
+    if(mode===4)return oliverb.has(key);
+    if(kind==='typhoon'&&mode===6)return key==='texturePitch';
+    return true;
+  }
+  function control({key,label,names,scale},add){
+    if(texture){
+      if(names&&key.startsWith('textureRepeat'))add(repeatOptions,true);
+      else if(names||scale==='toggle')add(options,true);
+      else if(baseSliders.includes(key)||extraFaders.has(key))add(faders,'verticalFader');
+      else add(knobs,true);
+    }else if(key==='amOctave')add(details,true);
+    else if(names||scale==='toggle')add(options,true);
+    else add(main.has(key)?knobs:details,true,({specDown:'Down',specUp:'Up'})[key]??label);
+  }
+  const display=spectral?spectralDynamicsView(scope):effectSignalView(scope,kind);
+  return {control,visible,display,trigger:texture?'Trigger':null};
+}
+
+function effectSignalView(scope,kind){
+  const svg=moduleGraph(scope,'Effect output and freeze state',78);
+  const trace=modulePath(svg,'moduleTrace');
+  for(const y of [24,39,54])faceLine(svg,7,y,273,y,'graphGrid');
+  const status=graphText(svg,10,70,'','graphKey');
+  const peak=graphText(svg,270,70,'','graphReading','end');
+  function update(m){
+    const frozen=m.textureFreeze||m.amFreeze;
+    status.textContent=frozen?(kind==='ametista'?'Crystallized':'Frozen'):'';
+  }
+  return {update,paint(m,r){
+    const points=r.data.map((v,i)=>[8+264*i/Math.max(1,r.data.length-1),39-28*Math.max(-1,Math.min(1,v))]);
+    trace.setAttribute('d',pathPoints(points));
+    status.textContent=r.position>.5?(kind==='ametista'?'Crystallized':'Frozen'):'';
+    peak.textContent=r.level>0?currentText(Math.max(-96,20*Math.log10(r.level)))+' dBFS':'';
+  }};
+}
+
+function spectralDynamicsView(scope){
+  const svg=moduleGraph(scope,'Spectral level, threshold and gain change',112);
+  const mapDb=db=>42-(Math.max(-96,Math.min(12,db))+42)*.57;
+  for(const [db,label] of [[0,'0'],[-36,'−36'],[-72,'−72']]){
+    const y=mapDb(db);
+    faceLine(svg,32,y,270,y,'graphGrid');
+    graphText(svg,26,y+3,label,'graphLabel','end');
+  }
+  for(const [x,label] of [[32,'20 Hz'],[87,'100'],[166,'1k'],[245,'10k']]){
+    faceLine(svg,x,11,x,88,'graphGrid');
+    graphText(svg,x,104,label,'graphLabel','middle');
+  }
+  const input=modulePath(svg,'moduleTrace');
+  const threshold=modulePath(svg,'moduleGuide');
+  faceLine(svg,32,82,270,82,'graphGrid');
+  const gain=modulePath(svg,'moduleTrace dynamicsGain');
+  const status=graphText(svg,270,12,'','graphReading','end');
+  function update(m){
+    if(m.specMode===1){threshold.setAttribute('d','');return;}
+    const points=Array.from({length:48},(_,i)=>{
+      const x=i/47,octave=Math.log2(20*1000**x/m.specCenter);
+      return [32+238*x,mapDb(m.specThreshold+m.specSlope*octave+m.specCurve*octave*octave)];
+    });
+    threshold.setAttribute('d',pathPoints(points));
+  }
+  return {update,paint(m,r){
+    const count=Math.floor(r.data.length/3);
+    if(!count){update(m);return;}
+    for(const [index,path] of [input,threshold,gain].entries()){
+      const points=r.data.slice(index*count,(index+1)*count)
+        .map((db,i)=>[32+238*i/Math.max(1,count-1),index<2?mapDb(db):82-.33*Math.max(-30,Math.min(24,db))]);
+      path.setAttribute('d',pathPoints(points));
+    }
+    status.textContent=r.mode&&!r.position?'Sidechain unconnected':r.level>0?currentText(r.level)+' dB GR':'';
+  }};
 }
 
 function arpeggiatorView(element,scope,options,knobs,save,current){
@@ -456,7 +713,7 @@ function stringModuleView(scope,strike,slide,save,current){
   }};
 }
 
-function traceModuleView(scope,options,detail,id,mirrored,selector){
+function traceModuleView(scope,options,id,mirrored,selector){
   const svg=moduleGraph(scope,'Draw four modulation lanes with the pointer',206),lanes=[];
   const left=30,right=268,top=7,height=44,span=right-left,bottom=top+4*height,range=18;
   for(const amount of [0,.25,.5,.75,1]){
@@ -482,10 +739,10 @@ function traceModuleView(scope,options,detail,id,mirrored,selector){
   facePart(playhead,'path',{d:'M-3 7H3L0 11Z',class:'paperHeadCap'});
   const preview=modulePath(svg,'paperPreview');
   svg.classList.add('editableMonitor');
-  const erase=action('Erase',()=>{erasing=!erasing;erase.setAttribute('aria-pressed',String(erasing));});
-  erase.setAttribute('aria-pressed','false');options.append(erase);
-  const clear=action('Clear Lane',()=>draw(Number(selector.value)-1,[{x:0,y:0}],-2));
-  detail.append(clear);
+  const erase=button('Erase','eraser',()=>{erasing=!erasing;erase.setAttribute('aria-pressed',String(erasing));});
+  erase.type='button';erase.setAttribute('aria-pressed','false');options.append(erase);
+  const clear=button('Clear Lane','trash-2',()=>draw(Number(selector.value)-1,[{x:0,y:0}],-2));
+  clear.type='button';selector.closest('.bankSelector').append(clear);
   function draw(index,points,pressure){
     return queueGraphEdit(async session=>{
       const patch=await request('drawPatchModule',{id,lane:index,stroke:points,pressure});
@@ -621,7 +878,8 @@ function strataModuleView(scope,options,detail,id){
   const wave=modulePath(svg,'moduleTrace');
   const picker=el('input');picker.type='file';picker.accept='.wav,audio/wav';picker.multiple=true;picker.hidden=true;
   const load=button('Load Wavetable','folder-open',()=>picker.click());
-  options.append(load,picker);
+  const tableActions=el('div','','strataTableActions');
+  options.append(tableActions,picker);
   const frameSize=selectField(detail,'WAV Frame Size');
   for(const [v,n] of [[0,'Auto'],...[64,128,256,512,1024,2048,4096,8192].map(n=>[n,String(n)])])frameSize.append(new Option(n,String(v)));
   const square=el('input');square.type='checkbox';
@@ -648,16 +906,14 @@ function strataModuleView(scope,options,detail,id){
     }
     return editInspector(p=>{const m=modById(id,p);if(!m)return false;m.strataWave=table;},{field:load});
   });
-  const remove=action('Use Factory Table',()=>editInspector(p=>{delete modById(id,p).strataWave;},{field:remove}));
-  options.append(remove);
-  const clear=action('Clear Waypoints',()=>editInspector(p=>{modById(id,p).strataPath=[];},{field:clear}));
-  detail.append(clear);
-  const add=action('Add Waypoint',()=>editInspector(p=>{
+  const remove=button('Use Factory Table','refresh-cw',()=>editInspector(p=>{delete modById(id,p).strataWave;},{field:remove}));
+  const clear=button('Clear Waypoints','trash-2',()=>editInspector(p=>{modById(id,p).strataPath=[];},{field:clear}));
+  const add=button('Add Waypoint','plus',()=>editInspector(p=>{
     const m=modById(id,p),points=m.strataPath??=[];
     if(points.length>=16)return false;
     points.push({x:m.strataX,y:m.strataY,z:m.strataZ});
   },{field:add}));
-  detail.append(add);
+  clear.type=add.type='button';tableActions.append(load,remove,clear,add);
   let dims=[0,0,0],route='';
   svg.classList.add('editableMonitor');
   function value({x,y}){

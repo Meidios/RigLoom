@@ -135,12 +135,12 @@ void verifyClock(double rate,const var& model,Chain& chain,const String& encoded
     Chain timed;timed.prepare(rate,64);timed.importImage("Stripes.png",encoded);timed.editPatch(resetModel);
     AudioBuffer<float> block(2,64);block.clear();timed.process(block);
     const auto before=timed.graphStatus(false)["levels"]["image"]["imageScanner"];
-    MidiBuffer midi;midi.addEvent(MidiMessage::noteOn(1,60,(uint8_t)120),63);
-    timed.process(block,nullptr,false,&midi);
+    BlockPlayHead start;start.position.setIsPlaying(true);
+    AudioBuffer<float> onset(2,1);onset.clear();timed.process(onset,&start);
     const auto after=timed.graphStatus(false)["levels"]["image"]["imageScanner"];
     require((double)before["x"]>(double)after["x"] && (double)before["y"]>(double)after["y"]
         && std::abs((double)after["x"]-(.5+255*.3)/256)<1.e-9
-        && std::abs((double)after["y"]-(.5+15*.4)/16)<1.e-9,"Trigger resets both scan axes at its precise sample.");
+        && std::abs((double)after["y"]-(.5+15*.4)/16)<1.e-9,"Trigger resets both scan axes on the first playing sample.");
 }
 
 void verifySpatialFiltering() {

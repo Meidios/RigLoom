@@ -70,6 +70,7 @@ function panelVisibilityField(parent,item,key='showName'){
   bindParameterReset(check,()=>{if(check.checked!==showValue){check.checked=showValue;return check.onchange();}});
 }
 
+let refreshPanelColorTheme=null;
 function panelColorField(parent,item){
   const field=el('fieldset','','panelColors'),row=el('div','','colorSwatches'),custom=el('div','','customColor');
   field.append(el('legend','Color'),row,custom);parent.append(field);
@@ -80,29 +81,52 @@ function panelColorField(parent,item){
   const isMeter=!!analyzerTypes[item.kind]||item.kind==='modulationScope';
   const defaultToken=isPanelText(item)?'--ink':isMeter?'--wireMod':item.type==='vector'?'--wireAudio':'--link';
   const presets=[[isPanelText(item)?'Default text color':isMeter?'Default teal':item.type==='vector'?'Default amber':'Default blue',''],['Green','#3CA678'],['Amber','#C68B37'],['Purple','#A77AD1'],['Coral','#CF746B'],['Cyan','#339CA8']];
+  const graphitePresets=[['Follow theme','sectionPlate'],['Orange','routingAudio'],['Cyan','routingMidi'],
+    ['Blue','routingGate'],['Acid green','routingMod'],['Magenta','routingControl']];
+  let colorEdit=0;
   function select(color,fromHex=false){
     if(!fromHex)hex.value=color;
-    picker.value=color||getComputedStyle(document.body).getPropertyValue(defaultToken).trim()||'#A8DDFD';
+    const token=item.type==='vector'&&document.body.dataset.skin==='graphite'?'--buttonActive':defaultToken;
+    picker.value=color||getComputedStyle(document.body).getPropertyValue(token).trim()||'#A8DDFD';
     for(const b of row.children)b.setAttribute('aria-pressed',String(b.dataset.color===color));
   }
   function change(color,fromHex=false){
+    const edit=++colorEdit;
     select(color,fromHex);
     return editInspector(p=>{
       const target=panelItem(p,item.id);
       if((target.color??'').toUpperCase()===color)return false;
       if(color)target.color=color;else delete target.color;
-    },{field});
+    },{field,applied:()=>{
+      if(edit===colorEdit&&field.isConnected)selectCurrent(fromHex||document.activeElement===hex);
+    }});
   }
-  for(const [name,color] of presets){
-    const b=el('button');b.type='button';b.title=name;b.setAttribute('aria-label',name);b.dataset.color=color;
-    b.style.setProperty('--swatch',color||'var('+defaultToken+')');b.onclick=act(()=>change(color));row.append(b);
+  function selectCurrent(fromHex){
+    const current=panelItem(state.patch,item.id)??item;
+    select((current.color??'').toUpperCase(),fromHex);
   }
+  const buttons=presets.map(()=>{
+    const button=el('button');button.type='button';
+    button.onclick=act(()=>change(button.dataset.color));row.append(button);
+    return button;
+  });
+  refreshPanelColorTheme=()=>{
+    const graphite=document.body.dataset.skin==='graphite', theme=getComputedStyle(document.body);
+    buttons.forEach((button,index)=>{
+      const [name,value]=(graphite?graphitePresets:presets)[index];
+      const swatch=graphite?theme.getPropertyValue('--'+value).trim().toUpperCase():value;
+      button.title=name;button.setAttribute('aria-label',name);
+      button.dataset.color=index===0?'':swatch;
+      button.style.setProperty('--swatch',swatch||'var('+defaultToken+')');
+    });
+    selectCurrent(document.activeElement===hex);
+  };
   picker.oninput=picker.onchange=act(()=>change(picker.value.toUpperCase()));
   liveField(hex,()=>{
     const color=hex.value.trim().toUpperCase();
     return !color||/^#[0-9A-F]{6}$/.test(color)?color:null;
   },color=>change(color,true),()=>(panelItem(state.patch,item.id)?.color??'').toUpperCase(),'Enter a six-digit hex color such as #3CA678.');
-  select((item.color??'').toUpperCase());
+  refreshPanelColorTheme();
 }
 
 function initControlShelf(){
@@ -117,7 +141,7 @@ function initControlShelf(){
       const tile=el('button','','presetTile');
       tile.type='button';tile.draggable=true;tile.dataset.preset=preset.key;
       if(preset.type==='sharingan'){
-        tile.append(icon('square-stack'),el('span','Sharingan'));tile.title='Mirror a Routing component';tile.setAttribute('aria-label','Add Sharingan');
+        tile.append(icon('square-stack'),el('span',preset.title,'presetCaption'));tile.title='Mirror a Routing component';tile.setAttribute('aria-label','Add Sharingan');
       }else if(preset.type==='text'){
         const preview=el('span',preset.title,'textPreview '+preset.kind+'Preview');
         tile.append(preview);tile.title='Add '+preset.title;tile.setAttribute('aria-label',tile.title);
@@ -128,14 +152,14 @@ function initControlShelf(){
       }else if(preset.channels){
         const preview=el('div','','channelPreview');
         for(let i=0;i<preset.channels;i++)preview.append(makeSurfaceFace(preset).element);
-        tile.append(preview,el('span',preset.title,'vectorPresetName'));
+        tile.append(preview,el('span',preset.title,'vectorPresetName presetCaption'));
         tile.title='Add '+preset.title;tile.setAttribute('aria-label',tile.title);
       }else if(type==='vector'){
         tile.title='Add '+preset.title;tile.setAttribute('aria-label',tile.title);
         const preview={...preset,value:35,y:40};
-        tile.append(makeVectorFace(preview).element,el('span',preset.title,'vectorPresetName'));
+        tile.append(makeVectorFace(preview).element,el('span',preset.title,'vectorPresetName presetCaption'));
       }else if(preset.type==='panelWidget'){
-        tile.classList.add('panelWidgetPreset');tile.append(makePanelWidgetPreview(preset.kind),el('span',preset.title));
+        tile.classList.add('panelWidgetPreset');tile.append(makePanelWidgetPreview(preset.kind),el('span',preset.title,'presetCaption'));
         tile.title='Add '+preset.title;tile.setAttribute('aria-label',tile.title);
       }else if(preset.type==='analyzer'){
         const face=analysisFace(preset);
@@ -147,6 +171,10 @@ function initControlShelf(){
           :preset.min+'% – '+(preset.min<0?'+':'')+preset.max+'%';
         tile.title=preset.title+' · '+detail;tile.setAttribute('aria-label','Add '+tile.title);
         tile.append(makeSurfaceFace(preset).element);
+      }
+      if(type!=='meter'&&!tile.querySelector('.presetCaption')){
+        const caption=el('span',preset.title,'presetCaption graphitePresetCaption');
+        caption.setAttribute('aria-hidden','true');tile.append(caption);
       }
       tile.title+=' · Double-click to add';
       bindShelfActivation(tile,()=>addSurfacePreset(preset));
@@ -322,7 +350,7 @@ function bindVerticalDrag(target,range,change,mode,settle){
   target.addEventListener('pointerdown',e=>{
     if(e.button!==0||!e.isPrimary||target.disabled||target.readOnly)return;
     const model=range(),{value:initial,min,max}=model;
-    const step=e.shiftKey?(model.fineStep??model.step):model.step;
+    const step=model.continuousDrag?0:e.shiftKey?(model.fineStep??model.step):model.step;
     if(!Number.isFinite(initial)||!(max>min))return;
     if(!textEntry){e.preventDefault();target.focus({preventScroll:true});}
     const canvas=mode??(target.closest('.graphWorld')?'map':null);
@@ -367,7 +395,7 @@ function makeSurfaceFace(c,change,mode='panel'){
   svg.panelPaint=surfacePaint(c);
   if(mode==='map')svg.panelPaint.relief=0;
   const draw=c.type==='slider'?drawFader:c.type==='knob'?drawKnob:drawButton;
-  let paint=draw(svg,c),input,observer,lastValue=c.value,lastMeter=null;
+  let paint=draw(svg,c),input,observer,lastValue=c.value,lastMeter=null,lastPeak=0;
   if(change){
     input=el(c.type==='slider'?'input':'button','','faceInput');
     input.setAttribute('aria-label',c.name);
@@ -407,8 +435,9 @@ function makeSurfaceFace(c,change,mode='panel'){
         Object.assign(input.style,vertical?{left:(t.x-15)+'px',top:(t.y-t.length)+'px',width:'30px',height:t.length+'px'}
           :{left:t.x+'px',top:Math.max(0,t.y-14)+'px',width:t.length+'px',height:Math.min(28,h)+'px'});
       }
-      display(lastValue);
+      paint((lastValue-c.min)/(c.max-c.min));
       paint.meter?.(lastMeter);
+      paint.peak?.(lastPeak);
     });
     observer.observe(face);
   }
@@ -417,5 +446,9 @@ function makeSurfaceFace(c,change,mode='panel'){
     if(reading?.value===lastMeter?.value && reading?.low===lastMeter?.low && reading?.high===lastMeter?.high)return;
     lastMeter=reading;paint.meter?.(reading);
   }
-  return {element:face,display,meter,disconnect:()=>observer?.disconnect()};
+  function peak(value){
+    if(value===lastPeak)return;
+    lastPeak=value;paint.peak?.(value);
+  }
+  return {element:face,display,meter,peak,disconnect:()=>observer?.disconnect()};
 }

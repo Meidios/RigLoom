@@ -31,10 +31,11 @@ public:
         trigger.setLookAndFeel(nullptr);
     }
 
-    void applyTheme(bool dark) {
-        useRelief = dark;
-        trigger.setLookAndFeel(dark ? &artwork : nullptr);
-        trigger.setColour(TextButton::buttonColourId, artwork.colour("accent"));
+    void applyTheme() {
+        useRelief = artwork.theme.hasProperty("surfaceBase");
+        trigger.setLookAndFeel(&artwork);
+        trigger.setColour(TextButton::buttonColourId, artwork.theme.hasProperty("buttonActive")
+            ? artwork.colour("buttonActive") : artwork.colour("primary","accent"));
         const auto svg = String::fromUTF8(BinaryData::save_svg, BinaryData::save_svgSize);
         const auto icon = artwork.drawing(svg.replace("currentColor", "#10161a"));
         trigger.setImages(icon.get());

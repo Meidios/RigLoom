@@ -39,15 +39,11 @@ const modNumbers={
   inputGainDb:{label:'Gain',unit:'dB',min:-24,max:24,initial:0,hint:'Input Gain · Drive the input harder for more saturation'},
   sampleGain:{key:'gainDb',label:'Gain',unit:'dB',min:-60,max:24,initial:0},
   tune:{label:'Tune',unit:'st',min:-48,max:48,initial:0},
-  oscCoarse:{key:'tune',label:'Coarse',unit:'st',min:-48,max:48,initial:0,hint:'Transposes the OSC in semitones'},
-  fineTune:{label:'Tune',unit:'ct',min:-100,max:100,initial:0,hint:'Fine-tunes the overall pitch. Hold Shift while dragging the knob or pressing an arrow key for 0.1 ct steps.'},
   detune:{label:'Detune',unit:'ct',min:0,max:20,initial:4,hint:'Detunes the second oscillator relative to the main oscillator'},
   pulseWidth:{label:'Pulse Width',unit:'%',min:5,max:95,scale:100,initial:42,hint:'Sets the pulse duty cycle. Map an LFO to Pulse Width for PWM.'},
   sub:{label:'Sub',unit:'%',min:0,max:100,scale:100,initial:22,hint:'Level of the triangle sub-oscillator one octave down'},
   warmth:{label:'Warmth',unit:'%',min:0,max:100,scale:100,initial:65,hint:'Adds soft saturation and tames upper harmonics'},
   oscOutput:{key:'outputDb',label:'Output',unit:'dB',min:-60,max:0,initial:-6},
-  macroTune:{label:'Frequency',unit:'st',min:-48,max:48,initial:0,hint:'Transposes the MIDI note or Root Note'},
-  operatorTune:{label:'Tune',unit:'st',min:-12,max:12,initial:0},
   brightness:{label:'Brightness',unit:'%',min:-100,max:100,scale:100,initial:0,hint:'Scales the output of the modulators'},
   feedbackOffset:{label:'Feedback',min:-7,max:7,initial:0,step:1,hint:'Offsets feedback in the selected voice'},
   triggerVelocity:{label:'Trigger Velocity',unit:'%',min:0,max:100,scale:100,initial:100},
@@ -275,9 +271,17 @@ function createModPanel(initial,port,mirrored=false){
   const {id,kind}=initial,spec=modKinds[kind],lfo=spec.group==='LFO',updates=[];
   const controlMeters=new Map(),faces=[];
   const element=el('div','','modPanel'),scope=el('div','','modWave'),options=el('div','','modOptions');
+  scope.classList.toggle('largeModScope',spec.sampler||['Envelopes','LFO','Shaper'].includes(spec.group)||
+    ['trigger','invert','textModulator','osc'].includes(kind));
   const knobs=el('div','','modKnobs');
   element.dataset.kind=kind;element.append(scope,options,knobs);
   const current=()=>modById(id);
+  let loadDroppedAsset;
+  function showPolarityIcon(button,label,channel=''){
+    button.replaceChildren(icon('polarity-invert'),channel);
+    button.classList.add('polarityToggle');
+    button.setAttribute('aria-label',label);
+  }
   let selectedBand=initial.bands?.[0]?.id;
   const activeBand=m=>m?.bands?.find(b=>b.id===selectedBand)??m?.bands?.[0];
   const parameterModel=m=>kind==='eq'?activeBand(m):m;
@@ -401,14 +405,16 @@ function createModPanel(initial,port,mirrored=false){
   }
   function numeric(parent,name,dial,visible=()=>true){
     const number=typeof name==='string'?modNumbers[name]:name;
-    const {key=name,label,unit='',min,max,initial,scale=1,log,step='any',hint}=number;
-    const fader=dial==='fader';
-    const wrap=el('div','',fader?'nodeFader':dial?'modDial':'modNumber'),caption=el('span',label,'modCaption');
+    const {key=name,label,caption=label,unit='',min,max,initial,scale=1,log,step='any',hint}=number;
+    const peakFader=dial==='peakFader',vertical=peakFader||dial==='verticalFader',fader=vertical||dial==='fader';
+    const wrap=el('div','',vertical?'nodeFader verticalFader':fader?'nodeFader':dial?'modDial':'modNumber');
     const entry=el('label','','modValue'),input=el('input');input.type='number';input.step=step;input.min=min;input.max=max;input.dataset.param=key;
     wrap.mappingKey=()=>kind==='eq'?eqParameterKey(activeBand(current())?.id,key):key;
     const accessible=label+(unit?' ('+unit+')':'');input.setAttribute('aria-label',accessible);wrap.title=hint??accessible;
     const suffix=unit?el('span',unit):null;
-    entry.append(input);if(suffix)entry.append(suffix);wrap.append(caption);parent.append(wrap);
+    entry.append(input);if(suffix)entry.append(suffix);
+    if(!peakFader)wrap.append(el('span',caption,'modCaption'));
+    parent.append(wrap);
     const noteName=['rootNote','stringRoot','wakeRoot','strataRoot'].includes(key)?el('span','','sampleNoteName'):null;
     if(noteName)entry.append(noteName);
     const pan=name==='pan';
@@ -417,12 +423,13 @@ function createModPanel(initial,port,mirrored=false){
       entry.classList.add('panValue');panReadout.setAttribute('aria-hidden','true');entry.append(panReadout);
     }
     const start=log?Math.log(min||1):min,end=log?Math.log(max+(min===0?1:0)):max;
-    const signed=fader||pan||['correlation','satFocus','oscCoarse','fineTune','macroTune','operatorTune','brightness','feedbackOffset'].includes(name)
+    const signed=fader||pan||['correlation','satFocus','brightness','feedbackOffset'].includes(name)
       || typeof name==='object'&&min===-max;
     const position=v=>signed?v:log?(Math.log(v+(min===0?1:0))-start)/(end-start):(v-min)/(max-min);
     const physical=t=>log?Math.exp(start+t*(end-start))-(min===0?1:0):min+t*(max-min);
-    const model={type:fader?'slider':'knob',orientation:fader?'horizontal':undefined,name:accessible,min:signed?min:0,max:signed?max:1,value:position(initial)};
-    if(name==='fineTune'){model.step=1;model.fineStep=.1;}
+    const model={type:fader?'slider':'knob',orientation:vertical?'vertical':fader?'horizontal':undefined,
+      audioMeter:peakFader,name:accessible,min:signed?min:0,max:signed?max:1,value:position(initial)};
+    if(number.knobStep!==undefined){model.step=number.knobStep;model.fineStep=number.fineStep;model.continuousDrag=step===1;}
     if(name==='feedbackOffset'){model.step=1;model.fineStep=1;}
     let face,slider,pending=0,lastShown,lastUnit;
     const read=m=>(parameterModel(m)?.[key]??initial/scale)*scale;
@@ -480,7 +487,7 @@ function createModPanel(initial,port,mirrored=false){
           valueText=balance===0?'Center':Math.abs(balance)+' % '+(balance<0?'L':'R');
           panReadout.textContent=valueText;
         }
-        slider.setAttribute('aria-valuenow',typeof name==='object'?format(v):['osc','macroOscillator','operatorFm','imageScanner','delay','reverb','eq','saturator','altWarper','phaseDispersion'].includes(kind)?roundTenth(v):v);slider.setAttribute('aria-valuetext',valueText);lastShown=v;
+        slider.setAttribute('aria-valuenow',typeof name==='object'?format(v):peakFader||['osc','macroOscillator','operatorFm','imageScanner','delay','reverb','eq','saturator','altWarper','phaseDispersion'].includes(kind)?roundTenth(v):v);slider.setAttribute('aria-valuetext',valueText);lastShown=v;
       }
       if(document.activeElement!==input)input.value=fieldText(v);
     }
@@ -499,6 +506,15 @@ function createModPanel(initial,port,mirrored=false){
       controlMeters.set(key,face.meter);
       slider=face.element.querySelector('.faceInput');slider.setAttribute('aria-valuemin',min);slider.setAttribute('aria-valuemax',max);
       if(envelopeTime)slider.setAttribute('aria-label',label);
+      if(peakFader){
+        slider.setAttribute('aria-description','The slot shows the output peak.');
+        let lastAudio=-Infinity;
+        bandView={showActivity(_mod,_reading,rendered,now,ports){
+          if(rendered)lastAudio=now;
+          else if(now-lastAudio<120)return;
+          face.peak(rendered?(ports?.peak??0):0);
+        }};
+      }
       if(fader)faces.push(face);else face.element.querySelector('svg').setAttribute('viewBox','22 8 68 64');
       wrap.append(face.element);
     }
@@ -506,7 +522,7 @@ function createModPanel(initial,port,mirrored=false){
     const limits=frequency?(min<.1?roundTenth(min*1000)+' mHz':frequencyText(min))+' and '+frequencyText(max):min+' and '+max;
     liveField(input,readField,write,()=>fieldText(current()?read(current()):initial),randomRate?'Rate is outside the selected time base range.':accessible+' must be between '+limits+'.',
       {defaultValue:initial,face:slider,format:fieldText,...(dial?{range:()=>model,convert:fromDial}:
-        frequency||name==='fineTune'?{range:()=>({min,max,value:read(current()),step:model.step,fineStep:model.fineStep})}:{value:()=>read(current())})});
+        frequency?{range:()=>({min,max,value:read(current()),step:model.step,fineStep:model.fineStep})}:{value:()=>read(current())})});
     // Keep the unit stable while typing. Enter or blur commits the completed number.
     if(envelopeTime||frequency)input.addEventListener('change',()=>{
       const value=readField();if(value!==null)input.value=fieldText(value);
@@ -543,9 +559,9 @@ function createModPanel(initial,port,mirrored=false){
       output.title=pulse?'Switch to Gate (held high)':'Switch to Trigger (single-sample pulse)';
     });
     options.append(el('span','Mode','triggerCaption'),output);
-    switches(options,'mode','Mode',[['free','Free','Follow the host timeline. MIDI notes are ignored.'],
-      ['retrig','Retrig','Restart on each MIDI Note On, then repeat.'],
-      ['envelope','Envelope','Run one cycle per MIDI Note On and hold the endpoint.']]);
+    switches(options,'mode','Mode',[['free','Free','Follow the host timeline.'],
+      ['retrig','Retrig','Restart when DAW playback starts, then repeat.'],
+      ['envelope','Envelope','Run one cycle when DAW playback starts and hold the endpoint.']]);
     knobs.append(el('span','Rate','triggerCaption'));
     switches(knobs,'unit','Time Base',[['beat','BPM','Sync to the host tempo.'],['hz','Hz','Cycles per second.']]);
     beatField(knobs,'beats','Beat Division',1,m=>m.unit!=='hz');
@@ -557,8 +573,7 @@ function createModPanel(initial,port,mirrored=false){
     toggle.title=dc?'DC Block (2 Hz)':'Anti-aliasing';toggle.setAttribute('aria-label',toggle.title);
     toggle.onclick=act(()=>save(key,!(current()[key]??initial),toggle));
     bindParameterReset(toggle,()=>save(key,initial,toggle));
-    options.append(toggle);updates.push(m=>toggle.setAttribute('aria-pressed',String(m[key]??initial)));
-    if(kind==='transfer')choice(options,'inputRange','Range',[['bipolar','Bipolar'],['clip','Unipolar · Clip'],['reflect','Unipolar · Reflect']],'bipolar');
+    knobs.append(toggle);updates.push(m=>toggle.setAttribute('aria-pressed',String(m[key]??initial)));
   }
   if(kind==='lfo')choice(options,'wave','Waveform',[['sine','Sine'],['triangle','Triangle'],['saw','Sawtooth'],['square','Square']],'sine');
   if(spec.audioTap)updates.push(audioSourceField(options,'Audio Source','listen',p=>modById(id,p),'IN'));
@@ -580,7 +595,15 @@ function createModPanel(initial,port,mirrored=false){
     }
     return name!=='rate'||(!clocked(m)&&m.unit!=='beat');
   };
-  for(const name of spec.knobs)numeric(knobs,name,true,m=>knobVisible(name,m));
+  for(const {key,name,unit,min,max,initial} of builtinControlCatalog[kind]??[]){
+    if(key==='pitchOctave'||key==='pitchCents'){
+      const octave=key==='pitchOctave';
+      numeric(knobs,{key,label:name,unit,min,max,initial,step:octave?1:'any',knobStep:1,fineStep:octave?1:.1,
+        hint:octave?'Transposes the oscillator in octave steps.':'Adjusts pitch in cents. Hold Shift for 0.1 ct steps.'},true);
+    }
+  }
+  for(const name of spec.knobs)numeric(knobs,name,kind==='gain'?'peakFader':true,m=>knobVisible(name,m));
+  if(kind==='transfer')choice(knobs,'inputRange','Range',[['bipolar','Bipolar'],['clip','Unipolar Clip'],['reflect','Unipolar Reflect']],'bipolar');
   if(kind==='sh')numeric(knobs,'seed',false);
   if(kind==='invert'){
     scope.title='Invert modulation polarity';options.remove();knobs.remove();
@@ -597,10 +620,20 @@ function createModPanel(initial,port,mirrored=false){
       bindParameterReset(b,()=>save(key,false,b));parent.append(b);
       updates.push(m=>b.setAttribute('aria-pressed',String(!!m[key])));return b;
     }
-    const load=button('Load Sample','folder-open',async()=>{
-      const sample=await request('chooseSample');
-      if(sample)await save('sample',sample,load);
-    });
+    async function loadSample(source){
+      if(load.disabled)return;
+      const session=state;
+      load.disabled=true;
+      try{
+        const sample=source?await request('importDroppedSample',{filename:source.name},[source]):await request('chooseSample');
+        if(sample&&state===session&&current())await save('sample',sample,source?undefined:load);
+      }finally{load.disabled=false;}
+    }
+    const load=button('Load Sample','folder-open',()=>loadSample());
+    loadDroppedAsset=source=>{
+      if(!/\.(wav|aiff?|flac|ogg)$/i.test(source.name))throw Error('Drop a WAV, AIFF, FLAC or Ogg audio file.');
+      return loadSample(source);
+    };
     const trial=el('button');trial.type='button';trial.append(icon('play'));
     trial.title='Audition';trial.setAttribute('aria-label','Audition');
     bindTrigger(trial,{min:0,max:1},v=>request('modGate',{id,high:!!v}).catch(ex=>notice(ex.message,true)));
@@ -649,7 +682,9 @@ function createModPanel(initial,port,mirrored=false){
       for(const name of ['sampleAttack','sampleDecay','sampleSustain','sampleRelease'])
         numeric(envelope,name,true,m=>name!=='sampleRelease'||m.playback!=='once');
     }else{
-      options.remove();toggle(knobs,'invertPolarity','Invert Polarity','Invert polarity on both channels');
+      options.remove();
+      const invert=toggle(knobs,'invertPolarity','','Invert polarity on both channels');
+      showPolarityIcon(invert,'Invert Polarity');
     }
   }else if(kind==='eq'){
     const selectBand=slot=>{
@@ -752,8 +787,8 @@ function createModPanel(initial,port,mirrored=false){
     const seedRow=el('div','','textSeedRow');
     knobs.after(seedRow);
     numeric(seedRow,'seed',false);
-    function historyButton(label,from,to){
-      const button=action(label,()=>editInspector(p=>{
+    function historyButton(label,iconName,from,to){
+      const control=button(label,iconName,()=>editInspector(p=>{
         const mod=modById(id,p);
         if(!mod)return false;
         const seeds=textSeedStack(mod,from);
@@ -762,13 +797,13 @@ function createModPanel(initial,port,mirrored=false){
         mod.seed=seeds.pop();
         if(seeds.length)mod[from]=seeds;else delete mod[from];
       }));
-      button.type='button';button.title=label+' Seed';button.setAttribute('aria-label',button.title);
-      updates.push(m=>{button.disabled=textSeedStack(m,from).length===0;});
-      return button;
+      control.type='button';
+      updates.push(m=>{control.disabled=textSeedStack(m,from).length===0;});
+      return control;
     }
-    const previous=historyButton('Previous Seed','seedHistory','seedForward');
-    const next=historyButton('Next Seed','seedForward','seedHistory');
-    const shuffle=action('Randomize',()=>editInspector(p=>{
+    const previous=historyButton('Previous Seed','undo-2','seedHistory','seedForward');
+    const next=historyButton('Next Seed','redo-2','seedForward','seedHistory');
+    const shuffle=button('Randomize Seed','dice-5',()=>editInspector(p=>{
       const mod=modById(id,p);
       if(!mod)return false;
       const draw=new Uint32Array(1);
@@ -777,7 +812,7 @@ function createModPanel(initial,port,mirrored=false){
       delete mod.seedForward;
       mod.seed=draw[0]&0x7fffffff;
     }));
-    shuffle.type='button';shuffle.title='Randomize Seed';shuffle.setAttribute('aria-label',shuffle.title);
+    shuffle.type='button';
     seedRow.append(previous,next,shuffle);
     bandView=createTextPanel(scope,options,save,current);
     updates.push(bandView.update);
@@ -832,7 +867,8 @@ function createModPanel(initial,port,mirrored=false){
       return {track,fill};
     });
     function display(model,reading={}){
-      const basePitch=bounded((model.rootNote??60)+(model.macroTune??0),-119,120);
+      const transpose=(model.macroTune??0)+((model.pitchOctave??0)*12+(model.pitchCents??0)/100-(model.pitchReference??0));
+      const basePitch=bounded((model.rootNote??60)+transpose,-119,120);
       const nearest=Math.round(basePitch),notes=['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'];
       const note=reading.note??notes[(nearest%12+12)%12]+(Math.floor(nearest/12)-1);
       const hz=reading.hz??440*Math.pow(2,(basePitch-69)/12);
@@ -855,6 +891,7 @@ function createModPanel(initial,port,mirrored=false){
     numeric(output,'macroRoot',false);numeric(output,'oscOutput','fader');
   }else if(kind==='imageScanner'){
     bandView=createImageScannerPanel(scope,initial,save,current);
+    loadDroppedAsset=bandView.loadImage;
     updates.push(bandView.update);
     choice(options,'imageStep','Pixel Step',[4,8,16,32,64].map(step=>[step,step+' px']),8,Number);
     choice(options,'imageBlend','Blend Mode',[
@@ -874,7 +911,7 @@ function createModPanel(initial,port,mirrored=false){
     updates.push(bandView.bankActions(detail));
   }else if(kind==='scanner'){
     options.remove();knobs.remove();
-    bandView=createScannerPanel(scope,initial,port,save,current,mirrored);
+    bandView=createScannerPanel(scope,initial,save,current);
     updates.push(bandView.update);
   }else if(kind==='altWarper'){
     const modes=[
@@ -914,14 +951,15 @@ function createModPanel(initial,port,mirrored=false){
     scope.remove();
     if(kind==='utility'){
       const bassRow=el('div','','utilityModes');knobs.after(bassRow);
-      for(const [row,key,label,description] of [
-        [options,'invertL','Invert L','Invert left input polarity'],
+      for(const [row,key,label,description,channel] of [
+        [options,'invertL','Invert L','Invert left input polarity','L'],
         [options,'swapLR','Swap L/R','Swap the left and right channels'],
-        [options,'invertR','Invert R','Invert right input polarity'],
+        [options,'invertR','Invert R','Invert right input polarity','R'],
         [bassRow,'mono','Mono','Sum left and right to mono before Pan'],
         [bassRow,'bassMono','Bass Mono','Narrow low frequencies below the crossover to mono']
       ]){
         const button=el('button',label);button.type='button';button.dataset.param=key;button.title=description;
+        if(channel)showPolarityIcon(button,label,channel);
         button.onclick=act(()=>editInspector(p=>{
           const m=modById(id,p);if(!m)return false;m[key]=!m[key];
         },{field:button}));
@@ -998,7 +1036,7 @@ function createModPanel(initial,port,mirrored=false){
     for(const [key,meter] of controlMeters)meter(meters?.[band?eqParameterKey(band.id,key):key]);
     showNodeActivity?.(m,reading,rendered,now,ports);
   }
-  return {element,showActivity,triggerSettings,disconnect(){for(const face of faces)face.disconnect();bandView?.disconnect?.();},update(m){for(const refresh of updates)refresh(m);}};
+  return {element,showActivity,triggerSettings,loadDroppedAsset,disconnect(){for(const face of faces)face.disconnect();bandView?.disconnect?.();},update(m){for(const refresh of updates)refresh(m);}};
 
   function outputFader(host,label,key,audio){
     const scale=audio?1:100,initialValue=audio?0:1;
@@ -1188,8 +1226,8 @@ function createMixerChannels(host,id,audio){
 
 function createModCurve(scope,body,initial){
   const {id,kind}=initial,remap=kind==='curve',transfer=kind==='transfer',warp=kind==='altWarper',shaper=remap||transfer||warp;
-  const bottom=shaper?119:47,span=bottom-5;
-  const svg=facePart(scope,'svg',{viewBox:'0 0 220 '+(bottom+5),preserveAspectRatio:'none',class:'curveEditor'});
+  const height=warp?124:shaper?144:104,bottom=height-5,span=bottom-5;
+  const svg=facePart(scope,'svg',{viewBox:'0 0 220 '+height,preserveAspectRatio:'none',class:'curveEditor'});
   const hint='Double-click to add a point or remove an interior point. Alt-drag up or down on a segment to adjust its Curve, or on a point to adjust adjacent segments.';
   scope.title=hint;svg.setAttribute('aria-label',modKinds[kind].name+' curve editor. '+hint);
   for(const x of [6,58,110,162,214])faceLine(svg,x,5,x,bottom,'traceAxis');

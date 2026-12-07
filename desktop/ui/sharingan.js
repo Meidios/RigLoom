@@ -10,6 +10,7 @@ function createSharingan(card,mirror){
   let panel,fx,face;
   if(initial&&modById(mirror.source)){
     panel=createModPanel(initial,()=>el('span','','mirrorJack'),true);
+    card.loadDroppedAsset=panel.loadDroppedAsset;
     body.dataset.modKind=initial.kind;body.append(panel.element);
   }else if(initial){
     fx=el('div','','mirrorPlugin');face=el('div','','mirrorPluginFace');fx.append(face);body.append(fx);

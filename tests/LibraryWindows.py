@@ -36,7 +36,53 @@ def drop(tile, target):
 def verify(page, work):
     from EditModeWindows import wait_until
     wait_until(lambda: (work / "workspace-ready").exists())
+    verify_search_shortcut(page)
     verify_shelf(page, work, output)
+
+
+def verify_search_shortcut(page):
+    from EditModeWindows import preview_palette
+    viewport = page.context.new_cdp_session(page)
+    search = page.locator("#search")
+    routing = page.locator("#chain")
+    viewport.send("Emulation.setDeviceMetricsOverride", dict(width=1360, height=830, deviceScaleFactor=1, mobile=False))
+    for palette in ("graphite", "dark"):
+        preview_palette(page, palette)
+        routing.press("Control+f")
+        assert search.evaluate("field=>document.activeElement===field")
+    search.fill("QA Format")
+    routing.press("Control+f")
+    assert search.evaluate("field=>field.selectionStart===0&&field.selectionEnd===field.value.length")
+    search.fill("")
+
+    viewport.send("Emulation.setDeviceMetricsOverride", dict(width=1000, height=830, deviceScaleFactor=1, mobile=False))
+    assert search.is_hidden()
+    routing.press("Control+f")
+    assert search.is_visible() and search.evaluate("field=>document.activeElement===field")
+    page.keyboard.press("Escape")
+    assert search.is_hidden()
+
+    page.locator("#panelTab").press("Enter")
+    panel = page.locator("#surfaceCanvas")
+    panel.press("Control+f")
+    assert search.is_hidden() and panel.evaluate("node=>document.activeElement===node")
+    page.locator("#dualView").press("Enter")
+    assert routing.is_visible()
+    panel.press("Control+f")
+    assert search.is_hidden() and panel.evaluate("node=>document.activeElement===node")
+    routing.press("Control+f")
+    assert search.is_visible() and search.evaluate("field=>document.activeElement===field")
+    page.keyboard.press("Escape")
+    page.locator("#dualView").press("Enter")
+
+    page.evaluate("()=>$('classes').showModal()")
+    modal_focus = page.evaluate("document.activeElement.id")
+    page.keyboard.press("Control+f")
+    assert page.evaluate("document.activeElement.id") == modal_focus and search.is_hidden()
+    page.keyboard.press("Escape")
+    viewport.send("Emulation.clearDeviceMetricsOverride")
+    viewport.detach()
+    print("PASS: Ctrl+F focuses Routing search, opens the narrow shelf and stays inactive in Panel and modal dialogs.", flush=True)
 
 
 def verify_shelf(page, work=None, output=None):
@@ -86,9 +132,9 @@ def verify_shelf(page, work=None, output=None):
     if output:
         from EditModeWindows import wait_until
         preference = work / "local" / "RigLoom" / "appearance.txt"
-        for palette in ("light", "dark"):
+        for palette in ("graphite", "dark"):
             preference.write_text(palette, encoding="utf-8")
-            wait_until(lambda: page.evaluate("document.body.dataset.theme") == palette)
+            wait_until(lambda: page.evaluate("document.body.dataset.skin") == palette)
             clip = page.locator("#pluginShelf").bounding_box()
             clip["height"] = min(clip["height"], 390)
             page.screenshot(path=str(output / f"library-selection-{palette}.png"), clip=clip, animations="disabled")

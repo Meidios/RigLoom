@@ -26,13 +26,15 @@ Windows x64 用户可从 [GitHub Releases](https://github.com/Meidios/RigLoom/re
 
 要直接演奏内置模拟风格振荡器，在 **Built-in Modules → Oscillators** 添加 **OSC**。节点会接好 MIDI IN 和音频 OUT。默认 Tri-Saw 用 4 ct 的 Detune 带出慢拍频，混入 22% 的低八度 Triangle，Warmth 为 65%。要做扫频 Bass，可把 OSC 的音频输出改接 Filter，选择 Ladder、LP、24 dB/oct，再接到 OUT。[默认音色的 Bass 与 Lead 试听](docs/osc-demo.wav) · [Minimoog Model D 官方手册，第 17–18 页](https://api.moogmusic.com/sites/default/files/2022-11/Minimoog_Model_D_Manual.pdf#page=17)
 
+六个内置振荡器共用 **Octave** 和 **Fine** 调音。Octave 按整八度调整，Fine 支持 ±600 音分和 Shift 0.1 音分步进，两项均可独立映射。旧快照中的半音、音分及映射会保留原有音高。
+
 要演奏 Plaits 1.2 的原厂合成模型，在 **Built-in Modules → Oscillators** 添加 **Macro Oscillator**，也可以搜索 `Plaits`。节点自动接入 MIDI IN 和主音频 OUT。通过 **Model** 选择 24 个合成模型。三个 **6-Op FM** 模型各有 32 个工厂预置，用 **Harmonics** 选择。**Timbre** 与 **Morph** 的作用随模型变化。 [Plaits 1.2 官方文档](https://pichenettes.github.io/mutable-instruments-documentation/modules/plaits/firmware/)
 
-**MIDI Gate** 使用 MIDI Velocity 与持续 Gate。**Strike** 由 Note On 或 Trigger 激发，适合鼓、物理建模和 LPG 瞬态。**Drone** 持续播放，连接 Trigger 后可继续激发模型。用 **Frequency** 按半音移调。单独用 Trigger 演奏时，起始音高由 **Root Note** 设定。**OUT** 和 **AUX** 各自输出单声道信号，可独立接入效果、Analyzer 或 OUT。**Model** 支持调制，接入触发时会在下一次 Strike 采样模型选择。**Node Parameters** 提供 Level、Decay、LPG Color 与内部包络的调制量。 [DSP 来源和许可](third_party/plaits-dsp/UPSTREAM.md)
+**MIDI Gate** 使用 MIDI Velocity 与持续 Gate。**Strike** 由 Note On 或 Trigger 激发，适合鼓、物理建模和 LPG 瞬态。**Drone** 持续播放，连接 Trigger 后可继续激发模型。用 **Octave** 和 **Fine** 调整主音高。单独用 Trigger 演奏时，起始音高由 **Root Note** 设定。**OUT** 和 **AUX** 各自输出单声道信号，可独立接入效果、Analyzer 或 OUT。**Model** 支持调制，接入触发时会在下一次 Strike 采样模型选择。**Node Parameters** 提供 Level、Decay、LPG Color 与内部包络的调制量。 [DSP 来源和许可](third_party/plaits-dsp/UPSTREAM.md)
 
 在 **Built-in Modules → Oscillators** 添加 **Operator**，即可通过 MIDI 演奏 DX7 六算子 FM，支持 16 声部、32 种算法、Velocity、Sustain 和 ±2 st Pitch Bend。节点会接好 MIDI IN 和 **AUDIO**。也可以把 **Trigger** 接到节点，以 **Root Note** 和 **Trigger Velocity** 演奏。**Operators** 显示算子路由，点击算子可静音或恢复。**Envelope** 显示 Carrier 包络和播放期间的 **ENV** 轨迹。 [Operator 原版说明](https://signalfunctionset.com/projects/operator/)
 
-**Bank** 和 **Voice** 浏览内置的 96 个 Plaits FM 音色。Bank 旁的文件按钮可导入 DX7 `.syx`，包括 32 音色 Cartridge 和单音色文件。**Node Parameters** 可移除当前导入的库。**Tune**、**Brightness**、**Feedback**、Bank 和 Voice 均可通过画布连线调制。**AUDIO** 带 DX7 幅度包络，**VCO** 保持载波的峰值幅度，释键后保留最后音高供外接 VCA 塑形。**ENV** 是从 AUDIO 跟踪得到的单极调制信号。导入的音色随快照和 DAW 状态保存。 [DSP 来源和许可](third_party/msfa-dx7/UPSTREAM.md)
+**Bank** 和 **Voice** 浏览内置的 96 个 Plaits FM 音色。Bank 旁的文件按钮可导入 DX7 `.syx`，包括 32 音色 Cartridge 和单音色文件。**Node Parameters** 可移除当前导入的库。**Octave**、**Fine**、**Brightness**、**Feedback**、Bank 和 Voice 均可通过画布连线调制。**AUDIO** 带 DX7 幅度包络，**VCO** 保持载波的峰值幅度，释键后保留最后音高供外接 VCA 塑形。**ENV** 是从 AUDIO 跟踪得到的单极调制信号。导入的音色随快照和 DAW 状态保存。 [DSP 来源和许可](third_party/msfa-dx7/UPSTREAM.md)
 
 要做 PWM（脉宽调制），将 OSC 的 **Waveform** 切到 **Pulse**。**Pulse Width** 控制每个周期中高电平所占的比例，50% 是方波，默认 42% 对应原版 Pulse。可以先把 Pulse Width 设为 50%，将 0.5 Hz 的双极 LFO 输出拖到 OSC 的调制输入，选 **Pulse Width**，再把右栏 **Mappings** 中的 **Depth** 设为 20%。持续按一个音即可听到谐波来回变化，节点波形会跟着移动。
 
@@ -59,6 +61,33 @@ Windows x64 用户可从 [GitHub Releases](https://github.com/Meidios/RigLoom/re
 - 这九个节点的同类输入或输出各共用一个端口，悬停可看端口类型。连线涉及多路时，菜单会先列出可选输出，再列出可选输入。每条线各自保存通道，例如 **Crystal · Quad C** → **Cistern · Source R**。
 - Loom 的新音频连线从 **Mix** 输出建立。端口名称可在悬停提示和右侧接线详情中查看。旧快照已有的分弦输出连线按各自的弦继续播放。
 - 选中组件可在右侧 **Inputs / Outputs** 查看具体连到哪一个端口，点击连接可断开该条线。调制参数和 Depth 仍在 **Mappings** 编辑。
+
+### 内置颗粒、Shimmer 和频谱动态效果
+
+- 在 **Built-in Modules → Granular** 添加 **Clouds**、**Typhoon** 或 **MesoTyphoon**。三个节点使用原始固件 DSP，分别提供 4、8 和 9 种模式。雪花按钮冻结录音缓冲。播放按钮触发一次，或从 Trigger 节点接入 Gate。Typhoon 的 **Beat Repeat** 从 **Trigger / Clock** 读取外部脉冲间隔。MesoTyphoon 的 **Chaotic Pendulum** 由 Gate 发声，**ADSR Envelope** 用 Gate 塑形输入音频。 [DSP 来源与许可](licenses/Texture-DSP-MIT.txt)
+- 在 **Reverbs** 添加 **Ametista**。用 **Interval** 选择 Shimmer 音程。**Controls → Chimes** 编辑铃声的密度、声音和立体声散布。铃声可跟随输入音高，也可以直接接 MIDI 音符。**Crystallize** 锁住混响尾音。
+- 在 **Dynamics** 添加 **Spectral Compressor**。**Down Ratio** 压低超过阈值的频率，**Up Ratio** 提升低于阈值的频率。需使用外部检测信号时，从音频输入端子菜单选择 **Sidechain**，再切换检测模式。**Window** 改变处理延迟，**Overlap** 调整时间分辨率和处理负载。
+
+含这五个节点的快照使用 v49，保存节点参数、映射和接线。重新加载时从空 DSP 缓冲开始。Ametista 与 Spectral Compressor 按参考功能独立实现，使用 RigLoom 的控件和音频处理链。
+
+### 经典动态与被动均衡
+
+在 **Built-in Modules → Dynamics** 添加 **OTT、FET 76、Opto 2A、G Bus Compressor、EL8 Dynamics**。**Passive EQP-1A** 位于 **Equalizers**。组件库也可以用原机名称搜索。
+
+| 节点 | 控制和实现依据 |
+| --- | --- |
+| OTT | 三段分频，各段有独立阈值和输出 Gain。**Depth** 设定动态处理量，**Time** 同时缩放各段的 Attack 和 Release，**Upward / Downward** 分别控制两个方向。参考 Vital 的多段处理结构，在 RigLoom 内重建。 [vitOTTx](https://github.com/Sakhnovkrg/vitOTTx) |
+| FET 76 | Input 驱动固定阈值，提供四档标称 Ratio 和 **All Buttons**。Attack 以 µs 显示。接入 WetCompressor 的变压器、FET 增益单元和放大级，使用 RigLoom 的连续时间控制。 [WetCompressor 与 MIT 许可](licenses/WetCompressor-MIT.txt) · [1176 手册](https://help.uaudio.com/hc/en-us/articles/34530260482324-1176-Classic-FET-Compressor-Manual) |
+| Opto 2A | **Peak Reduction** 设定光电压缩量，**Gain** 补偿输出。**Compress / Limit** 改变曲线。释放包含快速恢复和随持续电平变化的慢速恢复。 [LA-2A 手册](https://help.uaudio.com/hc/en-us/articles/19378009641748-LA-2A-Tube-Compressor-Manual) · [Axell 参考](https://github.com/zmardanian/axell-duo-compressor) |
+| G Bus Compressor | 立体声联动、2:1 / 4:1 / 10:1、分档 Attack 和 Release，以及随节目变化的 **Auto**。**Sidechain HP** 只滤检测信号。 [SSL G Bus 参考](https://help.uaudio.com/hc/en-us/articles/30847649785748-SSL-4000-G-Bus-Compressor-Manual) · [ReNo Mellow](https://github.com/renothestraws/reno-mellow) |
+| EL8 Dynamics | 1:1 至 Nuke 八档，10:1 使用光电式释放。**Dist 2 / Dist 3** 提供两种谐波响应。Detector 的高通、频段强调和 Audio 的高通分别切换。 [EL8 手册](https://s3.amazonaws.com/sonicc/uploads/Empirical-Labs-EL8-Distressor-Owner-Manual.pdf) · [ReNo Mellow](https://github.com/renothestraws/reno-mellow) |
+| Passive EQP-1A | 低频 Boost 和 Atten 可叠加形成隆起和下挖。高频 Boost 可调 Bandwidth，另有独立高频衰减。面板显示响应曲线。频响使用 RigLoom 的被动 EQ 滤波器，另配可切换的 Tube Color。 [EQP-WDF-1A 参考](https://github.com/ABSounds/EQP-WDF-1A) |
+
+FET 76、Opto 2A、G Bus 和 EL8 可通过同一个音频端子的菜单选择 **Stereo** 或 **Sidechain**。含任一新增经典节点的快照使用 v50，保存精确参数、映射和接线。
+
+### 用 Limiter 控制采样峰值
+
+在 **Built-in Modules → Dynamics** 添加 **Limiter**。用 **Input Gain** 驱动限幅，用 **Ceiling** 设置采样峰值上限。左右声道共用增益衰减。面板显示 **Gain Reduction** 和 **Output Peak**。**Lookahead** 提供 1.5、3 和 6 ms，默认 3 ms，切换时更新宿主和并行链的延迟补偿。默认使用手动 **Release**，也可用秒表图标开启随输入而变化的 **Auto Release**。含 Limiter 的快照使用 v51。 [kHs Limiter](https://kilohearts.com/products/limiter) · [Ableton Live Limiter](https://www.ableton.com/en/live-manual/12/live-audio-effect-reference/#limiter)
 
 ### 在 DAW 中录制面板自动化
 
@@ -138,7 +167,7 @@ Panel 卡片默认隐藏名称。选中控件、分析器、Panel Component 或 
 
 ## 设置、反馈与更新
 
-RigLoom 默认使用深色主题。在**Settings → General → Theme**可选择 **Dark**、**Light** 或 **Follow System**。点击 **Save**后，所有实例的应用面板和编辑界面共用这个选择。
+RigLoom 默认使用 **Neumorphism**，以石墨灰和微浮雕表现控件层次。在 **Settings → General → Theme** 可切换到 **Graphic Realism**，使用扁平黑灰底、银灰标题条和亮绿的数据高亮。点击 **Save** 后，所有实例的应用面板和编辑界面共用这个选择。原 Dark 和 Graphite 的选择分别保留为 Neumorphism 和 Graphic Realism。旧 Light 或 Follow System 设置会回退到 Neumorphism。两套主题的界面规范见 [主题设计与验收](AGENTS.md#主题设计与验收)。
 
 在 Edit Mode 打开 **Settings**。**User Guide** 可离线查阅操作步骤，**Feedback** 可打开 GitHub Issues 和本机日志目录，**About** 显示当前版本和项目主页。
 
@@ -215,7 +244,7 @@ Windows 默认启用 GPU 加速。DAW 应用面板使用 Direct2D，编辑模式
 - 拖标题移动控件，拖选中控件的边缘或角点调整尺寸。横向推子的宽度和纵向推子的高度决定推子行程。在**Position & Size**输入有效的 X、Y、宽度或高度，画布会随输入更新，并遵循当前的网格吸附设置。标题获得键盘焦点后，方向键移动控件，Shift 加方向键调整尺寸。控件允许重叠，可用**Bring Forward** 或 **Send Backward**调整遮挡顺序。
 - 推子和旋钮默认使用 **Unipolar**（0% 到 100%）。在右栏的 **Polarity** 可切到 **Bipolar**（−100% 到 +100%）。切换会换算当前值和自定义范围，保留控件在行程中的位置及映射参数值。多路推子和旋钮按 **Channel** 单独设置。旋钮和纵向推子向上拖动增大，横向推子向右拖动增大。也可在右栏精确输入范围和当前值。
 - 选中控件、区域或表头，在右栏点色块、使用取色器或输入完整的 `#RRGGBB` 色值即可换色。点第一个色块可恢复主题配色。名称、控件值域和当前值也在输入有效值时立即生效。导出 `.vspst` 后，RigLoom 会还原这些设置。
-- 当 LFO 或包络调制旋钮、推子映射的参数时，旋钮外圈或推子旁的灰线显示作用范围，沿线移动的彩点显示参数的实际位置。指针、推子帽和数值保留可编辑的基础值。例如绿色旋钮的基础值为 35%，双极 LFO 深度为 10% 时，绿点会在 25% 到 45% 的灰弧上移动。深色主题用浅灰，浅色主题用深灰。一个控件映射多个参数时，指示器跟踪列表中第一个已受调制、端点不同且效果器已启用的参数，反向映射也按控件刻度显示。
+- 当 LFO 或包络调制旋钮、推子映射的参数时，旋钮外圈或推子旁的灰线显示作用范围，沿线移动的彩点显示参数的实际位置。指针、推子帽和数值保留可编辑的基础值。例如绿色旋钮的基础值为 35%，双极 LFO 深度为 10% 时，绿点会在 25% 到 45% 的灰弧上移动。灰线使用当前主题的调制范围色。一个控件映射多个参数时，指示器跟踪列表中第一个已受调制、端点不同且效果器已启用的参数，反向映射也按控件刻度显示。
 - 切换按钮每次点击后保持新的状态。触发按钮按下时发送开启值，松开时回到关闭值。两种按钮的端点都可以自定义，触发按钮的当前值随按压状态变化。
 - 从 Controller 或调制输出拖线后，可直接点击目标组件的控件，或在内嵌及独立插件窗口中操作旋钮。参数菜单会定位并高亮对应项，点击该项或在菜单内按 Enter 才建立映射。部分插件需要轻拖才会报告参数，未报告的参数仍可搜索。
 - 在「Parameter Mapping」选插件，再选目标参数，连线立即建立。起点和终点可在选参数前预设，也可随时调整。点「Add Target」可再绑定一个参数。每条映射都能单独编辑或移除，起点大于终点即可反向控制。例如可用一个推子同时将 Delay 的 Wet 从 10% 推到 90%，并将 Reverb 的 Mix 从 90% 拉到 10%。多个控件指向同一参数时，最后操作生效。
@@ -230,7 +259,7 @@ Windows 默认启用 GPU 加速。DAW 应用面板使用 Direct2D，编辑模式
 
 | 组件 | 操作 |
 | --- | --- |
-| OSC | MIDI 单音振荡器，后按音优先，松手会回到仍按住的音。支持 Velocity、延音踏板与 ±2 st Pitch Bend。Waveform 可选 Tri-Saw、Saw、Pulse、Triangle。Pulse Width 在 5%–95% 内设置两个 Pulse 振荡器的脉宽，可映射 LFO 做 PWM。Coarse 以半音移调，Tune 在 ±100 ct 内微调两个振荡器和 Sub 的整体音高，默认 0 ct。按住 Shift 拖动 Tune 或用 Shift 加方向键可按 0.1 ct 微调，也可直接输入数值。Detune 单独控制第二振荡器的音差，Sub 混入低八度 Triangle，Warmth 柔化高次谐波，Output 设置输出电平。七个旋钮都支持精确输入与调制。 |
+| OSC | MIDI 单音振荡器，后按音优先，松手会回到仍按住的音。支持 Velocity、延音踏板与 ±2 st Pitch Bend。Waveform 可选 Tri-Saw、Saw、Pulse、Triangle。Pulse Width 在 5%–95% 内设置两个 Pulse 振荡器的脉宽，可映射 LFO 做 PWM。Octave 按整八度移调，Fine 在 ±600 ct 内调节两个振荡器和 Sub 的整体音高。按住 Shift 可用 0.1 ct 步进，也可直接输入数值。Detune 单独控制第二振荡器的音差，Sub 混入低八度 Triangle，Warmth 柔化高次谐波，Output 设置输出电平。七个旋钮都支持精确输入与调制。 |
 | Sampler | 加载素材后通过 MIDI 演奏。选择 Gate、One-Shot 或 Loop，在波形上方拖动播放范围、下方拖动循环范围。Wrap 支持 Crossfade，Ping-Pong 支持往返播放；Key Track 和 Velocity 分别控制音高和力度响应。 |
 | Tiny Sampler | 用 MIDI 或 Trigger 触发原音高 One-Shot。将 Audio Out 接到 Follower 的监听端可用采样驱动调制，接到 OUT 可并联叠加 Kick。用 Gain 和 Invert Polarity 调整叠加效果。 |
 | Saturator | 在 Built-in Modules → Saturation 添加。Focus 从低频、宽频连续过渡到高频，Drive 设定驱动强度，图中显示各频段的小信号驱动增益。Mix 并联混合，Output 在混合后调节电平。Drive 0 dB、Output 0 dB 时保持干声。16 倍线性相位 FIR 过采样的延迟由节点报告，内部干湿和图中并联路径均已补偿。 |
@@ -239,7 +268,7 @@ Windows 默认启用 GPU 加速。DAW 应用面板使用 Direct2D，编辑模式
 | Delay | 在 Built-in Modules → Delays 添加。Clean 提供透明回声；Digital 在录入和反馈中应用 8 / 12 / 16 bit PCM 量化与可调 Bandwidth；Tape 可独立组合三个磁头，以最后启用的磁头反馈，Age 调整带宽、饱和与 Wow / Flutter。Free 的 Time 为 1 ms 至 3 s，Sync 跟随宿主或工程 BPM，提供四分音符及更短的时值（含三连音和附点，基础间隔上限 3 s）。点击时间图上的 H1、H2、H3 切换磁头，Mix 100% 可作发送效果，Feedback 上限为 90%。 |
 | Filter | 立体声滤波器，提供 Ladder、MS-20、Ripples 三种风格。LP、BP、HP、AP、Notch 均可切换 12 / 24 dB/oct。Gain 位于输入级，范围 −24 至 +24 dB，正增益可逐步推入饱和。图中横向调整 Cutoff，纵向调整 Resonance；图形显示小信号幅频响应，AP 显示相位。三个旋钮都支持数值输入与调制映射。 |
 | Phase Dispersion | 在 Built-in Modules → Filters 添加，把立体声音频接入节点。串联全通滤波器通过群延迟重塑瞬态，固定参数下保持平坦幅频响应。图上的横轴是频率，纵轴使用固定的对数群延迟刻度，Peak 显示当前最大群延迟。拖动竖线调整 Frequency，Amount 调整全通滤波级数，Pinch 把群延迟集中在 Frequency 附近。三项参数都支持精确输入和调制映射。 |
-| Trigger | 节点右上方可切换 **Gate** 和 **Trigger** 输出。**Free** 跟随 DAW 时间线，跳转时相位随之定位。**Retrig** 每次收到 MIDI Note On 即从头开始并循环。**Envelope** 每个 Note On 运行一轮，连接的 LFO 停在终点。Retrig 和 Envelope 也支持在右栏选用 Panel 按钮。 |
+| Trigger | 节点右上方可切换 **Gate** 和 **Trigger** 输出。**Free** 跟随 DAW 时间线，跳转时相位随之定位。DAW 从停止切到播放时，**Retrig** 从头开始并循环，**Envelope** 运行一轮，连接的 LFO 停在终点。也可以在右栏选用 Panel 按钮手动重触发。 |
 | ADSR、AD、AR | 接收来自 Trigger 或 Follower 的 Gate。AD 每次触发走完 Attack 和 Decay。AR 与 ADSR 在 Gate 关闭后进入 Release。 |
 | Segments | 拖断点修改时间和幅度，双击曲线新增断点。也可用数值编辑断点及至下一点的弯曲度。可选单次、保持、循环、往返，并指定释放段。 |
 | Follower | 默认监听主输入，也可把效果器音频输出接到监听端。调制端取两个声道中较高的峰值并平滑，Gate 端按开启门限、门限回差及关门保持时间开合。 |
@@ -249,7 +278,7 @@ Windows 默认启用 GPU 加速。DAW 应用面板使用 Direct2D，编辑模式
 | Invert | 反转一路调制信号的极性。例如输入 +0.6 时输出 −0.6，输入 −0.6 时输出 +0.6。Bypass 直通输入，断开输入后输出为 0。 |
 | Random | 逐次产生随机调制值。未接线时可用 Hz、Beats 或 Bars 定时，Bars 的 Rate 表示每次换值间隔的小节数。接入 Trigger 或 Follower 的 Gate 后，每次触发换一个值。Smoothing 控制两次取值之间的过渡，Correlation 从反向变化过渡到独立取样，再到保持上一次的值。Amount 调整输出幅度，Polarity 切换单极与双极。 |
 | VCA | Gain 旋钮设置增益，范围 −60 至 +24 dB，可由 Controller 映射。将包络或 LFO 接到 Amplitude CV 即可控制振幅，0 为静音，1 为设定增益。多路 CV 按各自的 Depth 相加后限制在 0–1。未接 CV 时直接使用 Gain。 |
-| Scanner | 在 Built-in Modules → Audio Utilities 添加。四路立体声输入各有实时波形，推子从底部的 Input 1 连续扫到顶部的 Input 4。将 LFO 或包络拖到 Scan CV，调制会叠加到推子位置。`+/−` 设定 CV 极性，Depth 在 **Mappings** 中调节。相邻输入以互补增益交叉淡化，空输入为静音，Bypass 淡回 Input 1。参考 [Vostok Trace 用户手册](https://www.vostokinstruments.com/trace-user-manual)。 |
+| Scanner | 在 Built-in Modules → Audio Utilities 添加。拖线到音频输入后选择 **Input 1–4**，各路都有实时波形。推子从底部的 Input 1 连续扫到顶部的 Input 4。拖线到调制输入后选择 **Scan CV** 或 **On/Off**。Scan CV 叠加到推子位置，`+/−` 设定极性，Depth 在 **Mappings** 中调节。相邻输入以互补增益交叉淡化，空输入为静音，Bypass 淡回 Input 1。参考 [Vostok Trace 用户手册](https://www.vostokinstruments.com/trace-user-manual)。 |
 | Image Scanner | 在 Built-in Modules → Modulation Utilities 添加，加载 PNG 或 JPEG。X Rate、Y Rate 独立扫描，0 Hz 定住该轴。选择 4–64 px 的 Pixel Step 和 Add、Multiply、Divide、Subtract 或 Difference。Color Mix 为 0% 时读明暗，100% 时读颜色。Audio 和 Modulation 可同时接线。点击图片设置扫描起点，也可用 Trigger 复位。图片随快照和 DAW 工程保存。 |
 | Alt Warper | 在 Built-in Modules → Audio Utilities 添加。将立体声音频接入节点，选择 Mode，再用 Amount 调节。Amount 和 Window 可从 Controller 或调制输出拖线映射，Depth 在 **Mappings** 中调节。 |
 | MS Split | Mid 输出左右相同的中置信号，Side 输出左右反相的侧向信号。各有独立横向推子，范围 −60 至 +12 dB。两路以 0.0 dB 接回同一 Mixer 即可还原立体声。 |
@@ -265,7 +294,7 @@ Alt Warper 用 2–32 ms 的 **Window** 定义外接音频的处理周期。对�
 
 要做随脚步变化的快照，把 Follower 的 Gate 分别接到 AD 和 Sample & Hold，再把 AD 映射到滤波器截止频率，把 Sample & Hold 映射到声像。要做对白混响避让，干声直通 OUT，湿声分支在混响后接增益插件，将干声 Follower 的连续输出以负深度映射到湿声增益。
 
-Trigger 的 **Rate** 可以用 **Hz** 设置每秒周期数，或用 **BPM** 跟随宿主速度，选择音符时值（T 为三连音，D 为附点）。在 DAW 中把 MIDI 送到 RigLoom 所在的实例，所有使用音符触发的 Trigger 都会接收。默认的 **Gate** 输出在 Free 和 Retrig 每轮前半段保持高电平，Envelope 持续一整轮。切到 **Trigger** 后，每次触发输出一个采样点的脉冲。切换时保留已有接线，输出模式随快照保存。旧快照中的 Trigger 节点默认使用 Gate。旧快照的 Transport Start、Beat Pulse 和面板按钮继续按原设置运行，可在节点右栏的 **Legacy Trigger** 查看。关闭插件窗口后调制继续随音频处理。
+Trigger 的 **Rate** 可以用 **Hz** 设置每秒周期数，或用 **BPM** 跟随宿主速度，选择音符时值（T 为三连音，D 为附点）。Retrig 和 Envelope 直接响应宿主的播放起点。默认的 **Gate** 输出在 Free 和 Retrig 每轮前半段保持高电平，Envelope 持续一整轮。切到 **Trigger** 后，每次触发输出一个采样点的脉冲。切换时保留已有接线，输出模式随快照保存。旧快照中的 Trigger 节点默认使用 Gate。旧快照的 Transport Start、Beat Pulse 和面板按钮继续按原设置运行，可在节点右栏的 **Legacy Trigger** 查看。关闭插件窗口后调制继续随音频处理。
 
 ## 兼容范围
 
@@ -277,7 +306,7 @@ Trigger 的 **Rate** 可以用 **Hz** 设置每秒周期数，或用 **BPM** 跟
 
 ## 格式与工程
 
-`.vspst` 使用 ZIP 容器。必需的 `chain.xml` 以 `VSPST` 为根，保存效果器实例和 `Patch` 描述。每个面板控件保存位置与宽高、叠放顺序、命名方式、范围、当前值和映射列表。每条映射分别记录节点 ID、宿主参数 ID、起点和终点。包含内置组件或自定义试听速度的快照写为 v3，额外保存组件、曲线、触发来源、调制深度、基础值和时钟设置。含乐器或 MIDI 连线的快照写为 v4，保存 MIDI 拓扑。使用混音器的快照写为 v5，并保存每路的电平或权重。使用 Gain 或分路组件时写为 v6，保存增益、分频点和每条连线的源端口。普通效果链仍写为 v2。使用 VCA 的 Amplitude CV 或新增内置参数调制映射时写为 v20。含 Sampler 或 Tiny Sampler 的快照从 v21 起内嵌音频素材。使用 Ping-Pong、Loop Crossfade、非默认 Key Track 或 Velocity、Invert Polarity 或对应的新参数映射时，保存为 v22。含 Filter 的快照写为 v24，保存输入 Gain 和 Slope。读取 v23 Filter 时按原有风格与模式还原 Slope，输入 Gain 为 0 dB。含 Delay 的快照写为 v25，保存模式、磁头、时值、染色参数及调制映射。重新载入时从空回声缓冲开始。含 Reverb 的快照写为 v26，保存七项参数与调制映射，重新加载时从空混响缓冲开始。含 EQ 的快照写为 v27，保存各 Band 的编号、类型、参数与映射。含 Saturator 的快照写为 v28，保留四项参数和映射。含 Scanner 的快照写为 v29，保存输入端口编号、推子位置、CV 极性及 Depth。含 Alt Warper 的快照写为 v30，保存 Mode、Amount、Window、Remap 点和映射。使用 Equal Power 或启用 Dry Compensation 的快照写为 v35。旧快照读取各节点保存的曲线，缺少 Mix Curve 时使用 Linear。含 Phase Dispersion 的快照写为 v36，保存 Frequency、Amount、Pinch 和映射。含 Macro Oscillator 的快照写为 v37，保存模型、参数、MIDI、OUT / AUX 连线和映射。含 Operator 的快照写为 v38，内嵌 DX7 音色库并保存音色选择、静音、参数、MIDI、AUDIO / VCO 连线和 ENV 映射。含 Image Scanner 的快照写为 v40，通过 Images 内嵌图像，保存扫描起点、参数和双路连线。使用 Crystal 的 Repeat Pitch 时写为 v41。使用独立声源输入、Band Enable Gate 或 Wake MIDI 连线时写为 v42，保存具体端口编号。RigLoom 可读取 v1 到 v42，旧快照中的 Gain 会作为 VCA 载入。每个效果器节点保存模块标识与插件状态。旧快照中已有的试听附件会在保存时保留。实时处理使用 DAW 轨道输入。
+`.vspst` 使用 ZIP 容器。必需的 `chain.xml` 以 `VSPST` 为根，保存效果器实例和 `Patch` 描述。每个面板控件保存位置与宽高、叠放顺序、命名方式、范围、当前值和映射列表。每条映射分别记录节点 ID、宿主参数 ID、起点和终点。包含内置组件或自定义试听速度的快照写为 v3，额外保存组件、曲线、触发来源、调制深度、基础值和时钟设置。含乐器或 MIDI 连线的快照写为 v4，保存 MIDI 拓扑。使用混音器的快照写为 v5，并保存每路的电平或权重。使用 Gain 或分路组件时写为 v6，保存增益、分频点和每条连线的源端口。普通效果链仍写为 v2。使用 VCA 的 Amplitude CV 或新增内置参数调制映射时写为 v20。含 Sampler 或 Tiny Sampler 的快照从 v21 起内嵌音频素材。使用 Ping-Pong、Loop Crossfade、非默认 Key Track 或 Velocity、Invert Polarity 或对应的新参数映射时，保存为 v22。含 Filter 的快照写为 v24，保存输入 Gain 和 Slope。读取 v23 Filter 时按原有风格与模式还原 Slope，输入 Gain 为 0 dB。含 Delay 的快照写为 v25，保存模式、磁头、时值、染色参数及调制映射。重新载入时从空回声缓冲开始。含 Reverb 的快照写为 v26，保存七项参数与调制映射，重新加载时从空混响缓冲开始。含 EQ 的快照写为 v27，保存各 Band 的编号、类型、参数与映射。含 Saturator 的快照写为 v28，保留四项参数和映射。含 Scanner 的快照写为 v29，保存输入端口编号、推子位置、CV 极性及 Depth。含 Alt Warper 的快照写为 v30，保存 Mode、Amount、Window、Remap 点和映射。使用 Equal Power 或启用 Dry Compensation 的快照写为 v35。旧快照读取各节点保存的曲线，缺少 Mix Curve 时使用 Linear。含 Phase Dispersion 的快照写为 v36，保存 Frequency、Amount、Pinch 和映射。含 Macro Oscillator 的快照写为 v37，保存模型、参数、MIDI、OUT / AUX 连线和映射。含 Operator 的快照写为 v38，内嵌 DX7 音色库并保存音色选择、静音、参数、MIDI、AUDIO / VCO 连线和 ENV 映射。含 Image Scanner 的快照写为 v40，通过 Images 内嵌图像，保存扫描起点、参数和双路连线。使用 Crystal 的 Repeat Pitch 时写为 v41。使用独立声源输入、Band Enable Gate 或 Wake MIDI 连线时写为 v42，保存具体端口编号。RigLoom 可读取 v1 到 v51，旧快照中的 Gain 会作为 VCA 载入。每个效果器节点保存模块标识与插件状态。旧快照中已有的试听附件会在保存时保留。实时处理使用 DAW 轨道输入。
 
 - `desktop/` 包含 内嵌的 .NET 8 WPF / WebView2 编辑界面。两种模式共用 `desktop/ui/theme.json` 的 FrameNote 深浅主题颜色。
 - `native/Chain.cpp` 负责效果器实例、快照与还原。`Routing.cpp` 负责拓扑排序、分支延迟对齐、汇合和面板映射。`Modulation.cpp` 实现两种模式共用的包络、LFO、门信号和参数调制。`Bridge.cpp` 将编辑命令、原生插件界面与宿主音频回调连接到同一条效果链。`Recall.cpp` 实现 DAW 插件。

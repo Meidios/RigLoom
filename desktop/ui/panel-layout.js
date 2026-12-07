@@ -397,7 +397,7 @@ function createSurfaceCanvas(box){
         entry.title.title=name+' · Drag to move';
         entry.title.setAttribute('aria-label',name);
       }
-      entry.card.style.setProperty('--controlAccent',c.color||(entry.analysis||c.kind==='modulationScope'?'var(--wireMod)':'var(--link)'));
+      entry.card.style.setProperty('--controlAccent',c.color||(entry.analysis||c.kind==='modulationScope'?'var(--data-accent,var(--wireMod))':'var(--data-accent,var(--link))'));
       if(c.color){
         const [r,g,b]=c.color.slice(1).match(/../g).map(hex=>parseInt(hex,16));
         entry.card.style.setProperty('--meterOutline',r*.299+g*.587+b*.114>135?'#141416':'#F4F6F9');
@@ -418,13 +418,17 @@ function createSurfaceCanvas(box){
       if(entry.component)componentEntries.push(entry);
       for(const part of entry.channels??(entry.face?[entry]:[])){
         const channel=part.model;
-        if(entry.channels)Object.assign(channel,panelItem(state.patch,channel.id));
+        if(entry.channels){
+          const current=panelItem(state.patch,channel.id);
+          Object.assign(channel,current,{color:current.color});
+        }
         const mapping=channel.type!=='button'&&channel.maps;
         const target=mapping?.length===1?JSON.stringify([mapping[0].node,mapping[0].key]):null;
         if(target!==part.target){part.target=target;part.mappedText='';}
         if(entry.channels){
           part.caption.textContent=channelCaption(c,channel);
-          part.card.style.setProperty('--controlAccent',channel.color||'var(--link)');
+          part.card.style.setProperty('--controlAccent',channel.color||'var(--data-accent,var(--link))');
+          part.card.classList.toggle('hasColor',!!channel.color);
           part.display(channel.value);
         }
         part.face.element.querySelector('.faceInput').setAttribute('aria-label',channel.name);

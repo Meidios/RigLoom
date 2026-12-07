@@ -1,9 +1,9 @@
 'use strict';
 
 const modKinds={
-  osc:{name:'OSC',group:'Oscillators',audio:true,knobs:['oscCoarse','fineTune','detune','sub','warmth','oscOutput']},
-  macroOscillator:{name:'Macro Oscillator',group:'Oscillators',audio:true,knobs:['macroTune','harmonics','timbre','morph']},
-  operatorFm:{name:'Operator',group:'Oscillators',audio:true,knobs:['operatorTune','brightness','feedbackOffset']},
+  osc:{name:'OSC',group:'Oscillators',audio:true,knobs:['detune','sub','warmth','oscOutput']},
+  macroOscillator:{name:'Macro Oscillator',group:'Oscillators',audio:true,knobs:['harmonics','timbre','morph']},
+  operatorFm:{name:'Operator',group:'Oscillators',audio:true,knobs:['brightness','feedbackOffset']},
   strata:{name:'Strata',group:'Oscillators',audio:true,knobs:[]},
   loom:{name:'Loom',group:'Oscillators',audio:true,knobs:[]},
   slide:{name:'Slide',group:'Oscillators',audio:true,knobs:[]},
@@ -11,6 +11,18 @@ const modKinds={
   eq:{name:'EQ',group:'Equalizers',audio:true,knobs:[]},
   reverb:{name:'Reverb',group:'Reverbs',audio:true,knobs:['preDelayMs','decaySec','bloom','wetMix']},
   cistern:{name:'Cistern',group:'Reverbs',audio:true,knobs:[]},
+  clouds:{name:'Clouds',group:'Granular',audio:true,knobs:[]},
+  typhoon:{name:'Typhoon',group:'Granular',audio:true,knobs:[]},
+  mesoTyphoon:{name:'MesoTyphoon',group:'Granular',audio:true,knobs:[]},
+  ametista:{name:'Ametista',group:'Reverbs',audio:true,knobs:[]},
+  spectralCompressor:{name:'Spectral Compressor',group:'Dynamics',audio:true,knobs:[]},
+  ott:{name:'OTT',group:'Dynamics',audio:true,knobs:[]},
+  fet76:{name:'FET 76',group:'Dynamics',audio:true,knobs:[]},
+  opto2a:{name:'Opto 2A',group:'Dynamics',audio:true,knobs:[]},
+  gBus:{name:'G Bus Compressor',group:'Dynamics',audio:true,knobs:[]},
+  limiter:{name:'Limiter',group:'Dynamics',audio:true,knobs:[]},
+  el8:{name:'EL8 Dynamics',group:'Dynamics',audio:true,knobs:[]},
+  eqp1a:{name:'Passive EQP-1A',group:'Equalizers',audio:true,knobs:[]},
   crystal:{name:'Crystal',group:'Delays',audio:true,knobs:[]},
   delay:{name:'Delay',group:'Delays',audio:true,knobs:['timeMs','feedback','wetMix','age','bandwidthHz']},
   filter:{name:'Filter',group:'Filters',audio:true,knobs:['cutoffHz','resonance','inputGainDb']},
@@ -82,8 +94,9 @@ function audioInputName(id,port=0){
   const m=modById(id),name=audioInputLabel(m,port);
   return nodeName(id)+(name?' · '+name:'');
 }
+const scannerInputNames=['Input 1','Input 2','Input 3','Input 4'];
 function audioInputLabel(mod,port=0){
-  return mod?.kind==='scanner'?'Input '+(port+1):patchModuleSpec(mod?.kind)?.audioInputs?.[port];
+  return mod?.kind==='scanner'?scannerInputNames[port]:patchModuleSpec(mod?.kind)?.audioInputs?.[port];
 }
 function setAudioSource(item,key,id,port=0){
   item[key]=id;
@@ -206,12 +219,15 @@ function moduleShelfPreview(kind,spec){
   return svg;
 }
 function appendModShelf(parent,term){
-  const groupAliases={Oscillators:'音频振荡器 振荡器 合成器 Analog Moog Bass Lead',Samplers:'采样器 音频播放',Filters:'滤波器 Moog Ladder Korg MS-20 Mutable Instruments Ripples Liquid',Saturation:'饱和 染色 Focus Drive',Equalizers:'均衡器 四段 参数 Passive Low',Reverbs:'混响 空间 Bloom Hall Room',Delays:'延迟 回声 Tape Clean Digital PCM',Triggers:'触发',Envelopes:'包络',LFO:'低频振荡器',Shaper:'整形 波形塑形',Mixers:'混音', 'Audio Utilities':'音频工具','Modulation Utilities':'调制工具 反转 相反'};
+  const groupAliases={Granular:'颗粒 粒子 冻结 Clouds Texture',Dynamics:'压缩 动态 频谱',Oscillators:'音频振荡器 振荡器 合成器 Analog Moog Bass Lead',Samplers:'采样器 音频播放',Filters:'滤波器 Moog Ladder Korg MS-20 Mutable Instruments Ripples Liquid',Saturation:'饱和 染色 Focus Drive',Equalizers:'均衡器 四段 参数 Passive Low',Reverbs:'混响 空间 Bloom Hall Room',Delays:'延迟 回声 Tape Clean Digital PCM',Triggers:'触发',Envelopes:'包络',LFO:'低频振荡器',Shaper:'整形 波形塑形',Mixers:'混音', 'Audio Utilities':'音频工具','Modulation Utilities':'调制工具 反转 相反'};
   const names={osc:'Pulse Width PWM 脉宽 脉冲宽度调制',macroOscillator:'Plaits Mutable Instruments Eurorack Macro Voice 宏振荡器 合成器',operatorFm:'DX7 FM Six Operator SysEx 调频 六算子',textModulator:'文字 文本',imageScanner:'Picture Photo Pixel Color Brightness PNG JPEG 图片 像素 扫描 颜色 明暗',scanner:'扫描 渐变 交叉淡化',altWarper:'Warp 相位变形 波形 重映射 PWM',phaseDispersion:'Disperser All-Pass Group Delay 相位扩散 群延迟',
     harmonicBand:'Harmonic Bandpass 谐波 带通',crystal:'Chamber Echo 晶体 反射',loom:'Waveguide Strings 耦合弦 扫弦',cistern:'Room Geometry 空间 水库',slide:'Lap Steel Guitar 滑棒 电钢弦',paperTrace:'Drawing Loop 手绘 循环',wake:'Grid Sequencer 赛道 音序器',strata:'Wavetable 波表'};
   groupAliases['MIDI Effects']='MIDI 效果器';
   names.midi='CC Pitch Velocity Gate Modwheel Pitchwheel MIDI Input 音高 力度 弯音 调制轮';
   names.arpeggiator='Arp Arpeggio Swing Chord 琶音 琶音器 和弦';
+  Object.assign(names,{ott:'Xfer Multiband Upward Downward 多段 向上 向下',fet76:'1176 Urei FET',
+    opto2a:'LA-2A LA2A Teletronix 光电',gBus:'SSL 4000 G VCA 总线',el8:'Distressor Empirical Labs Nuke',
+    eqp1a:'Pultec Passive Tube EQ 被动均衡',limiter:'Limit Peak Ceiling Lookahead 限幅 限制器 峰值'});
   const matches=Object.entries(modKinds).filter(([key,s])=>(s.name+' '+s.group+' '+groupAliases[s.group]+' '+(names[key]??'')+' '+key+' Built-in Modules 内置组件').toLowerCase().includes(term));
   if(!matches.length)return;
   const area=el('details','','builtins');area.open=!!term||modShelfOpen;
@@ -222,6 +238,8 @@ function appendModShelf(parent,term){
     const grid=el('div','','modShelfGrid');area.append(el('h3',group),grid);
     for(const [kind,spec] of items){
       const b=el('button','','modTile');b.draggable=true;b.dataset.kind=kind;
+      const midi=kind==='midi'||patchModuleSpec(kind)?.midiEffect;
+      b.dataset.signal=hasAudioPorts(kind)?'audio':midi?'midi':group==='Triggers'?'gate':'mod';
       b.setAttribute('aria-label','Add '+spec.name);b.title='Double-click to add '+spec.name;
       b.append(moduleShelfPreview(kind,spec),el('span',spec.name));bindShelfActivation(b,()=>addMod(kind));
       b.ondragstart=e=>{
@@ -347,8 +365,8 @@ function graphEdges(){
     }
   }
   for(const r of p.modRoutes??[]){
-    const fixed=inputMapping(modById(r.to,p)?.kind);
-    const input=fixed&&fixed.key!==r.key?'parameter':'target';
+    const kind=modById(r.to,p)?.kind,fixed=inputMapping(kind);
+    const input=fixed&&!sharesModulationInput(kind)&&fixed.key!==r.key?'parameter':'target';
     const sourceJack=patchModuleSpec(modById(r.from,p)?.kind)?.values.length>1?0:r.fromPort??0;
     const bend=parallelBend('mod',r.from,r.to,sourceJack,input);
     edges.push({...r,type:'mod',out:'value',input,bend});
@@ -407,8 +425,16 @@ function inputMapping(kind){
   if(shaperIds.includes(kind))return {key:'input',label:'Shaper Input'};
   return null;
 }
+function sharesModulationInput(kind){return kind==='gain'||kind==='scanner'||kind==='invert'||shaperIds.includes(kind);}
 const powerParameter={key:'@enabled',name:'On/Off',automatable:true};
 function defaultModDepth(to,key){return key===powerParameter.key||inputMapping(modById(to)?.kind)?.key===key?1:.25;}
+function addModulationRoute(p,{from,to,key,label,fromPort=0}){
+  let routes=p.modRoutes??=[];
+  if(routes.some(r=>r.from===from&&r.to===to&&r.key===key&&(r.fromPort??0)===fromPort))return false;
+  const fixed=inputMapping(modById(to,p)?.kind);
+  if(fixed?.key===key&&(key==='input'||key==='scanCv'))routes=p.modRoutes=routes.filter(r=>r.to!==to||r.key!==key);
+  routes.push({from,to,key,label,depth:defaultModDepth(to,key),...(fromPort?{fromPort}:{})});
+}
 function numberField(parent,name,read,min,max,change,defaultValue,unit='',readInput=decimalValue){
   const field=inputField(parent,unit?'':name,'number',currentText(read()));field.min=min;field.max=max;
   if(unit){

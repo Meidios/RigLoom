@@ -23,7 +23,21 @@ const PatchModuleType types[] {
         {"Clock","Reset","Turn 1","Turn 2","Turn 3","Turn 4"}, false, {},
         {"MIDI All","MIDI 1","MIDI 2","MIDI 3","MIDI 4"}},
     {PatchModuleKind::strata, "strata", "Strata", {"Stereo","Out"}, {"X","Y","Z"}, {"Step"}, {"Clock","Reset","Hard Sync"}, true},
-    {PatchModuleKind::arpeggiator, "arpeggiator", "Arpeggiator", {}, {}, {}, {}, false, {}, {"MIDI"}, true}
+    {PatchModuleKind::arpeggiator, "arpeggiator", "Arpeggiator", {}, {}, {}, {}, false, {}, {"MIDI"}, true},
+    {PatchModuleKind::clouds, "clouds", "Clouds", {"Stereo"}, {}, {}, {"Trigger","Freeze"}},
+    {PatchModuleKind::typhoon, "typhoon", "Typhoon", {"Stereo"}, {}, {}, {"Trigger / Clock","Freeze"}},
+    {PatchModuleKind::mesoTyphoon, "mesoTyphoon", "MesoTyphoon", {"Stereo"}, {}, {}, {"Trigger / Gate","Freeze"}},
+    {PatchModuleKind::ametista, "ametista", "Ametista", {"Stereo"}, {}, {}, {"Crystallize"},
+        false, {}, {}, false, false, true},
+    {PatchModuleKind::spectralCompressor, "spectralCompressor", "Spectral Compressor", {"Stereo"}, {}, {}, {},
+        false, {}, {}, false, true},
+    {PatchModuleKind::ott, "ott", "OTT", {"Stereo"}, {}, {}, {}},
+    {PatchModuleKind::fet76, "fet76", "FET 76", {"Stereo"}, {}, {}, {}, false, {}, {}, false, true},
+    {PatchModuleKind::opto2a, "opto2a", "Opto 2A", {"Stereo"}, {}, {}, {}, false, {}, {}, false, true},
+    {PatchModuleKind::gBus, "gBus", "G Bus Compressor", {"Stereo"}, {}, {}, {}, false, {}, {}, false, true},
+    {PatchModuleKind::el8, "el8", "EL8 Dynamics", {"Stereo"}, {}, {}, {}, false, {}, {}, false, true},
+    {PatchModuleKind::eqp1a, "eqp1a", "Passive EQP-1A", {"Stereo"}, {}, {}, {}},
+    {PatchModuleKind::limiter, "limiter", "Limiter", {"Stereo"}, {}, {}, {}}
 };
 
 Array<var> labels(const std::initializer_list<const char*>& values) {
@@ -39,6 +53,13 @@ std::unique_ptr<PatchModule> makeStringVoice(PatchModuleKind, double, const var&
 std::unique_ptr<PatchModule> makeControlSequencer(PatchModuleKind, double, const var&);
 std::unique_ptr<PatchModule> makeStrata(double, const var&, const PatchModule*);
 std::unique_ptr<PatchModule> makeArpeggiator(double, const var&);
+std::unique_ptr<PatchModule> makeTextureEffect(PatchModuleKind, double, const var&);
+std::unique_ptr<PatchModule> makeAmetista(double, const var&);
+std::unique_ptr<PatchModule> makeSpectralCompressor(double, const var&);
+std::unique_ptr<PatchModule> makeOtt(double, const var&);
+std::unique_ptr<PatchModule> makeClassicDynamics(PatchModuleKind, double, const var&);
+std::unique_ptr<PatchModule> makePassiveEq(double, const var&);
+std::unique_ptr<PatchModule> makeLimiter(double, const var&);
 
 const PatchModuleType* patchModuleType(const String& id) {
     for(const auto& type:types) if(id==type.id) return &type;
@@ -52,10 +73,12 @@ var patchModuleCatalog() {
         if(type.audio.size() && !type.instrument){
             inputs.add("Stereo");
             inputs.addArray(labels(type.monoInputs));
+            if(type.stereoSidechain)inputs.add("Sidechain");
         }
         result.getDynamicObject()->setProperty(type.id,object({{"audio",labels(type.audio)},{"values",labels(type.values)},
             {"audioInputs",inputs},{"midiOutputs",labels(type.midiOutputs)},{"midiEffect",type.midiEffect},
-            {"gates",labels(type.gates)},{"triggers",labels(type.triggers)},{"instrument",type.instrument}}));
+            {"gates",labels(type.gates)},{"triggers",labels(type.triggers)},{"instrument",type.instrument},
+            {"midiInput",type.midiInput}}));
     }
     return result;
 }
@@ -82,6 +105,15 @@ std::unique_ptr<PatchModule> makePatchModule(const PatchModuleType& type,double 
         case PatchModuleKind::trace: case PatchModuleKind::wake: return makeControlSequencer(type.kind,rate,node);
         case PatchModuleKind::strata: return makeStrata(rate,node,previous);
         case PatchModuleKind::arpeggiator: return makeArpeggiator(rate,node);
+        case PatchModuleKind::clouds: case PatchModuleKind::typhoon: case PatchModuleKind::mesoTyphoon:
+            return makeTextureEffect(type.kind,rate,node);
+        case PatchModuleKind::ametista: return makeAmetista(rate,node);
+        case PatchModuleKind::spectralCompressor: return makeSpectralCompressor(rate,node);
+        case PatchModuleKind::ott: return makeOtt(rate,node);
+        case PatchModuleKind::fet76: case PatchModuleKind::opto2a: case PatchModuleKind::gBus: case PatchModuleKind::el8:
+            return makeClassicDynamics(type.kind,rate,node);
+        case PatchModuleKind::eqp1a: return makePassiveEq(rate,node);
+        case PatchModuleKind::limiter: return makeLimiter(rate,node);
     }
     return {};
 }

@@ -81,8 +81,7 @@ function createImageScannerPanel(scope,initial,save,current){
     const p=origin(m),step=m.imageStep??8;
     return setStart(p.x*m.image.width+axis[0]*step,p.y*m.image.height+axis[1]*step);
   });
-  file.onchange=act(async()=>{
-    const source=file.files?.[0];file.value='';
+  async function importImage(source,field){
     if(!source||loading)return;
     if(!source.size||source.size>16*1024*1024)throw Error('Choose a PNG or JPEG image of up to 16 MiB.');
     const session=state;
@@ -95,12 +94,20 @@ function createImageScannerPanel(scope,initial,save,current){
       });
       if(state!==session||!current())return;
       const image=await request('importImage',{filename:source.name,data:encoded});
-      if(state===session&&current())await save('image',image,load);
+      if(state===session&&current())await save('image',image,field);
     }finally{
       loading=false;load.disabled=false;
     }
+  }
+  file.onchange=act(()=>{
+    const source=file.files?.[0];file.value='';
+    return importImage(source,load);
   });
   return {
+    loadImage(source){
+      if(!/\.(png|jpe?g)$/i.test(source.name))throw Error('Drop a PNG or JPEG image.');
+      return importImage(source);
+    },
     update(m){
       const asset=m.image,nextAsset=asset?.id??'';
       preview.hidden=!asset;scope.classList.toggle('hasScanImage',!!asset);

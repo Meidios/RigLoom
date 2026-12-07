@@ -269,9 +269,10 @@ private:
         s.body=(float)(1.-std::exp(-twoPi*700./sampleRate));
         s.tone=(float)(1.-std::exp(-twoPi*tone/sampleRate));
         s.swell=(float)(1.-std::exp(-1./(sampleRate*(.002+swell*swell))));
+        const double transpose=12.*pitchOctave+pitchCents/100.;
         for(int i=0;i<8;++i) {
             auto& v=s.strings[(size_t)i];
-            const auto baseNote=v.note>=0?v.note+s.bend[(size_t)v.channel]:openNote(i);
+            const auto baseNote=(v.note>=0?v.note+s.bend[(size_t)v.channel]:openNote(i))+transpose;
             double note=baseNote;
             if(slide) note+=position+slant*(i/7.-.5)+vibrato;
             const auto frequency=jlimit(15.,sampleRate*.18,440.*std::exp2((note-69.)/12.));
@@ -417,6 +418,8 @@ private:
     const double& couple=parameter("stringCouple");
     const double& width=parameter("stringWidth");
     const double& root=parameter("stringRoot");
+    const double& pitchOctave=parameter("pitchOctave");
+    const double& pitchCents=parameter("pitchCents");
     const double& outputDb=parameter("stringOutputDb");
     const double& scale=parameter("stringScale");
     const double& rate=parameter("stringRate");

@@ -33,7 +33,7 @@ bool hasBuiltinAudioPorts(const juce::String& kind);
 struct ModClock {
     double beat = 0, bpm = 120, seconds = 0;
     bool playing = false, hostBeat = false;
-    juce::uint32 noteOns = 0;
+    bool transportStarted = false;
     double beatsPerBar = 4;
 };
 
@@ -81,6 +81,10 @@ public:
         const auto* module=patchModule(i);
         return audioOsc(i) || macroOsc(i) || operatorSynth(i) || player(i) || (module && module->type.instrument);
     }
+    bool acceptsBuiltinMidi(int i) const {
+        const auto* module=patchModule(i);
+        return isBuiltinInstrument(i) || (module && (module->type.midiInput || module->type.midiEffect));
+    }
     bool hasVoiceTrigger(int i) const {const auto& n=nodes[i]; return !n.gates.empty() || n.play || n.clock;}
     void renderMacroOsc(int,juce::AudioBuffer<float>&,juce::AudioBuffer<float>&,int,const juce::MidiBuffer&,const ModClock&);
     double macroTail(int index) const;
@@ -88,7 +92,8 @@ public:
     double operatorTail(int index) const;
     bool modulationOutputUsed(int index) const;
     void renderPatchModule(int,juce::AudioBuffer<float>&,std::vector<juce::AudioBuffer<float>>&,
-                           int,const juce::MidiBuffer&,const ModClock&,juce::MidiBuffer* output=nullptr,bool restartMidi=false);
+                           int,const juce::MidiBuffer&,const ModClock&,juce::MidiBuffer* output=nullptr,
+                           bool restartMidi=false,const juce::AudioBuffer<float>* sidechain=nullptr);
     std::pair<uint16_t,uint16_t> takeModuleActivity(int);
     bool isFilter(int i) const {return nodes[i].kind==filter;}
     MultimodeFilter* filterProcessor(int i) const {return nodes[i].audioFilter.get();}
@@ -135,7 +140,6 @@ public:
     }
     double level(int index) const {return nodes[index].run.level;}
     bool gateHigh(int index) const {return nodes[index].run.gate;}
-    bool needsNotes() const {return hasTrigger;}
     void applyTargets(int effect);
     void install(Modulation* previous, const juce::var& model, bool restoring);
     void restoreRemoved(const Modulation& next) const;
@@ -171,7 +175,7 @@ public:
     bool lastHostTempo = false;
     double lastTempo = 120;
 private:
-    enum Kind { adsr, ad, ar, segments, follower, spectrumFollower, lfo, curves, wavetable, sampleHold, randomMod, audioMixer, modMixer, gain, msSplit, lrSplit, bandSplit, utility, filter, phaseDispersionFx, delayFx, reverbFx, eqFx, saturatorFx, scannerFx, altWarperFx, osc, macroOscillator, operatorFm, sampler, tinySampler, triggerClock, invert, textMod, harmonicBand, crystal, loom, cistern, slide, paperTrace, wake, strata, imageScan, midiSource, arpeggiator, chebyshev, distortion, hardClip, quantizer, wavefolder, transfer, curve };
+    enum Kind { adsr, ad, ar, segments, follower, spectrumFollower, lfo, curves, wavetable, sampleHold, randomMod, audioMixer, modMixer, gain, msSplit, lrSplit, bandSplit, utility, filter, phaseDispersionFx, delayFx, reverbFx, eqFx, saturatorFx, scannerFx, altWarperFx, osc, macroOscillator, operatorFm, sampler, tinySampler, triggerClock, invert, textMod, harmonicBand, crystal, loom, cistern, slide, paperTrace, wake, strata, imageScan, midiSource, arpeggiator, clouds, typhoon, mesoTyphoon, ametista, spectralCompressor, ott, fet76, opto2a, gBus, el8, eqp1a, limiter, chebyshev, distortion, hardClip, quantizer, wavefolder, transfer, curve };
     struct Point { double x,y,bend; bool step=false; };
     struct Gate { juce::String id; int source=-1; bool level=false; int fromPort=0,toPort=0; bool pending=false; };
     struct ShaperHistory {
@@ -315,7 +319,7 @@ private:
     double envelope(Node&,bool gate,bool trigger);
     double randomValue(Node&,bool hit,double interval);
     double renderText(Node&,const ModClock&,int sample);
-    void renderTrigger(Node&,const ModClock&,int sample,int offset,bool note,bool& gate,bool& hit);
+    void renderTrigger(Node&,const ModClock&,int sample,int offset,bool restart,bool& gate,bool& hit);
     double oscillator(Node&,bool trigger,const ModClock&,int offset,int sample);
     std::vector<Node> nodes;
     std::vector<Target> targets;
@@ -324,6 +328,5 @@ private:
     void applyBuiltinTargets(int index,int sample);
     void writeBuiltin(Node&,std::string_view key,int element,double value);
     double sampleRate;
-    bool hasTrigger=false;
 };
 }

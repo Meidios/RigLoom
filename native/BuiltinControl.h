@@ -2,6 +2,7 @@
 
 #include <juce_core/juce_core.h>
 #include "BeatDivision.h"
+#include "OscillatorPitch.h"
 
 namespace vstools {
 inline bool isLegacyWavetablePositionLabel(const juce::String& label){
@@ -166,6 +167,8 @@ inline constexpr BuiltinControl builtinControls[]={
     {"|curve|","point","Point Output",0,1,BuiltinControl::point},
     {"|gain|utility|sampler|tinySampler|","gainDb","Gain",-60,24},
     {"|sampler|","tune","Tune",-48,48},
+    {"|osc|macroOscillator|operatorFm|strata|loom|slide|","pitchOctave","Octave",-OscillatorPitch::octaveLimit,OscillatorPitch::octaveLimit,BuiltinControl::integer,0,"oct",true},
+    {"|osc|macroOscillator|operatorFm|strata|loom|slide|","pitchCents","Fine",-OscillatorPitch::centLimit,OscillatorPitch::centLimit,BuiltinControl::linear,0,"ct",true},
     {"|osc|","tune","Coarse",-48,48},
     {"|osc|","fineTune","Tune",-100,100},
     {"|osc|","detune","Detune",0,20},
@@ -238,7 +241,12 @@ struct BuiltinBinding {
     const BuiltinControl* spec=nullptr;
     int element=0;
 };
+inline bool builtinLatencySetting(std::string_view key){
+    return key=="specWindow" || key=="limitLookahead";
+}
 inline BuiltinBinding builtinBinding(const juce::var& node,const juce::String& key){
+    // These settings change graph latency and are applied by a node edit.
+    if(builtinLatencySetting(key.toRawUTF8()))return {};
     const auto kind=node["kind"].toString();
     for(const auto& spec:builtinControls){
         if(!spec.supports(kind))continue;

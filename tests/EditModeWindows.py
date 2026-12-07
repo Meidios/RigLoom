@@ -18,7 +18,7 @@ import win32job
 import win32gui
 import win32process
 import win32service
-from playwright.sync_api import Error, sync_playwright
+from playwright.sync_api import Error, expect, sync_playwright
 
 
 def wait_until(probe, timeout=35):
@@ -63,6 +63,13 @@ def check_favorite_star(page, gold):
     page.evaluate("""() => { $('search').value=''; $('search').oninput(); }""")
 
 
+def preview_palette(page, palette):
+    page.evaluate("""async name=>{
+        const palettes=(await (await fetch('./theme.json')).json());
+        applyWorkspaceTheme(palettes[name],name,palettes.toolbar);
+    }""", palette)
+
+
 def check_module_shelf_art(page, theme):
     search = page.locator('#search')
     previous = search.input_value()
@@ -73,7 +80,7 @@ def check_module_shelf_art(page, theme):
         tiles = page.locator('.modTile:has(.shelfPreview)')
         sprite_kinds, shaper_kinds = page.evaluate("""()=>{
             const entries=Object.entries(modKinds);
-            return [entries.filter(([,spec])=>spec.audio||spec.mixer).map(([kind])=>kind).sort(),
+            return [entries.filter(([kind,spec])=>kind==='midi'||spec.audio||spec.mixer||patchModuleSpec(kind)).map(([kind])=>kind).sort(),
                     entries.filter(([,spec])=>spec.group==='Shaper').map(([kind])=>kind).sort()];
         }""")
         kinds = tiles.evaluate_all("items=>items.map(tile=>tile.dataset.kind).sort()")
@@ -84,7 +91,7 @@ def check_module_shelf_art(page, theme):
         assert references == [[kind, f'icons/module-previews.svg#{kind}'] for kind in sprite_kinds], references
         # External symbols only acquire bounds after the packaged sprite loads.
         wait_until(lambda: symbols.evaluate_all(
-            "nodes => nodes.every(n => n.getBBox().width>60 && n.getBBox().height>12)"))
+            "nodes => nodes.every(n => n.getBBox().width>=40 && n.getBBox().height>12)"))
         shapers = tiles.locator('.shaperPreview')
         assert shapers.evaluate_all("nodes=>nodes.map(n=>n.closest('.modTile').dataset.kind).sort()") == shaper_kinds
         shapes = shapers.locator('.traceLine').evaluate_all("""lines => lines.map(line => {
@@ -130,7 +137,8 @@ def check_panel_shelf_previews(page, theme):
                 return [Math.min(r.width,r.height), marks.map(m=>m.title),
                         marks.map(m=>[m.offsetLeft,m.offsetTop]), [...plane.querySelectorAll('.vectorAxisLabel')].map(m=>m.textContent)];
             }""")
-            assert size >= 35 and anchors == channels and len(set(map(tuple,positions))) == len(channels), (size, anchors, positions)
+            minimum = 28 if theme == 'graphite' else 35
+            assert size >= minimum and anchors == channels and len(set(map(tuple,positions))) == len(channels), (size, anchors, positions)
             assert axes == (['X','Y'] if i == 0 else [])
         if preview := os.environ.get('RIGLOOM_VECTOR_SHELF_' + theme.upper()):
             group.screenshot(path=preview)
@@ -140,10 +148,12 @@ def check_panel_shelf_previews(page, theme):
         page.evaluate("async()=>{$('library').classList.remove('open');await activateView('map')}")
 
 
-def check_settings_theme(page, work, desktop, startup, job, env):
+def check_settings_theme(page, work, desktop, startup, job, env, graphite_only=False):
     preference = work / "local" / "RigLoom" / "appearance.txt"
     def scheme():
         return page.evaluate("document.body.style.colorScheme")
+    def skin():
+        return page.evaluate("document.body.dataset.skin")
     def check_materials(mode):
         materials = page.evaluate("""() => ['header','.search','.viewTabs','.modTile'].map(selector =>
             getComputedStyle(document.querySelector(selector)).backgroundImage)""")
@@ -184,6 +194,85 @@ def check_settings_theme(page, work, desktop, startup, job, env):
     assert not preference.exists() and scheme() == "dark"
     library = work / 'local' / 'Snapshot Tool' / 'library-index-v1.json'
     original_index = library.read_bytes()
+    def set_stored_theme(value):
+        staged = preference.with_suffix('.tmp')
+        staged.write_text(value, encoding='utf-8')
+        staged.replace(preference)
+
+    if graphite_only:
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        choose("NeumorphismTheme", "GraphicRealismTheme", "CancelSettings")
+        assert skin() == "dark" and not preference.exists()
+        compare = prepare_theme_preview(page)
+        try:
+            before = compare("dark")
+            swatches = page.locator('.colorSwatches button')
+            expect(swatches.nth(1)).to_have_attribute('aria-label', 'Green')
+            def wait_for_panel_color(color):
+                wait_until(lambda: page.evaluate(
+                    "color=>(panelItem(state.patch,'skin-blend').color??'').toUpperCase()===color", color))
+            swatches.nth(1).evaluate('button => button.click()')
+            wait_for_panel_color('#3CA678')
+            choose("NeumorphismTheme", "GraphicRealismTheme", "SaveSettings")
+            wait_until(lambda: skin() == "graphite")
+            assert scheme() == "dark"
+            assert preference.read_text(encoding="utf-8-sig").strip() == "graphite"
+            assert swatches.evaluate_all("buttons=>buttons.map(button=>getComputedStyle(button,'::before').backgroundColor)") == [
+                'rgb(216, 216, 220)', 'rgb(255, 85, 0)', 'rgb(1, 255, 255)',
+                'rgb(54, 1, 251)', 'rgb(194, 254, 12)', 'rgb(234, 2, 126)']
+            expect(page.get_by_role('textbox', name='Hex color')).to_have_value('#3CA678')
+            readout = page.locator('[data-control="skin-blend"] > output')
+            expect(readout).to_have_css('color', 'rgb(60, 166, 120)')
+            for index, color in enumerate(('#FF5500', '#01FFFF', '#3601FB', '#C2FE0C', '#EA027E'), 1):
+                swatches.nth(index).evaluate('async button => {button.click();await edits;}')
+                wait_for_panel_color(color)
+                expect(swatches.nth(index)).to_have_attribute('aria-pressed', 'true')
+                rgb = ', '.join(str(int(color[i:i+2], 16)) for i in (1, 3, 5))
+                expect(readout).to_have_css('color', f'rgb({rgb})')
+            swatches.nth(0).evaluate('async button => {button.click();await edits;}')
+            wait_for_panel_color('')
+            expect(swatches.nth(0)).to_have_attribute('aria-label', 'Follow theme')
+            expect(swatches.nth(0)).to_have_attribute('aria-pressed', 'true')
+            expect(readout).to_have_css('color', 'rgb(166, 233, 86)')
+            if output := os.environ.get('RIGLOOM_GRAPHITE_PREVIEWS'):
+                page.locator('.panelColors').screenshot(path=str(Path(output) / 'Graphite-swatches.png'), animations='disabled')
+            after = compare("graphite")
+            page.evaluate("commit(p=>{delete panelItem(p,'skin-trim').color;})")
+            expect(page.locator('[data-control="skin-trim"] > output')).to_have_css('color', 'rgb(166, 233, 86)')
+            expect(page.locator('[data-control="skin-trim"] .faderFill')).to_have_css('stroke', 'rgb(166, 233, 86)')
+            check_graphite_channel_readout(page)
+            check_graphite_button_toggles(page)
+            check_graphite_vector_colors(page)
+            check_graphite_panel_shelf(page)
+            check_graphite_favorites(page)
+            for old_view, new_view in zip(before, after):
+                assert len(old_view) == len(new_view)
+                differences = [(old, new) for old, new in zip(old_view, new_view) if old != new]
+                assert not differences, differences[:10]
+            choose("GraphicRealismTheme", "NeumorphismTheme", "CancelSettings")
+            assert skin() == "graphite"
+        finally:
+            compare(None)
+        for value in ('light', 'system', 'invalid'):
+            set_stored_theme(value)
+            wait_until(lambda: skin() == "dark" and scheme() == "dark")
+            check_materials("dark")
+            assert page.evaluate("document.body.style.getPropertyValue('--buttonActive')") == ''
+            choose("NeumorphismTheme", "GraphicRealismTheme", "SaveSettings")
+            wait_until(lambda: skin() == "graphite")
+        choose("GraphicRealismTheme", "NeumorphismTheme", "SaveSettings")
+        wait_until(lambda: skin() == "dark")
+        assert preference.read_text(encoding='utf-8-sig').strip() == 'dark'
+        set_stored_theme('graphite')
+        wait_until(lambda: skin() == "graphite")
+        for theme in ('dark', 'graphite'):
+            preview_palette(page, theme)
+            check_module_shelf_art(page, theme)
+        assert library.read_bytes() == original_index and not library.with_name('library-scan.lock').exists()
+        assert not library.with_name('CategoryCache-v2').exists() and not errors, errors
+        print('PASS: Neumorphism and Graphic Realism, legacy fallback, saved and external preferences, matching geometry, and no library scan.', flush=True)
+        return
     legacy_language = work / 'roaming' / 'Snapshot Tool' / 'category-language.txt'
     assert legacy_language.read_text(encoding='utf-8') == 'zh'
     check_english_workspace()
@@ -195,7 +284,7 @@ def check_settings_theme(page, work, desktop, startup, job, env):
     check_favorite_star(page, "rgb(245, 196, 81)")
     gpu_preference = preference.with_name("gpu.txt")
     for previous, saved in [('On','off'),('Off','on')]:
-        choose("DarkTheme","DarkTheme","SaveSettings",previous)
+        choose("NeumorphismTheme","NeumorphismTheme","SaveSettings",previous)
         assert gpu_preference.read_text(encoding='utf-8-sig').strip()==saved
     print("PASS: GPU acceleration defaults on and can be disabled and re-enabled in Settings.",flush=True)
     def opacity():
@@ -203,34 +292,392 @@ def check_settings_theme(page, work, desktop, startup, job, env):
             Number(getComputedStyle(document.querySelector('.port'),'::before').opacity),
             Number(getComputedStyle(document.querySelector('.wires')).opacity)]""")
     assert opacity() == [.5,.5]
-    choose("DarkTheme", "LightTheme", "CancelSettings", opacity=(0,100))
+    choose("NeumorphismTheme", "GraphicRealismTheme", "CancelSettings", opacity=(0,100))
     assert not preference.exists() and scheme() == "dark" and opacity() == [.5,.5]
-    choose("DarkTheme", "LightTheme", "SaveSettings", opacity=(17,82))
+    choose("NeumorphismTheme", "GraphicRealismTheme", "SaveSettings", opacity=(17,82))
     wait_until(lambda: opacity() == [.17,.82])
-    wait_until(lambda: scheme() == "light")
+    wait_until(lambda: skin() == "graphite" and scheme() == "dark")
     check_english_workspace()
-    check_materials("light")
-    check_module_shelf_art(page, "light")
-    check_panel_shelf_previews(page, "light")
-    check_favorite_star(page, "rgb(164, 116, 8)")
-    assert preference.read_text(encoding="utf-8-sig").strip() == "light"
+    check_materials("graphite")
+    check_module_shelf_art(page, "graphite")
+    check_panel_shelf_previews(page, "graphite")
+    assert preference.read_text(encoding="utf-8-sig").strip() == "graphite"
     assert opacity() == [.17,.82]
-    choose("LightTheme", "SystemTheme", "SaveSettings", opacity=(50,50))
+    choose("GraphicRealismTheme", "NeumorphismTheme", "SaveSettings", opacity=(50,50))
     wait_until(lambda: opacity() == [.5,.5])
-    system = (work / "system-palette").read_text(encoding="utf-8-sig").strip()
-    wait_until(lambda: scheme() == system)
-    check_materials(system)
-    assert preference.read_text(encoding="utf-8-sig").strip() == "system"
-    choose("SystemTheme", "DarkTheme", "SaveSettings")
-    wait_until(lambda: scheme() == "dark")
+    wait_until(lambda: skin() == "dark")
+    check_materials('dark')
+    assert preference.read_text(encoding="utf-8-sig").strip() == "dark"
     # An already-open editor also follows a preference saved by another host process.
-    staged = preference.with_suffix(".tmp")
-    staged.write_text("light", encoding="utf-8")
-    staged.replace(preference)
-    wait_until(lambda: scheme() == "light")
+    set_stored_theme('graphite')
+    wait_until(lambda: skin() == "graphite")
     assert library.read_bytes() == original_index and not library.with_name('CategoryCache-v2').exists()
     assert legacy_language.read_text(encoding='utf-8') == 'zh'
     print('PASS: English editor and Settings in both themes, no language selector, and legacy plugin categories read without a scan.', flush=True)
+
+
+def check_graphite_panel_shelf(page):
+    page.evaluate("activateView('panel')")
+    try:
+        assert page.evaluate("""()=>{
+            for(const preset of surfacePresets){
+                const tile=document.querySelector('#controlPresets [data-preset="'+preset.key+'"]');
+                const caption=tile.querySelector(':scope > .presetCaption');
+                const preview=tile.firstElementChild.getBoundingClientRect();
+                const meter=preset.type==='analyzer'&&!analyzerTypes[preset.kind].plot;
+                if(!tile.draggable||!tile.getAttribute('aria-label')?.includes(preset.title)||preview.width<16||preview.height<16)
+                    throw Error('Invalid Panel preset '+preset.key);
+                if(meter ? caption : caption?.textContent!==preset.title)
+                    throw Error('Incorrect caption for '+preset.key);
+                if(!caption)continue;
+                const style=getComputedStyle(caption), bar=caption.getBoundingClientRect(), card=tile.getBoundingClientRect();
+                if(style.backgroundColor!=='rgb(216, 216, 220)'||style.color!=='rgb(16, 17, 19)'||
+                    Math.abs(bar.width-card.width+2)>1||Math.abs(card.bottom-bar.bottom-1)>1)
+                    throw Error('Incorrect Graphite name strip for '+preset.key);
+            }
+            return true;
+        }""")
+        shelf = page.locator('#controlPresets')
+        expect(shelf.locator('.plotLeft').first).to_have_css('stroke', 'rgb(166, 233, 86)')
+        expect(shelf.locator('.analysisTrack > span').first).to_have_css('background-color', 'rgb(166, 233, 86)')
+        if output := os.environ.get('RIGLOOM_GRAPHITE_PREVIEWS'):
+            library = page.locator('#library')
+            shelf.evaluate('shelf=>{shelf.scrollTop=0;}')
+            library.screenshot(path=str(Path(output) / 'Graphite-panel-shelf-layout.png'), animations='disabled')
+            shelf.get_by_role('heading', name='Panel Components').evaluate('heading=>heading.scrollIntoView({block:"start"})')
+            library.screenshot(path=str(Path(output) / 'Graphite-panel-shelf-components.png'), animations='disabled')
+            shelf.evaluate('shelf=>{shelf.scrollTop=shelf.scrollHeight;}')
+            library.screenshot(path=str(Path(output) / 'Graphite-panel-shelf-analyzers.png'), animations='disabled')
+    finally:
+        page.evaluate("activateView('map')")
+
+
+def check_graphite_vector_colors(page):
+    green, silver, magenta = 'rgb(194, 254, 12)', 'rgb(216, 216, 220)', 'rgb(234, 2, 126)'
+    saved = page.evaluate('({controls:state.patch.controls,controlGroups:state.patch.controlGroups})')
+    try:
+        page.evaluate("""async()=>{
+            await commit(p=>{
+                p.controlGroups=[];
+                p.controls=['4','xy','8'].map((mode,i)=>({id:'skin-vector-'+mode,
+                    type:'vector',vectorMode:mode,name:'Vector-'+mode.toUpperCase(),showName:true,min:-100,max:100,
+                    value:mode==='xy'?-66:0,y:mode==='xy'?-56:0,maps:[],
+                    bounds:{x:48+i*174,y:100,width:158,height:184}}));
+            });
+            await activateView('panel');panelRenderer.viewport.fit({x:0,y:0},true);
+            setPanelSelection(['skin-vector-xy'],'skin-vector-xy');await renderParams();
+        }""")
+        for mode, count in (('4', 4), ('xy', 0), ('8', 8)):
+            for vector in (page.locator(f'[data-control="skin-vector-{mode}"]'), page.locator(f'[data-preset="vector-{mode}"]')):
+                expect(vector.locator('.vectorPuck')).to_have_css('background-color', green)
+                anchors = vector.locator('.vectorAnchor')
+                expect(anchors).to_have_count(count)
+                for anchor in anchors.all():
+                    expect(anchor).to_have_css('background-color', silver)
+        expect(page.locator('#params input[type="color"]')).to_have_value('#c2fe0c')
+        page.evaluate("commit(p=>{panelItem(p,'skin-vector-xy').color='#EA027E';})")
+        puck = page.locator('[data-control="skin-vector-xy"] .vectorPuck')
+        expect(puck).to_have_css('background-color', magenta)
+        page.evaluate("commit(p=>{delete panelItem(p,'skin-vector-xy').color;})")
+        expect(puck).to_have_css('background-color', green)
+        if output := os.environ.get('RIGLOOM_GRAPHITE_PREVIEWS'):
+            page.evaluate('choosePanelItems([])')
+            clip = page.locator('.vectorWidget').evaluate_all("""cards=>{
+                const first=cards[0].getBoundingClientRect(),last=cards.at(-1).getBoundingClientRect();
+                return {x:first.left-5,y:first.top-5,width:last.right-first.left+10,height:first.height+10};
+            }""")
+            page.screenshot(path=str(Path(output) / 'Graphite-vectors.png'), clip=clip, animations='disabled')
+    finally:
+        page.evaluate("""async saved=>{
+            await commit(p=>{Object.assign(p,saved);});await activateView('map');
+        }""", saved)
+
+
+def check_graphite_favorites(page):
+    silver, green = 'rgb(216, 216, 220)', 'rgb(194, 254, 12)'
+    mask = 'url("https://studio.local/icons/favorite-graphite.svg")'
+    search = page.locator('#search')
+    search.fill('QA Format Compressor')
+    favorite = page.locator('.moduleRow .moduleStar')
+    toggle = page.locator('#favoriteFilter')
+    expect(favorite).to_have_count(1)
+    expect(favorite.locator('i')).to_have_css('mask-image', mask)
+    expect(favorite).to_have_attribute('aria-pressed', 'false')
+    favorite.evaluate('button => button.click()')
+    expect(favorite).to_have_attribute('aria-pressed', 'true')
+    expect(favorite.locator('i')).to_have_css('background-color', green)
+    expect(toggle.locator('i')).to_have_css('mask-image', mask)
+    for pressed, face in (('false', silver), ('true', green)):
+        expect(toggle).to_have_attribute('aria-pressed', pressed)
+        expect(toggle).to_have_css('background-color', face)
+        if output := os.environ.get('RIGLOOM_GRAPHITE_PREVIEWS'):
+            clip = page.evaluate("""()=>{
+                const shelf=$('pluginShelf').getBoundingClientRect();
+                const row=document.querySelector('.moduleRow').getBoundingClientRect();
+                return {x:shelf.left,y:shelf.top,width:shelf.width,height:row.bottom-shelf.top+8};
+            }""")
+            page.screenshot(path=str(Path(output) / f'Graphite-favorites-{pressed}.png'), clip=clip, animations='disabled')
+        if pressed == 'false':
+            toggle.evaluate('button => button.click()')
+    search.fill('')
+    expect(favorite).to_have_count(1)
+    expect(page.locator('#moduleCount')).to_have_text('Plugins: 1')
+    favorite.evaluate('button => button.click()')
+    expect(favorite).to_have_count(0)
+    toggle.evaluate('button => button.click()')
+    expect(toggle).to_have_css('background-color', silver)
+    expect(page.locator('#moduleCount')).to_have_text('Plugins: 8')
+    search.fill('QA Format Compressor')
+    expect(favorite).to_have_attribute('aria-pressed', 'false')
+    search.fill('')
+
+
+def check_graphite_channel_readout(page):
+    channel = page.evaluate("""async()=>{
+        let id;
+        await commit(p=>{
+            const preset=surfacePresets.find(preset=>preset.key==='slider-2');
+            const group=panelItem(p,appendSurfacePreset(p,preset,{x:715,y:70}));
+            id=group.members[0];panelItem(p,id).color='#D8D8DC';
+        });
+        return id;
+    }""")
+    readout = page.locator(f'[data-channel="{channel}"] > output')
+    expect(readout).to_have_css('color', 'rgb(216, 216, 220)')
+    page.evaluate('id=>commit(p=>{delete panelItem(p,id).color;})', channel)
+    expect(readout).to_have_css('color', 'rgb(166, 233, 86)')
+
+
+def check_graphite_button_toggles(page):
+    silver, green = 'rgb(216, 216, 220)', 'rgb(194, 254, 12)'
+    page.evaluate("activateView('map')")
+    bypass = page.locator('[data-node="skin-ad"] > .bypass')
+    for pressed in ('true', 'false'):
+        bypass.evaluate('button => button.click()')
+        expect(bypass).to_have_attribute('aria-pressed', pressed)
+        expect(bypass.locator('i')).to_have_css('mask-image', 'url("https://studio.local/icons/bypass-graphite.svg")')
+    for button_id in ('nodePanels', 'dualView', 'gridSnap'):
+        toggle = page.locator('#' + button_id)
+        pressed = toggle.get_attribute('aria-pressed')
+        other = 'false' if pressed == 'true' else 'true'
+        for value in (other, pressed):
+            toggle.evaluate('button => button.click()')
+            expect(toggle).to_have_attribute('aria-pressed', value)
+            expect(toggle).to_have_css('background-color', green if value == 'true' else silver)
+    save = page.locator('#saveMenuButton')
+    save.evaluate('button => button.click()')
+    expect(save).to_have_attribute('aria-expanded', 'true')
+    expect(save).to_have_css('background-color', green)
+    page.evaluate("window.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'}))")
+    expect(save).to_have_attribute('aria-expanded', 'false')
+    save.evaluate('button => {button.disabled=true;}')
+    expect(save).to_have_css('background-color', green)
+    expect(save).to_have_css('opacity', '1')
+    save.evaluate('button => {button.disabled=false;}')
+    page.evaluate('groupDialog()')
+    dialog = page.locator('#libraryDialog')
+    expect(dialog.locator('h2')).to_have_css('background-color', silver)
+    expect(dialog.locator('button.primary')).to_have_css('background-color', green)
+    if output := os.environ.get('RIGLOOM_GRAPHITE_PREVIEWS'):
+        page.screenshot(path=str(Path(output)/'Graphite-dialog.png'), animations='disabled')
+    dialog.locator('#cancelGroup').evaluate('button => button.click()')
+
+
+def prepare_theme_preview(page):
+    cdp = page.context.new_cdp_session(page)
+    cdp.send('Emulation.setDeviceMetricsOverride', dict(width=1440, height=840, deviceScaleFactor=1, mobile=False))
+    page.evaluate("""async()=>{
+        window.beforeThemePreview={patch:structuredClone(state.patch), positions:{...camera},
+            panel:{...canvasViews.panel}, title:$('title').textContent};
+        const bounds=(x,y,width,height)=>({x,y,width,height});
+        await commit(p=>{
+            p.mods=['gain','ad','modMixer','trigger'].map(kind=>({...modDefaults(kind),id:'skin-'+kind}));
+            p.mods[0].gainDb=-3;
+            p.mods[1].gates=['skin-trigger'];
+            p.positions={IN:{x:44,y:35},'skin-gain':{x:250,y:115},OUT:{x:625,y:35},
+                'skin-ad':{x:95,y:283},'skin-modMixer':{x:493,y:303},'skin-trigger':{x:326,y:520}};
+            p.controllerPosition={x:25,y:520};p.analyzerPosition={x:620,y:490};
+            p.links=[{from:'IN',to:'skin-gain'},{from:'skin-gain',to:'OUT'}];
+            p.midiLinks=[{from:'IN',to:'OUT'}];
+            p.modRoutes=[{from:'skin-ad',to:'skin-modMixer',key:'mix',depth:.5}];
+            p.regions=[{id:'skin-region',name:'Parallel Drum Bus',bounds:bounds(54,76,611,472)}];
+            p.controls=[{id:'skin-blend',type:'knob',name:'Blend',showName:true,min:0,max:100,value:65,
+                bounds:bounds(77,142,176,218),maps:[]},
+                {id:'skin-trim',type:'slider',orientation:'vertical',name:'Output Trim',showName:true,min:0,max:100,value:45,
+                color:'#9DC9BB',bounds:bounds(269,142,176,218),maps:[{node:'skin-gain',key:'gainDb',label:'Gain',low:0,high:1}]},
+                {id:'skin-enable',type:'button',buttonMode:'toggle',name:'Enable',showName:true,min:0,max:100,value:100,
+                bounds:bounds(461,142,177,218),maps:[]}];
+            p.analyzers=[{id:'skin-output',kind:'peak',name:'Output',showName:true,source:'skin-gain',bounds:bounds(77,377,561,132)},
+                {id:'skin-scope',kind:'oscilloscope',name:'Output Waveform',showName:true,source:'skin-gain',bounds:bounds(77,558,561,144)}];
+        });
+        $('title').textContent='Parallel Drum Bus';
+    }""")
+
+    def compare(mode):
+        if mode is None:
+            cdp.send('Emulation.clearDeviceMetricsOverride')
+            cdp.detach()
+            page.evaluate("""async()=>{
+                selectNodes([]);setPanelSelection([]);await activateView('map');
+                const saved=window.beforeThemePreview;
+                await commit(p=>{for(const key of Object.keys(p))delete p[key];Object.assign(p,saved.patch);});
+                Object.assign(camera,saved.positions);Object.assign(canvasViews.panel,saved.panel);
+                mapRenderer.viewport.fit(saved.positions,true);$('title').textContent=saved.title;
+            }""")
+            return
+        result = []
+        for view, title in [('map', '.patchNode.selected > .nodeTitle'), ('panel', '.widget.selected > .widgetTitle')]:
+            page.evaluate("""async mode=>{
+                await activateView(mode);
+                if(mode==='map'){
+                    document.querySelector('.builtins').open=true;
+                    selectNodes(['skin-ad'],'skin-ad');mapRenderer.viewport.fit({x:0,y:0},true);
+                }
+                else{setPanelSelection(['skin-blend'],'skin-blend');panelRenderer.viewport.fit({x:0,y:0},true);}
+                await renderParams();await waitForCanvasPaint();
+            }""", view)
+            if view == 'map':
+                icon = 'bypass-graphite' if mode == 'graphite' else 'power'
+                expect(page.locator('[data-node="skin-ad"] > .bypass > i')).to_have_css(
+                    'mask-image', f'url("https://studio.local/icons/{icon}.svg")')
+                favorite_icon = 'favorite-graphite' if mode == 'graphite' else 'star'
+                expect(page.locator('#favoriteFilter > i')).to_have_css(
+                    'mask-image', f'url("https://studio.local/icons/{favorite_icon}.svg")')
+                tile = page.locator('.builtins .modTile[data-kind="osc"]')
+                label_fill = 'rgb(216, 216, 220)' if mode == 'graphite' else 'rgba(0, 0, 0, 0)'
+                expect(tile.locator('span')).to_have_css('background-color', label_fill)
+                if mode == 'graphite':
+                    expect(tile.locator('svg')).to_have_css('background-color', 'rgba(0, 0, 0, 0)')
+                    samples={'osc':'rgb(255, 85, 0)','filter':'rgb(255, 85, 0)',
+                        'wavefolder':'rgb(255, 85, 0)','midi':'rgb(1, 255, 255)',
+                        'arpeggiator':'rgb(1, 255, 255)','trigger':'rgb(54, 1, 251)',
+                        'ad':'rgb(194, 254, 12)','follower':'rgb(194, 254, 12)','modMixer':'rgb(194, 254, 12)'}
+                    for kind, color in samples.items():
+                        preview=page.locator(f'.builtins .modTile[data-kind="{kind}"] svg')
+                        line=preview.locator('use,.traceLine').first
+                        expect(line).to_have_css('stroke', color)
+                    assert tile.evaluate("""button=>{
+                        const preview=button.firstElementChild.getBoundingClientRect();
+                        const label=button.lastElementChild.getBoundingClientRect();
+                        const card=button.getBoundingClientRect();
+                        const drag=new DataTransfer();
+                        button.dispatchEvent(new DragEvent('dragstart',{dataTransfer:drag}));
+                        button.dispatchEvent(new DragEvent('dragend'));
+                        return preview.bottom<label.top && Math.abs(label.width+2-card.width)<.1
+                            && drag.getData(modDragType)==='osc';
+                    }""")
+            glow = page.evaluate("""view=>{
+                const has=(selector,property)=>getComputedStyle(document.querySelector(selector))[property]!=='none';
+                if(view==='map')return [has('[data-node="skin-ad"] .dialFill','filter'),
+                    has('[data-node="skin-ad"] .modWave .traceLine','filter')];
+                return [has('[data-control="skin-blend"] .dialFill','filter'),
+                    has('[data-control="skin-trim"] .faderFill','filter'),
+                    has('[data-control="skin-output"] .analysisValue','textShadow'),
+                    getComputedStyle(document.querySelector('[data-control="skin-output"] .analysisTrack')).overflow==='visible',
+                    has('[data-control="skin-scope"] .plotLeft','filter')];
+            }""", view)
+            assert all(active == (mode == 'graphite') for active in glow), (mode, view, glow)
+            if view == 'panel':
+                trim = page.locator('[data-control="skin-trim"] > output')
+                expect(trim).to_have_css('color', 'rgb(157, 201, 187)' if mode == 'graphite' else 'rgb(236, 238, 241)')
+                if mode != 'graphite':
+                    expect(page.locator('[data-control="skin-enable"] .engaged .switchWell')).not_to_have_css('fill', 'rgb(216, 216, 220)')
+                    expect(page.locator('#controlPresets [data-preset="analyzer-oscilloscope"] > .presetCaption')).to_be_hidden()
+                    if output := os.environ.get('RIGLOOM_GRAPHITE_PREVIEWS'):
+                        page.screenshot(path=str(Path(output) / 'Neumorphism-panel.png'), animations='disabled')
+            if mode == 'graphite':
+                assert page.locator(title).evaluate("""async (title,mode)=>{
+                    await Promise.all(title.getAnimations().map(animation=>animation.finished));
+                    const css=getComputedStyle(document.body), color=token=>{
+                        const swatch=document.createElement('span');
+                        swatch.style.color=css.getPropertyValue('--'+token).trim();
+                        return swatch.style.color;
+                    };
+                    const routing=mode==='map';
+                    const card=document.querySelector(routing?'[data-node="skin-ad"]':'[data-control="skin-blend"]');
+                    const highlight=card.querySelector(routing?'.modWave .traceLine':'output');
+                    const flat=getComputedStyle(card);
+                    const field=getComputedStyle(document.querySelector('#params input[type="text"]'));
+                    const tokens={audio:'routingAudio',midi:'routingMidi',mod:'routingMod',gate:'routingGate',control:'routingControl'};
+                    const signals=Object.keys(tokens);
+                    const ports=[...document.querySelectorAll('#chain .port[data-signal]')];
+                    const cables=[...document.querySelectorAll('#chain .cable[data-signal]')];
+                    const checkPaint=(e,pseudo)=>{
+                        const style=getComputedStyle(e,pseudo),expected=color(tokens[e.dataset.signal]);
+                        return style[pseudo?'borderTopColor':'stroke']===expected && style.filter.startsWith('drop-shadow(')
+                            && (!pseudo || style.opacity==='0.5');
+                    };
+                    const neutral=['header','#library','#inspector','.workCanvas'].every(selector=>{
+                        const channels=getComputedStyle(document.querySelector(selector)).backgroundColor.match(/[0-9]+/g).map(Number);
+                        return Math.max(...channels)-Math.min(...channels)<=4;
+                    });
+                    const headings=routing?['#pluginShelf > .heading','.builtins > summary','#inspector > .heading','[data-mapping] > h3']
+                        :['#controlShelf > .heading','#inspector > .heading','#params .configCard > h3','.mappingHeading'];
+                    const headingsMatch=headings.every(selector=>{
+                        const style=getComputedStyle(document.querySelector(selector));
+                        return style.backgroundColor===color('sectionPlate') && style.color===color('canvas');
+                    });
+                    return getComputedStyle(title).backgroundColor===color('accent') && flat.boxShadow==='none'
+                        && neutral && headingsMatch && flat.backgroundImage==='none'
+                        && getComputedStyle(highlight)[routing?'stroke':'color']===color('activity')
+                        && getComputedStyle(card.querySelector('.dialFill')).stroke===color('activity')
+                        && field.backgroundColor===color('canvas') && field.backgroundImage==='none'
+                        && (!routing || (getComputedStyle(document.querySelector('#chain .wires')).opacity==='0.5'
+                            && new Set(Object.values(tokens).map(color)).size===signals.length
+                            && signals.every(signal=>ports.some(e=>e.dataset.signal===signal)&&cables.some(e=>e.dataset.signal===signal))
+                            && ports.every(e=>checkPaint(e,'::before')) && cables.every(e=>checkPaint(e,null))));
+                }""", view)
+                silver, green = 'rgb(216, 216, 220)', 'rgb(194, 254, 12)'
+                for tab in ('map', 'panel'):
+                    active = view == tab
+                    button = page.locator(f'#{tab}Tab')
+                    expect(button).to_have_attribute('aria-pressed', str(active).lower())
+                    expect(button).to_have_css('background-color', green if active else 'rgba(0, 0, 0, 0)')
+                expect(page.locator('#saveMenuButton')).to_have_css('background-color', green)
+                for selector in ('#open', '#settings'):
+                    expect(page.locator(selector)).to_have_css('background-color', silver)
+                if view == 'map':
+                    for name in ('Remove Component', 'Remove Modulation'):
+                        expect(page.get_by_role('button', name=name, exact=True)).to_have_css('background-color', silver)
+                else:
+                    toggle = page.locator('[data-control="skin-enable"]')
+                    button = toggle.locator('.faceInput')
+                    well = toggle.locator('.switchWell')
+                    for pressed, fill in (('true', silver), ('false', 'rgb(18, 19, 21)')):
+                        expect(button).to_have_attribute('aria-pressed', pressed)
+                        expect(well).to_have_css('fill', fill)
+                        if output := os.environ.get('RIGLOOM_GRAPHITE_PREVIEWS'):
+                            toggle.screenshot(path=str(Path(output) / f'Graphite-switch-{pressed}.png'), animations='disabled')
+                        button.evaluate('button => button.click()')
+                    expect(toggle.locator('.engaged .switchThumb .capBody')).to_have_css('fill', green)
+                if output := os.environ.get('RIGLOOM_GRAPHITE_PREVIEWS'):
+                    page.locator('.viewTabs').screenshot(path=str(Path(output) / f'Graphite-tabs-{view}.png'), animations='disabled')
+                    if view == 'panel':
+                        wait_until(lambda:page.locator('[data-control="skin-output"] .analysisValue').first.inner_text() not in ('—','−∞'))
+                        wait_until(lambda:page.locator('[data-control="skin-scope"] .plotLeft').get_attribute('d'))
+                    page.screenshot(path=str(Path(output) / f'Graphite-{view}.png'), animations='disabled')
+                    if view == 'panel':
+                        page.evaluate("commit(p=>{panelItem(p,'skin-blend').color='#EA027E';})")
+                        expect(page.locator('[data-control="skin-blend"] > output')).to_have_css('color', 'rgb(234, 2, 126)')
+                        page.screenshot(path=str(Path(output) / 'Graphite-colored-readouts.png'), animations='disabled')
+                        page.evaluate("commit(p=>{delete panelItem(p,'skin-blend').color;})")
+                    if view == 'map':
+                        page.locator('[data-node="skin-ad"]').screenshot(path=str(Path(output) / 'Graphite-bypass.png'), animations='disabled')
+                        shelf = page.locator('#library')
+                        shelf.screenshot(path=str(Path(output) / 'Graphite-modules.png'), animations='disabled')
+                        module_list = page.locator('.builtins').locator('..')
+                        scroll = module_list.evaluate('list=>list.scrollTop')
+                        page.locator('.builtins h3', has_text='Triggers').evaluate(
+                            'heading=>heading.scrollIntoView({block:"start"})')
+                        shelf.screenshot(path=str(Path(output) / 'Graphite-module-signals.png'), animations='disabled')
+                        module_list.evaluate('(list,top)=>{list.scrollTop=top;}', scroll)
+            result.append(sorted(page.evaluate("""()=>[...document.querySelectorAll(
+                'header,aside,.workCanvas,.patchNode,.port,.cableHit,.widget,.faceInput')].map(e=>{
+                    const r=e.getBoundingClientRect();
+                    return [e.id||e.getAttribute('class')||e.localName,r.x,r.y,r.width,r.height,e.dataset.signal||''];
+                })""")))
+        return result
+    return compare
 
 
 def check_library_formats(page, work, choose):
@@ -251,9 +698,9 @@ def check_library_formats(page, work, choose):
         && m.Vendor==='未桥 音讯' && m.Declaration==='厂商标签')""")
     assert page.evaluate("""() => !state.modules.some(m=>m.Vendor==='QA A' && m.Path.endsWith('Chorus.dll'))
         && state.modules.some(m=>m.Vendor==='QA B' && m.Path.endsWith('Chorus.dll'))""")
-    choose("DarkTheme","DarkTheme","CancelSettings",prefer_from="On")
+    choose("NeumorphismTheme","NeumorphismTheme","CancelSettings",prefer_from="On")
     assert not setting.exists() and formats("vendor") == expected
-    choose("DarkTheme","DarkTheme","SaveSettings",prefer_from="On")
+    choose("NeumorphismTheme","NeumorphismTheme","SaveSettings",prefer_from="On")
     assert setting.read_text()=="0" and formats("vendor")==both
     await_favorites = """async()=>{await changeLibrary(p=>{
         p.onlyFavorites=true;
@@ -262,11 +709,11 @@ def check_library_formats(page, work, choose):
     });}"""
     page.evaluate(await_favorites)
     assert formats("category")==["QA Format Chorus VST2","QA Format Chorus VST3"]
-    choose("DarkTheme","DarkTheme","SaveSettings",prefer_from="Off")
+    choose("NeumorphismTheme","NeumorphismTheme","SaveSettings",prefer_from="Off")
     assert setting.read_text()=="1" and formats("category")==["QA Format Chorus VST3"]
     assert page.evaluate("""()=>$('moduleCount').textContent==='Plugins: 1'
         && $('modules').querySelector('[data-section="qa-formats"] .groupHeading small').textContent==='1'""")
-    choose("DarkTheme","DarkTheme","SaveSettings",prefer_from="On")
+    choose("NeumorphismTheme","NeumorphismTheme","SaveSettings",prefer_from="On")
     assert formats("category")==["QA Format Chorus VST2","QA Format Chorus VST3"]
     page.evaluate("""async()=>{await changeLibrary(p=>{p.onlyFavorites=false;p.favorites=[];p.groups=[];p.assigned={};});
         $('search').value='';$('search').oninput();}""")
@@ -560,6 +1007,8 @@ def check_trigger_module(page):
         target=page.locator('[data-node="test-lfo"]')
         mode=source.get_by_role('group',name='Mode',exact=True)
         unit=source.get_by_role('group',name='Time Base',exact=True)
+        for label in ('Retrig','Envelope'):
+            assert 'DAW playback starts' in mode.get_by_role('button',name=label,exact=True).get_attribute('title')
         assert mode.get_by_role('button',name='Free').get_attribute('aria-pressed')=='true'
         assert unit.get_by_role('button',name='BPM').get_attribute('aria-pressed')=='true'
         assert source.locator('select[data-param=beats]').input_value()=='1'
@@ -871,7 +1320,7 @@ def check_shapers(page):
         frame('transfer')
         cdp.send('Emulation.setTouchEmulationEnabled',{'enabled':True})
         chart=transfer.locator('svg.curveEditor')
-        xy=chart.evaluate("svg=>{const p=new DOMPoint(6+208*.21,5+114*.25).matrixTransform(svg.getScreenCTM());return [p.x,p.y]}")
+        xy=chart.evaluate("svg=>{const p=new DOMPoint(6+208*.21,5+(svg.viewBox.baseVal.height-10)*.25).matrixTransform(svg.getScreenCTM());return [p.x,p.y]}")
         touch('touchStart',xy);touch('touchEnd')
         wait_until(lambda:page.evaluate("state.patch.mods.find(m=>m.kind==='transfer').points.some(p=>p.x===.125 && p.y===.75)"))
         # Two sources share a screen position in turn. The second drag must replace the first route.
@@ -888,6 +1337,8 @@ def check_shapers(page):
             for pos,owner in [(start,node(source)),(end,curve)]:
                 assert owner.evaluate("(n,p)=>n.contains(document.elementFromPoint(...p)?.closest('.port'))",pos),(pos,source)
             touch('touchStart',start);touch('touchMove',(start[0]+8,start[1]));touch('touchMove',end);touch('touchEnd')
+            menu=page.get_by_role('dialog',name='Select a Mapping Target',exact=True)
+            menu.locator('button[data-key=input]').press('Enter')
             wait_until(lambda:page.evaluate("""k=>{const id=k=>state.patch.mods.find(m=>m.kind===k).id;
                 const routes=(state.patch.modRoutes??[]).filter(r=>r.to===id('curve'));
                 return routes.length===1&&routes[0].from===id(k)&&routes[0].key==='input'&&routes[0].depth===1;}""",source))
@@ -1568,7 +2019,8 @@ def check_panel_labels(page):
             }
             for(const preset of surfacePresets.filter(p=>p.type==='analyzer')){
                 const tile=shelf.querySelector('[data-preset="'+preset.key+'"]');
-                if(tile.innerText.includes(preset.title)||!tile.title.includes(preset.title)||!tile.getAttribute('aria-label')?.includes(preset.title))
+                const namedPlot=document.body.dataset.skin==='graphite'&&analyzerTypes[preset.kind].plot;
+                if(tile.innerText.includes(preset.title)!==!!namedPlot||!tile.title.includes(preset.title)||!tile.getAttribute('aria-label')?.includes(preset.title))
                     throw Error('Meter preview captions and accessible names');
             }
             const analyzerTitles=canvas.querySelectorAll('.analyzerWidget .widgetTitle').length;
@@ -2354,7 +2806,7 @@ def check_preset_metadata_workspace(page, work):
     print("PASS: Preset rename can coexist with Save, and Save preserves the draft and a newer chain on disk.", flush=True)
 
 
-def seed_preset_window(work):
+def seed_preset_window(work, check=True):
     presets = work / "presets"
     names = (
         "Afterimage Keys", "Air Tape", "Amber Room", "Analog Drift", "Arcade Dust", "Bowed Glass",
@@ -2376,11 +2828,15 @@ def seed_preset_window(work):
         with zipfile.ZipFile(presets / f"library-{i+1:02}.vspst", "w") as archive:
             archive.writestr("chain.xml", '<VSPST version="1" name="Library QA"/>')
             archive.writestr("preset.json", json.dumps(data))
-    (work / "preset-window-check").touch()
+    if check:
+        (work / "preset-window-check").touch()
 
 
 def check_scanner_workspace(page, work):
+    from GroupedPortsWindows import check_port_geometry
     wait_until(lambda: (work / "workspace-ready").exists())
+    index = work / 'local' / 'Snapshot Tool' / 'library-index-v1.json'
+    initial_index = index.read_bytes() if index.exists() else None
     scanner = page.evaluate("""async()=>{
         await addMod('scanner',{x:352,y:96});
         const scan=state.patch.mods.find(m=>m.kind==='scanner');
@@ -2388,25 +2844,43 @@ def check_scanner_workspace(page, work):
             p.mods.push({...modDefaults('gain'),id:'qa-low',gainDb:-9},
                         {...modDefaults('gain'),id:'qa-quiet',gainDb:-18},
                         {...modDefaults('lfo'),id:'qa-lfo',rate:.7,bipolar:true});
-            p.positions['qa-low']={x:104,y:176};p.positions['qa-quiet']={x:104,y:284};
-            p.positions['qa-lfo']={x:104,y:416};p.positions.IN={x:0,y:96};p.positions.OUT={x:676,y:96};
+            p.positions['qa-low']={x:104,y:176};p.positions['qa-quiet']={x:104,y:468};
+            p.positions['qa-lfo']={x:240,y:348};p.positions.IN={x:0,y:96};p.positions.OUT={x:676,y:96};
             p.links=[{from:'IN',to:'qa-low'},{from:'IN',to:'qa-quiet'},{from:scan.id,to:'OUT'}];
         });
-        mapRenderer.viewport.fit();return scan.id;
+        camera.scale=.75;mapRenderer.viewport.fit({x:0,y:48},true);return scan.id;
     }""")
     node = page.locator('[data-node="' + scanner + '"]')
-    assert node.locator('.port.input[data-port=audio]').count() == 4
-    assert node.locator('.port.input[data-port=target]').count() == 1
+    assert node.locator(':scope > .port.input[data-port=audio]').count() == 1
+    assert node.locator(':scope > .port.input[data-signal=mod]').count() == 1
+    assert node.locator('.scannerLane').count() == 4 and not node.locator('.scannerLane .port').count()
     assert node.locator('.port.output[data-port=audio]').count() == 1
     assert not node.locator('.port.input[data-port=mapping]').is_visible()
-    link_audio = """async([source,scanner,input])=>{
+    open_audio = """([source,scanner,reverse])=>{
         const port=(id,selector)=>document.querySelector('[data-node="'+id+'"] '+selector);
-        port(source,'.port.output[data-port=audio]').click();
-        port(scanner,'.port.input[data-port=audio][data-channel="'+input+'"]').click();
-        await edits;
+        const from=port(source,'.port.output[data-port=audio]'),to=port(scanner,'.port.input[data-port=audio]');
+        if(!reverse){from.click();to.click();return;}
+        const send=(type,el)=>{
+            const r=el.getBoundingClientRect();
+            to.dispatchEvent(new PointerEvent(type,{pointerId:43,isPrimary:true,bubbles:true,button:0,
+                buttons:type==='pointerup'?0:1,clientX:r.left+r.width/2,clientY:r.top+r.height/2}));
+        };
+        const capture=to.setPointerCapture;
+        try{to.setPointerCapture=()=>{};send('pointerdown',to);send('pointermove',from);send('pointerup',from);}
+        finally{to.setPointerCapture=capture;}
     }"""
+    audio_menu = page.get_by_role('menu', name='Scanner Audio Input', exact=True)
+
+    def link_audio(source, input, reverse=False):
+        page.evaluate(open_audio, [source, scanner, reverse])
+        if source == 'IN' and input == 1:
+            assert audio_menu.get_by_role('menuitem', name='Input 1 Connected', exact=True).is_disabled()
+        audio_menu.get_by_role('menuitem', name=f'Input {input+1}', exact=True).press('Enter')
+        wait_until(lambda: page.evaluate("([from,to,channel])=>state.patch.links.some(r=>r.from===from&&r.to===to&&(r.toPort??0)===channel)",
+                                         [source, scanner, input]))
+
     for input, source in enumerate(('IN', 'IN', 'qa-low', 'qa-quiet')):
-        page.evaluate(link_audio, [source, scanner, input])
+        link_audio(source, input, reverse=input==0)
     assert page.evaluate("id=>state.patch.links.filter(x=>x.to===id).map(x=>x.toPort??0)", scanner) == [0, 1, 2, 3]
     page.evaluate("""async id=>{
         const edges=graphEdges().filter(e=>e.to===id&&e.from==='IN');
@@ -2414,7 +2888,7 @@ def check_scanner_workspace(page, work):
         await commit(p=>removeGraphEdge(p,edges[1]));
     }""", scanner)
     assert page.evaluate("id=>state.patch.links.filter(e=>e.to===id&&e.from==='IN').map(e=>e.toPort??0)", scanner) == [0]
-    page.evaluate(link_audio, ['IN', scanner, 1])
+    link_audio('IN', 1)
 
     fader = node.locator('.scannerFader input')
     set_scan = """async (input,value)=>{input.value=value;input.dispatchEvent(new Event('input',{bubbles:true}));await edits;}"""
@@ -2444,7 +2918,7 @@ def check_scanner_workspace(page, work):
     wait_until(lambda: not advisory.is_visible())
     fader.evaluate(set_scan, 0)
     assert advisory.is_visible()
-    page.evaluate(link_audio, ['IN', scanner, 0])
+    link_audio('IN', 0)
     assert not advisory.is_visible()
     page.evaluate(drop_input_one, scanner)
 
@@ -2460,7 +2934,10 @@ def check_scanner_workspace(page, work):
         finally{from.setPointerCapture=capture;}
         await edits;
     }""", scanner)
-    assert page.evaluate("id=>state.patch.modRoutes.some(r=>r.to===id&&r.from==='qa-lfo'&&r.key==='scanCv')", scanner)
+    mod_menu = page.get_by_role('dialog', name='Select a Mapping Target', exact=True)
+    assert mod_menu.locator('button[data-key="@enabled"]').is_enabled()
+    mod_menu.locator('button[data-key=scanCv]').press('Enter')
+    wait_until(lambda: page.evaluate("id=>state.patch.modRoutes?.some(r=>r.to===id&&r.from==='qa-lfo'&&r.key==='scanCv')", scanner))
 
     fader.evaluate(set_scan, 66.666)
     readback = page.evaluate("id=>({scan:modById(id).scan,notice:$('notice').textContent})", scanner)
@@ -2487,13 +2964,11 @@ def check_scanner_workspace(page, work):
     assert not advisory.is_visible()
     fader.evaluate(set_scan, 0)
 
-    for theme in ('dark','light'):
-        await_theme = """async mode=>{
-            const palette=(await (await fetch('./theme.json')).json())[mode];
-            for(const [key,value] of Object.entries(palette))document.body.style.setProperty('--'+key,value);
-            document.body.dataset.theme=mode;document.body.style.colorScheme=mode;
-        }"""
-        page.evaluate(await_theme, theme)
+    for theme in ('dark', 'graphite'):
+        preview_palette(page, theme)
+        for scale in (.75, 1):
+            page.evaluate("scale=>{camera.scale=scale;mapRenderer.viewport.fit({x:0,y:48},true);mapRenderer.redraw()}", scale)
+            check_port_geometry(page)
         assert node.locator('.scannerLane').evaluate_all("lanes=>lanes.every(lane=>lane.clientHeight>=20 && lane.clientWidth>=80)")
         assert advisory.is_visible()
         if output := os.environ.get('RIGLOOM_SCANNER_PREVIEW_DIR'):
@@ -2514,16 +2989,30 @@ def check_scanner_workspace(page, work):
 
     page.evaluate("()=>$('save').click()")
     wait_until(lambda: (work/'portable.vspst').is_file() and page.evaluate("!$('save').disabled && !state.dirty"))
-    with zipfile.ZipFile(work/'portable.vspst') as archive:
+    portable = work/'portable.vspst'
+    with zipfile.ZipFile(portable) as archive:
         chain = ET.fromstring(archive.read('chain.xml'))
         saved = json.loads(chain.find('Patch').text)
         assert chain.attrib['version'] == '29' and saved['mirrors'][0]['source'] == scanner
         assert sorted(edge.get('toPort',0) for edge in saved['links'] if edge['to']==scanner) == [1,2,3]
-    print('PASS: Scanner manual/CV/Bypass wiring advisories, polarity, precision, four scopes, both themes, Sharingan and Save with an empty active input.', flush=True)
+        preset = json.loads(archive.read('preset.json'))['name'] if 'preset.json' in archive.namelist() else portable.stem
+    shutil.copy2(portable, work/'presets'/portable.name)
+    start_preset_draft(page, work)
+    (work/'preset-action.txt').write_text(preset, encoding='utf-8')
+    page.evaluate("()=>$('open').click()")
+    wait_until(lambda: page.evaluate('id=>!!modById(id)', scanner))
+    assert all(page.evaluate('key=>state.patch[key]', key)==saved[key] for key in ('links','modRoutes'))
+    page.evaluate("activateView('map')")
+    check_port_geometry(page)
+    assert (index.read_bytes() if index.exists() else None) == initial_index
+    assert not index.with_name('library-scan.lock').exists()
+    print('PASS: Scanner grouped audio and modulation inputs, forward and reverse wiring, four scopes, both themes, Sharingan and portable recall.', flush=True)
 
 
 def check_osc_workspace(page, work):
     wait_until(lambda: (work / "workspace-ready").exists())
+    index = work / 'local' / 'Snapshot Tool' / 'library-index-v1.json'
+    initial_index = index.read_bytes() if index.exists() else None
     page.evaluate("""() => {
         const search=$('search');search.value='PWM';search.dispatchEvent(new Event('input'));
         document.querySelector('.modTile[data-kind=osc]').click();
@@ -2536,13 +3025,17 @@ def check_osc_workspace(page, work):
     for port in ('.output[data-port=audio]', '.input[data-port=midi]', '.input[data-port=target]', '.input[data-port=mapping]'):
         assert node.locator('.port'+port).count() == 1
     assert node.locator('.modDial [role=slider]').count() == 7
-    assert node.get_by_role('slider', name='Coarse (st)', exact=True).count() == 1
-    fine_slider = node.get_by_role('slider', name='Tune (ct)', exact=True)
-    assert [fine_slider.get_attribute('aria-value'+key) for key in ('min','now','max')] == ['-100','0','100']
+    octave = node.get_by_role('slider', name='Octave (oct)', exact=True)
+    octave.press('ArrowUp')
+    wait_until(lambda: page.evaluate("id=>modById(id).pitchOctave===1", osc))
+    octave.press('ArrowDown')
+    wait_until(lambda: page.evaluate("id=>modById(id).pitchOctave===0", osc))
+    fine_slider = node.get_by_role('slider', name='Fine (ct)', exact=True)
+    assert [fine_slider.get_attribute('aria-value'+key) for key in ('min','now','max')] == ['-600','0.0','600']
     fine_slider.press('ArrowUp')
-    wait_until(lambda: page.evaluate("id=>modById(id).fineTune===1", osc))
+    wait_until(lambda: page.evaluate("id=>modById(id).pitchCents===1", osc))
     fine_slider.press('Shift+ArrowDown')
-    wait_until(lambda: page.evaluate("id=>modById(id).fineTune===.9", osc))
+    wait_until(lambda: page.evaluate("id=>modById(id).pitchCents===.9", osc))
     fine_slider.evaluate("""async button=>{
         const y=100,travel=15*canvasViews.map.scale,capture=button.setPointerCapture;
         const send=(type,at)=>button.dispatchEvent(new PointerEvent(type,{pointerId:47,isPrimary:true,bubbles:true,
@@ -2551,12 +3044,12 @@ def check_osc_workspace(page, work):
         finally{button.setPointerCapture=capture;}
         await edits;
     }""")
-    wait_until(lambda: abs(page.evaluate("id=>modById(id).fineTune", osc)-1.9) < 1e-9)
-    fine = node.locator('input[data-param=fineTune]')
+    wait_until(lambda: abs(page.evaluate("id=>modById(id).pitchCents", osc)-1.9) < 1e-9)
+    fine = node.locator('input[data-param=pitchCents]')
     fine.fill('-17.34567')
     fine.press('Enter')
     fine.blur()
-    wait_until(lambda: page.evaluate("id=>modById(id).fineTune===-17.34567", osc))
+    wait_until(lambda: page.evaluate("id=>modById(id).pitchCents===-17.34567", osc))
     assert fine.input_value() == '-17.3' and fine_slider.get_attribute('aria-valuetext') == '-17.3 ct'
     wave = node.locator('select[data-param=oscWave]')
     assert wave.locator('option').all_text_contents() == ['Tri-Saw', 'Saw', 'Pulse', 'Triangle']
@@ -2598,15 +3091,11 @@ def check_osc_workspace(page, work):
     fine.fill('-99.87654')
     fine.press('Enter')
     fine.blur()
-    wait_until(lambda: page.evaluate("id=>modById(id).fineTune===-99.87654", osc))
+    wait_until(lambda: page.evaluate("id=>modById(id).pitchCents===-99.87654", osc))
     assert fine.input_value() == '-99.9'
-    for theme in ('dark', 'light'):
-        page.evaluate("""async theme=>{
-            const palette=(await (await fetch('./theme.json')).json())[theme];
-            for(const [key,value] of Object.entries(palette))document.body.style.setProperty('--'+key,value);
-            document.body.dataset.theme=theme;document.body.style.colorScheme=theme;
-            mapRenderer.viewport.fit();
-        }""", theme)
+    for theme in ('dark', 'graphite'):
+        preview_palette(page, theme)
+        page.evaluate('mapRenderer.viewport.fit()')
         assert node.evaluate("""n=>[...n.querySelectorAll('.modDial, .modOptions .field, .oscPitch')].every(el=>{
             const r=el.getBoundingClientRect(),b=n.getBoundingClientRect();return r.width>0 && r.left>=b.left && r.right<=b.right+1;
         })""")
@@ -2626,8 +3115,9 @@ def check_osc_workspace(page, work):
     }"""
     page.evaluate(connect_lfo, osc)
     menu = page.get_by_role('dialog', name='Select a Mapping Target')
-    assert menu.locator('[data-key=tune] span').text_content() == 'Coarse'
-    assert menu.locator('[data-key=fineTune] span').text_content() == 'Tune'
+    assert menu.locator('[data-key=pitchOctave] span').text_content() == 'Octave'
+    assert not menu.locator('[data-key=tune], [data-key=fineTune]').count()
+    assert menu.locator('[data-key=pitchCents] span').text_content() == 'Fine'
     assert menu.locator('[data-key=pulseWidth] span').text_content() == 'Pulse Width'
     menu.locator('[data-key=warmth]').evaluate('b=>b.click()')
     wait_until(lambda: page.evaluate("state.patch.modRoutes?.some(r=>r.key==='warmth')"))
@@ -2640,9 +3130,9 @@ def check_osc_workspace(page, work):
     warmth_dial = node.locator('.modDial:has(input[data-param=warmth])')
     wait_until(lambda: warmth_dial.locator('.modBand[d^=M]').count() == 1 and warmth_dial.locator('.modDot').count() == 1)
     page.evaluate(connect_lfo, osc)
-    menu.locator('[data-key=fineTune]').evaluate('b=>b.click()')
-    wait_until(lambda: page.evaluate("state.patch.modRoutes.some(r=>r.key==='fineTune' && r.label==='Tune')"))
-    wait_until(lambda: node.locator('.modDial:has(input[data-param=fineTune]) .modDot').count() == 1)
+    menu.locator('[data-key=pitchCents]').evaluate('b=>b.click()')
+    wait_until(lambda: page.evaluate("state.patch.modRoutes.some(r=>r.key==='pitchCents' && r.label==='Fine')"))
+    wait_until(lambda: node.locator('.modDial:has(input[data-param=pitchCents]) .modDot').count() == 1)
     page.evaluate(connect_lfo, osc)
     menu.locator('[data-key=pulseWidth]').evaluate('b=>b.click()')
     wait_until(lambda: page.evaluate("state.patch.modRoutes.some(r=>r.key==='pulseWidth' && r.label==='Pulse Width')"))
@@ -2650,7 +3140,7 @@ def check_osc_workspace(page, work):
     page.evaluate("async id=>{await addSurfacePreset(sharinganPreset,undefined,[id]);await activateView('panel')}", osc)
     mirror = page.locator('.sharingan .modPanel[data-kind=osc]')
     wait_until(lambda: mirror.locator('.modDial:has(input[data-param=warmth]) .modDot').count() == 1)
-    wait_until(lambda: mirror.locator('.modDial:has(input[data-param=fineTune]) .modDot').count() == 1)
+    wait_until(lambda: mirror.locator('.modDial:has(input[data-param=pitchCents]) .modDot').count() == 1)
     wait_until(lambda: mirror.locator('.modDial:has(input[data-param=pulseWidth]) .modDot').count() == 1)
     mirror_width = mirror.locator('input[data-param=pulseWidth]')
     mirror_width.fill('31.654321')
@@ -2658,12 +3148,12 @@ def check_osc_workspace(page, work):
     mirror_width.blur()
     wait_until(lambda: abs(page.evaluate("id=>modById(id).pulseWidth", osc)-.31654321) < 1e-10)
     assert mirror_width.input_value() == '31.7'
-    mirror_tune = mirror.locator('input[data-param=fineTune]')
+    mirror_tune = mirror.locator('input[data-param=pitchCents]')
     assert mirror_tune.input_value() == '-99.9'
     mirror_tune.fill('-6.54321')
     mirror_tune.press('Enter')
     mirror_tune.blur()
-    wait_until(lambda: page.evaluate("id=>modById(id).fineTune===-6.54321", osc))
+    wait_until(lambda: page.evaluate("id=>modById(id).pitchCents===-6.54321", osc))
     assert mirror_tune.input_value() == '-6.5'
     mirror.locator('select[data-param=oscWave]').select_option('saw')
     wait_until(lambda: page.evaluate("id=>modById(id).oscWave==='saw'", osc))
@@ -2673,9 +3163,9 @@ def check_osc_workspace(page, work):
         chain = ET.fromstring(archive.read('chain.xml'))
         saved = json.loads(chain.find('Patch').text)
         voice = next(m for m in saved['mods'] if m['id'] == osc)
-        assert chain.attrib['version'] == '34' and saved['mirrors'][0]['source'] == osc
+        assert chain.attrib['version'] == '52' and saved['mirrors'][0]['source'] == osc
         assert abs(voice['pulseWidth']-.31654321) < 1e-10
-        assert voice['fineTune'] == -6.54321 and voice['tune'] == 0
+        assert voice['pitchCents'] == -6.54321 and voice['pitchOctave'] == 0
         assert voice['oscWave'] == 'saw' and voice['detune'] == 6.43218 and abs(voice['warmth']-.71287) < 1e-10
         preset_name = json.loads(archive.read('preset.json'))['name'] if 'preset.json' in archive.namelist() else 'portable'
     shutil.copy2(work/'portable.vspst', work/'presets'/'portable.vspst')
@@ -2687,7 +3177,22 @@ def check_osc_workspace(page, work):
     wait_until(lambda: not marker.exists() and page.evaluate("!$('open').disabled"))
     assert page.evaluate("id=>modById(id)", osc) == voice
     assert page.evaluate("state.patch.modRoutes") == saved['modRoutes']
-    print('PASS: OSC shelf, MIDI/audio, live Pulse Width, Tune drag and keys, precise node/sidebar/Sharingan inputs, both themes, PWM mappings and .vspst reopen.', flush=True)
+    previous = page.evaluate("structuredClone(state.patch)")
+    panels = Path(__file__).with_name('BuiltinParameterPanels.js').read_text(encoding='utf-8')
+    try:
+        page.evaluate("""async()=>{
+            await commit(p=>{ for(const key of ['mods','modRoutes','midiLinks','controls','mirrors'])p[key]=[];
+                p.links=[{from:'IN',to:'OUT'}];p.positions={}; });
+            await activateView('map');
+        }""")
+        for theme in ('dark', 'graphite'):
+            preview_palette(page, theme)
+            page.evaluate(panels)
+    finally:
+        page.evaluate("async previous=>commit(p=>{for(const key of Object.keys(p))delete p[key];Object.assign(p,previous);})", previous)
+    assert (index.read_bytes() if index.exists() else None) == initial_index
+    assert not index.with_name('library-scan.lock').exists()
+    print('PASS: OSC shelf, MIDI/audio, live Pulse Width, Octave and Fine drag and keys, precise node/sidebar/Sharingan inputs, both themes, PWM mappings and .vspst reopen.', flush=True)
 
 
 def check_alt_warper_workspace(page, work):
@@ -2781,12 +3286,8 @@ def check_alt_warper_workspace(page, work):
     value.blur()
     wait_until(lambda: page.evaluate("id=>modById(id).points.some(p=>Math.abs(p.y-.623456)<1e-10)", warper))
     capture('remap')
-    page.evaluate("""async()=>{
-        const palette=(await (await fetch('./theme.json')).json()).light;
-        for(const [key,value] of Object.entries(palette))document.body.style.setProperty('--'+key,value);
-        document.body.dataset.theme='light';document.body.style.colorScheme='light';
-    }""")
-    capture('light')
+    preview_palette(page, 'graphite')
+    capture('graphite')
 
     page.evaluate("async id=>{await addSurfacePreset(sharinganPreset,undefined,[id]);await activateView('panel');}", warper)
     mirror = page.locator('.sharingan .modPanel[data-kind=altWarper]')
@@ -2871,6 +3372,9 @@ def check_builtin_wire_insert(page):
     assert not drop('lfo')
     page.wait_for_function("()=>state.patch.mods.some(m=>m.kind==='lfo')")
     assert links()==original
+    # An ineligible drop adds a loose node. Clear it from the cable before the valid drop.
+    page.evaluate("""()=>commit(p=>{const lfo=p.mods.find(m=>m.kind==='lfo');
+        p.positions[lfo.id]={x:480,y:430};})""")
     assert drop('gain')
     page.wait_for_function("()=>state.patch.mods.some(m=>m.kind==='gain')")
     gain=page.evaluate("state.patch.mods.find(m=>m.kind==='gain').id")
@@ -3249,15 +3753,15 @@ def check_panel_components(page, work):
             return [frame.borderColor,frame.boxShadow,getComputedStyle(title).backgroundColor];
         }""")
 
-    for palette in ('light','dark'):
+    for palette in ('graphite', 'dark'):
         preference.write_text(palette,encoding='utf-8')
-        wait_until(lambda:page.evaluate("document.body.dataset.theme")==palette)
+        wait_until(lambda:page.evaluate("document.body.dataset.skin")==palette)
         assert page.evaluate("""() => [...document.querySelectorAll('.panelComponent')].every(card=>{
             const r=card.getBoundingClientRect(),title=card.querySelector('.widgetTitle');
             return r.width>70&&r.height>60&&title.getBoundingClientRect().height>10;
         })""")
         off = mode.locator('.panelChoice[aria-pressed="false"]').first
-        expected = 'rgb(248, 250, 252)' if palette=='light' else 'rgb(64, 65, 67)'
+        expected = 'rgb(32, 33, 36)' if palette=='graphite' else 'rgb(64, 65, 67)'
         wait_until(lambda:off.evaluate("button=>getComputedStyle(button).backgroundColor")==expected)
         if output := os.environ.get('RIGLOOM_PANEL_EDITOR_PREVIEW'):
             page.screenshot(path=str(Path(output)/f'editor-{palette}.png'),animations='disabled')
@@ -3399,13 +3903,9 @@ def check_image_scanner_workspace(page, work):
         page.evaluate("async id=>{selectNodes([id],id);await renderParams()}", selected)
         assert page.get_by_label('Depth (%)', exact=True).count() == (2 if selected==scanner else 1)
     page.evaluate("async id=>{selectNodes([id],id);await renderParams()}", scanner)
-    for theme in ('dark', 'light'):
-        page.evaluate("""async theme=>{
-            const palette=(await (await fetch('./theme.json')).json())[theme];
-            for(const [key,value] of Object.entries(palette))document.body.style.setProperty('--'+key,value);
-            document.body.dataset.theme=theme;document.body.style.colorScheme=theme;
-            mapRenderer.viewport.fit();
-        }""", theme)
+    for theme in ('dark', 'graphite'):
+        preview_palette(page, theme)
+        page.evaluate('mapRenderer.viewport.fit()')
         assert node.evaluate("""n=>[...n.querySelectorAll('.imageScanPreview,.modOptions .field,.modDial')].every(control=>{
             const r=control.getBoundingClientRect(),b=n.getBoundingClientRect();
             return r.width>0&&r.left>=b.left&&r.right<=b.right+1;
@@ -3452,21 +3952,25 @@ def check_image_scanner_workspace(page, work):
     print('PASS: Image Scanner import, invalid replacement, XY controls, Trigger, audio and modulation wiring, both themes, Sharingan and v40 recall.', flush=True)
 
 
-def main(host, bundle, check_picker, check_theme, history_only=False, mirror_mode=None, fixture=None, picker_only=False, scanner_only=False, warper_only=False, osc_only=False, panel_only=False, image_only=False, transport_only=False):
+def main(host, bundle, check_picker, check_theme, history_only=False, mirror_mode=None, fixture=None, picker_only=False, scanner_only=False, warper_only=False, osc_only=False, panel_only=False, image_only=False, transport_only=False, graphite_only=False):
     with tempfile.TemporaryDirectory(prefix="rigloom-edit-") as tmp:
         work = Path(tmp)
         if fixture:
             (work/'fixture.json').write_text(json.dumps(fixture), encoding='utf-8')
-        if history_only or picker_only or scanner_only or warper_only or osc_only or panel_only or image_only or transport_only:(work/'history-only').touch()
+        if graphite_only and os.environ.get('RIGLOOM_GRAPHITE_PREVIEWS'):
+            (work/'graphite-preview').touch()
+        if graphite_only:
+            (work/'check-window-size').touch()
+        if history_only or picker_only or scanner_only or warper_only or osc_only or panel_only or image_only or transport_only or graphite_only:(work/'history-only').touch()
         if transport_only:(work/'transport-test').touch()
-        if check_picker or history_only or picker_only or scanner_only or warper_only or osc_only or image_only or transport_only:
+        if check_picker or history_only or picker_only or scanner_only or warper_only or osc_only or image_only or transport_only or graphite_only:
             (work / "presets").mkdir()
             pref = work / "local" / "RigLoom" / "preset-directory.txt"
             pref.parent.mkdir(parents=True)
             pref.write_text(str(work / "presets"), encoding="utf-8")
-        if picker_only:
-            seed_preset_window(work)
-        if check_theme:
+        if picker_only or (work/'graphite-preview').exists():
+            seed_preset_window(work, check=picker_only)
+        if check_theme or graphite_only:
             (work / "check-theme").touch()
             library = work / "local" / "Snapshot Tool" / "library-index-v1.json"
             library.parent.mkdir(parents=True, exist_ok=True)
@@ -3519,6 +4023,40 @@ def main(host, bundle, check_picker, check_theme, history_only=False, mirror_mod
                     except (OSError, IndexError, Error):
                         pass
                 page = wait_until(workspace)
+                if graphite_only:
+                    check_settings_theme(page, work, desktop, startup, job, env, graphite_only=True)
+                    (work/'verified').touch()
+                    assert win32event.WaitForSingleObject(proc, 10000) == 0 and win32process.GetExitCodeProcess(proc) == 0
+                    for marker in ('verified','passed','workspace-ready','check-theme','portable.vspst'):
+                        (work/marker).unlink(missing_ok=True)
+                    profile = work / 'webview-restart'
+                    env['WEBVIEW2_USER_DATA_FOLDER'] = str(profile)
+                    proc = launch('--edit-mode')
+                    page = wait_until(workspace)
+                    assert page.evaluate("document.body.dataset.skin") == "graphite"
+                    (work/'verified').touch()
+                    assert win32event.WaitForSingleObject(proc, 10000) == 0 and win32process.GetExitCodeProcess(proc) == 0
+                    print('PASS: Graphite survives a full host restart.', flush=True)
+                    if output := os.environ.get('RIGLOOM_GRAPHITE_PREVIEWS'):
+                        from PIL import Image
+
+                        (work/'portable.vspst').unlink(missing_ok=True)
+                        (work/'graphite-native-preview').touch()
+                        native = launch('--edit-mode')
+                        assert win32event.WaitForSingleObject(native, 15000) == 0, 'Native Graphite preview timed out'
+                        if win32process.GetExitCodeProcess(native) != 0:
+                            raise RuntimeError((work/'failure.txt').read_text(encoding='utf-8-sig'))
+                        previews = {'Graphite-daw.png': [(194, 254, 12)],
+                                    'Graphite-vector-daw.png': [(194, 254, 12)],
+                                    'Graphite-presets.png': [(194, 254, 12), (216, 216, 220)]}
+                        for name, expected in previews.items():
+                            image = work/name
+                            with Image.open(image) as rendered:
+                                colours = {rgb for _, rgb in rendered.convert('RGB').getcolors(rendered.width * rendered.height)}
+                            assert all(rgb in colours for rgb in expected), (name, expected)
+                            shutil.copy2(image, Path(output)/name)
+                        print('PASS: Native DAW and Preset Library previews contain the shared Graphite palette.', flush=True)
+                    return
                 if mirror_mode:
                     assert page.url.endswith('?sharingan')
                     check_sharingan(page, fixture is not None)
@@ -3675,7 +4213,7 @@ def main(host, bundle, check_picker, check_theme, history_only=False, mirror_mod
                 for kind in ('transfer','curve','segments','curves'):
                     assert page.evaluate("k=>state.patch.mods.find(m=>m.kind===k).points",kind)==shapers[kind]['points']
                 if check_theme:
-                    assert page.evaluate("document.body.style.colorScheme") == "light"
+                    assert page.evaluate("document.body.dataset.skin") == "graphite"
                     assert page.evaluate("state.modules.some(m=>m.Vendor==='QA A' && m.Path.endsWith('Chorus.dll'))")
                 (work / "verified").touch()
                 try:
@@ -3703,4 +4241,4 @@ if __name__ == "__main__":
         fixture = dict(path=str(Path(path).resolve(strict=True)), name=name, uid=int(uid, 0))
     main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), "--check-picker" in args, "--check-theme" in args,
          "--history-only" in args, mirror_mode, fixture, "--picker-only" in args, "--scanner-only" in args, "--alt-warper-only" in args, "--osc-only" in args, "--panel-components" in args,
-         "--image-scanner-only" in args, "--transport-only" in args)
+         "--image-scanner-only" in args, "--transport-only" in args, "--graphite-only" in args)

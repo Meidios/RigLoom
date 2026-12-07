@@ -2,6 +2,7 @@
 
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <string_view>
+#include "OscillatorPitch.h"
 
 namespace vstools {
 class MacroOscillator {
@@ -13,6 +14,7 @@ public:
         PlayMode mode=PlayMode::gate;
         double tune=0., harmonics=.5, timbre=.5, morph=.5, level=1., decay=.5, colour=.5;
         double pitchEnvelope=0., timbreEnvelope=0., morphEnvelope=0., outputDb=-6.;
+        OscillatorPitch pitch;
     };
     struct Frame {float out=0.f, aux=0.f;};
     struct Reading {

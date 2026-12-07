@@ -52,7 +52,8 @@ public:
                 content->setText(fonts->tabular(content->getText()));
         return Drawable::createFromSVG(*xml);
     }
-    Colour colour(const char* token) const {
+    Colour colour(const char* token, const char* fallback = nullptr) const {
+        if (fallback && !theme.hasProperty(token)) token = fallback;
         return Colour::fromString("ff" + theme[token].toString().substring(1));
     }
     void readoutBackground(Graphics& g, Rectangle<float> area, float inset=0.f, bool rightAligned=false) const {
@@ -62,6 +63,28 @@ public:
         const auto radius=theme.hasProperty("surfaceBase")?10.5f:8.5f;
         g.setColour(colour("pressed").withAlpha(.60f));
         g.fillRoundedRectangle(area,jmin(radius,area.getHeight()*.5f,area.getWidth()*.5f));
+    }
+    void drawActivityReadout(Graphics& g, const String& text, Rectangle<float> area, Justification align, Colour ink, bool active = true) const {
+        if (active && theme.hasProperty("activity")) {
+            g.setColour(ink.withMultipliedAlpha(.12f));
+            for (const auto offset : {Point<float>{-1,0}, Point<float>{1,0}, Point<float>{0,-1}, Point<float>{0,1}})
+                g.drawText(text,area.translated(offset.x,offset.y),align);
+        }
+        g.setColour(ink);
+        g.drawText(text,area,align);
+    }
+    void drawActivityTrace(Graphics& g, const Path& path, Colour ink, float width) const {
+        if (theme.hasProperty("activity")) {
+            g.setColour(ink.withMultipliedAlpha(.10f)); g.strokePath(path,PathStrokeType(width+5.f));
+            g.setColour(ink.withMultipliedAlpha(.25f)); g.strokePath(path,PathStrokeType(width+2.f));
+        }
+        g.setColour(ink);
+        g.strokePath(path,PathStrokeType(width));
+    }
+    void drawActivityHalo(Graphics& g, Rectangle<float> area, Colour ink) const {
+        if (!theme.hasProperty("activity") || area.isEmpty()) return;
+        g.setColour(ink.withMultipliedAlpha(.12f)); g.fillRoundedRectangle(area.expanded(3.f),4.f);
+        g.setColour(ink.withMultipliedAlpha(.28f)); g.fillRoundedRectangle(area.expanded(1.25f),2.5f);
     }
     void styleLabel(Label& label, float size, Colour ink, bool semibold = false) const {
         label.setFont(fonts->font(size, semibold));
@@ -100,7 +123,7 @@ public:
         const bool focused = button.hasKeyboardFocus(false);
         const bool focusFill = focused && !outlineFocus;
         const bool dark = theme.hasProperty("surfaceBase");
-        if (!dark && !outerRadius) {
+        if (!dark && !outerRadius && !theme.hasProperty("controlFill")) {
             LookAndFeel_V4::drawButtonBackground(g,button,focusFill ? base.darker(.12f) : base,over,down);
             return;
         }
@@ -127,7 +150,8 @@ public:
             }
             relief(g,frame,radius,top,bottom,pressed);
         } else {
-            const auto fill = neutral ? colour(down ? "pressed" : hovered ? "hover" : "card")
+            const auto fill = base == colour("buttonActive", "accent") && theme.hasProperty("buttonActive") ? base
+                : neutral ? colour(down ? "pressed" : hovered ? "hover" : "card")
                 : down ? base.darker(.12f) : hovered ? base.brighter(.05f) : base;
             card(g,frame,fill,neutral ? colour("border") : fill,radius);
         }
@@ -193,11 +217,11 @@ public:
         const auto area=label.getLocalBounds().toFloat();
         if(label.getText().isNotEmpty())readoutBackground(g,area,18.f);
         if (label.isBeingEdited()) { LookAndFeel_V4::drawLabel(g,label); return; }
-        g.setColour(label.findColour(Label::textColourId));
         g.setFont(label.getFont());
         auto* slider=dynamic_cast<Slider*>(label.getParentComponent());
         const auto mapped=(slider?slider->getProperties():label.getProperties())["mappedText"].toString();
-        g.drawText(fonts->tabular(mapped.isEmpty()?label.getText():mapped),label.getLocalBounds(),label.getJustificationType());
+        drawActivityReadout(g,fonts->tabular(mapped.isEmpty()?label.getText():mapped),area,
+            label.getJustificationType(),label.findColour(Label::textColourId));
     }
     SharedResourcePointer<PanelFonts> fonts;
     var theme;

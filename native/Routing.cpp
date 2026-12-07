@@ -160,7 +160,7 @@ RoutePlan::RoutePlan(const Slots& slots, const var& model, int block,double rate
         const double destPort=inputPort.isVoid()?0.:(double)inputPort;
         const auto* module=dst>out?modulation.patchModule(dst-out-1):nullptr;
         const int inputCount=dst>out && modulation.scannerProcessor(dst-out-1)?Scanner::inputCount
-            :1+(module?(int)module->type.monoInputs.size():0);
+            :module?module->type.audioInputCount():1;
         require((inputPort.isVoid() || number(inputPort)) && destPort==std::floor(destPort) && destPort>=0 && destPort<inputCount,
                 "Unknown audio input port.");
         fromPorts[dst].push_back(port);
@@ -227,7 +227,7 @@ RoutePlan::RoutePlan(const Slots& slots, const var& model, int block,double rate
                 require(ports>0,"Invalid MIDI output.");
                 src=out+1+mod;
             }else require(src<0 || slots[src]->fx->producesMidi(),"Invalid MIDI output.");
-            require(dst==out || (dst>out && (modulation.isBuiltinInstrument(dst-out-1) || modulation.isMidiEffect(dst-out-1))) ||
+            require(dst==out || (dst>out && modulation.acceptsBuiltinMidi(dst-out-1)) ||
                     (dst>=0 && dst<out && (slots[dst]->type.isInstrument || slots[dst]->fx->acceptsMidi())),"Invalid MIDI input.");
             const int port=readOutputPort(edge["fromPort"],ports);
             const unsigned channels=port?1u<<(port-1):(ports>1?(1u<<(ports-1))-1u:1u);
@@ -270,6 +270,9 @@ RoutePlan::RoutePlan(const Slots& slots, const var& model, int block,double rate
                     stage.extra.resize((size_t)jmax(0,utilityOutputs(def)-1));
                     for(auto& output:stage.extra)output.setSize(2,jmin(block,Modulation::quantum));
                 }
+                if(const auto* module=modulation.patchModule(i-out-1);module && module->type.stereoSidechain
+                    && std::find(toPorts[i].begin(),toPorts[i].end(),1)!=toPorts[i].end())
+                    stage.sidechain.setSize(2,jmin(block,Modulation::quantum));
                 if(modulation.operatorSynth(i-out-1))stage.vcoConnected=vcoConnected[i] || analysis.listensToPort(i,1);
             }
             if(i<nodeCount){
@@ -288,7 +291,8 @@ RoutePlan::RoutePlan(const Slots& slots, const var& model, int block,double rate
                 edge.gain.reset(rate,.005);edge.gain.setCurrentAndTargetValue(i>out && modulation.hasPower(i) && modulation.powerOff(i)?1.f:edge.activeGain);
                 edge.fromPort=fromPorts[i][ordinal];
                 edge.toPort=toPorts[i][ordinal];
-                if(i>out && i<nodeCount && modulation.patchModule(i-out-1))edge.monoChannel=edge.toPort-1;
+                if(const auto* module=i>out && i<nodeCount?modulation.patchModule(i-out-1):nullptr;
+                    module && !module->type.stereoSidechain)edge.monoChannel=edge.toPort-1;
                 edge.source = s < 0 ? -1 : stageFor[s];
                 int samples = longest - (s < 0 ? 0 : arrival[s]);
                 delaySamples += (size_t) samples;
@@ -304,6 +308,7 @@ RoutePlan::RoutePlan(const Slots& slots, const var& model, int block,double rate
                 if(auto* macro=modulation.macroOsc(mod))total+=macro->latency();
                 if(auto* sat=modulation.saturatorProcessor(mod);sat && (modulation.hasPower(i) || !modulation.bypassed(mod)))total+=sat->latency();
                 if(modulation.imageScanner(mod))total+=ImageScanner::latencySamples;
+                if(auto* module=modulation.patchModule(mod))total+=module->latency();
             }
             require(total <= std::numeric_limits<int>::max(), "Plug-in latency is too large.");
             if(i<nodeCount && modulation.hasPower(i) && (i<out || (i>out && modulation.saturatorProcessor(i-out-1)))){
@@ -378,7 +383,7 @@ var RoutePlan::exportConnections(const Slots& slots) const {
                 internalAudioSource|=fromInput[i];
             }
             if(const auto* module=modulation.patchModule(mod);module && !modulation.bypassed(mod)){
-                fromInput[i]=module->autonomous() || (module->type.instrument && midiReachable[i]);
+                fromInput[i]=module->autonomous() || ((module->type.instrument || module->type.midiInput) && midiReachable[i]);
                 internalAudioSource|=fromInput[i];
             }
         }
@@ -387,11 +392,13 @@ var RoutePlan::exportConnections(const Slots& slots) const {
             if(slots[node]->fx->producesMidi() && !slots[node]->fx->acceptsMidi())midiReachable[i]=true;
         }
         for (const auto& edge : stages[i].inputs) {
+            const bool sidechain=edge.toPort==1 && stages[i].sidechain.getNumChannels()!=0;
+            if(edge.source>=0)outputConnected[edge.source]=true;
+            if(sidechain)continue;
             if (edge.source < 0) {
                 mainInputConnected = true;
                 fromInput[i] = true;
             } else {
-                outputConnected[edge.source] = true;
                 if (fromInput[edge.source]) fromInput[i] = true;
             }
         }
@@ -439,14 +446,18 @@ var RoutePlan::exportConnections(const Slots& slots) const {
                 || modulation.operatorSynth(mod) || (module && module->type.instrument);
             const auto& id=mod<0?slots[i]->id:modulation.id(mod);
             const auto label=mod<0?String(i+1).paddedLeft('0',2)+" · "+slots[i]->type.name:modulation.name(mod);
-            const bool standalone=module && module->autonomous();
+            const bool standalone=module && (module->autonomous() || (module->type.midiInput && midiReachable[stage]));
             const bool controlUsed=mod>=0 && (module || modulation.operatorSynth(mod) || modulation.imageScanner(mod))
                 && modulation.modulationOutputUsed(mod);
             if(instrument && !midiReachable[stage] && !(module && controlUsed && !outputConnected[stage])
                 && !(mod>=0 && (modulation.macroOsc(mod) || modulation.operatorSynth(mod) || standalone) && fromInput[stage]))
                 report(id,label,"midi");
+            const auto& inputs=stages[stage].inputs;
+            const bool hasProgramInput=std::any_of(inputs.begin(),inputs.end(),[&](const Input& edge){
+                return !stages[stage].sidechain.getNumChannels() || edge.toPort==0;
+            });
             if(!instrument && !standalone && !(mod>=0 && (modulation.player(mod) || modulation.imageScanner(mod)))
-                && stages[stage].inputs.empty() && (!blocked || toOutput[stage]))
+                && !hasProgramInput && (!blocked || toOutput[stage]))
                 report(id,label,"input");
             if (!outputConnected[stage] && !controlUsed
                 && (!blocked || fromInput[stage]))
@@ -574,12 +585,12 @@ void RoutePlan::render(AudioBuffer<float>& audio, Slots& slots, MidiBuffer& midi
         }
     }
     const bool modded=modulation.size()>0;
-    auto noteEvent=midi.cbegin();
     const auto timing=(modded || advance) && head?head->getPosition():Optional<AudioPlayHead::PositionInfo>{};
     ModClock start{modulation.localBeat,modulation.tempo,modulation.localSeconds,true,false};
     bool reanchor=false;
     if(timing){
         start.playing=timing->getIsPlaying();
+        start.transportStarted=start.playing && !wasPlaying;
         if(auto sig=timing->getTimeSignature();sig && sig->numerator>0 && sig->denominator>0)
             start.beatsPerBar=4.*sig->numerator/sig->denominator;
         if(auto bpm=timing->getBpm();bpm && *bpm>0 && std::isfinite(*bpm))start.bpm=*bpm;
@@ -592,13 +603,15 @@ void RoutePlan::render(AudioBuffer<float>& audio, Slots& slots, MidiBuffer& midi
             if(reanchor)modulation.subOffset=(int)((*samples%Modulation::quantum+Modulation::quantum)%Modulation::quantum);
             expectedPosition=*samples+(start.playing?audio.getNumSamples():0);
         }
-        wasPlaying=start.playing;
     }
+    const bool transportPlaying=timing && start.playing;
+    if(!transportPlaying || audio.getNumSamples()>0)wasPlaying=transportPlaying;
     modulation.lastTempo=start.bpm;modulation.lastHostClock=start.hostBeat;
     modulation.lastHostTempo=timing && timing->getBpm() && *timing->getBpm()>0;
     for (int offset=0;offset<audio.getNumSamples();) {
         int count=jmin(block,audio.getNumSamples()-offset);
         ModClock clock=start;
+        clock.transportStarted=start.transportStarted && offset==0;
         AudioPlayHead* childHead=head;
         if(modded || advance){
             // A host MIDI cable alone must not split the block seen by every plug-in.
@@ -624,15 +637,6 @@ void RoutePlan::render(AudioBuffer<float>& audio, Slots& slots, MidiBuffer& midi
             }
         }
         if(advance && remaining>0)count=jmin(count,remaining);
-        if(modulation.needsNotes()){
-            while(noteEvent!=midi.cend()){
-                const auto event=*noteEvent;
-                if(event.samplePosition>=offset+count)break;
-                if(event.samplePosition>=offset && event.numBytes==3 && (event.data[0]&0xf0)==0x90 && event.data[2]>0)
-                    clock.noteOns|=juce::uint32(1)<<(event.samplePosition-offset);
-                ++noteEvent;
-            }
-        }
         if(analysis.active())analysis.process(-1,audio,offset,count);
         for (auto& stage : stages) {
             const int powerIndex=stage.modulationNode>=0?(int)slots.size()+1+stage.modulationNode:stage.index;
@@ -684,12 +688,15 @@ void RoutePlan::render(AudioBuffer<float>& audio, Slots& slots, MidiBuffer& midi
                     stage.buffer.setSize(stage.buffer.getNumChannels(),count,false,false,true);
                 stage.buffer.clear(0,count);
                 if(scanner)scanner->clearInputs(count);
+                stage.sidechain.clear();
                 for(auto& input:stage.inputs){
                     if(switched && modIndex>=0)input.gain.setTargetValue(modulation.powerOff(powerIndex)?1.f:input.activeGain);
                     const bool external=input.source<0;
-                    auto& destination=scanner?scanner->input(input.toPort):stage.buffer;
-                    const auto* sourceDry=dry && !external && stages[input.source].dry.getNumChannels()?&stages[input.source].dry:nullptr;
-                    input.mix(destination,external?audio:stages[input.source].output(input.fromPort),external?offset:0,count,wires,dry,sourceDry);
+                    const bool side=input.toPort==1 && stage.sidechain.getNumChannels()!=0;
+                    auto& destination=side?stage.sidechain:scanner?scanner->input(input.toPort):stage.buffer;
+                    auto* dryDestination=side?nullptr:dry;
+                    const auto* sourceDry=dryDestination && !external && stages[input.source].dry.getNumChannels()?&stages[input.source].dry:nullptr;
+                    input.mix(destination,external?audio:stages[input.source].output(input.fromPort),external?offset:0,count,wires,dryDestination,sourceDry);
                 }
             }
             if(switched && (stage.index<(int)slots.size() || (modIndex>=0 && modulation.saturatorProcessor(modIndex)))){
@@ -703,14 +710,14 @@ void RoutePlan::render(AudioBuffer<float>& audio, Slots& slots, MidiBuffer& midi
                 const bool image=modulation.imageScanner(index)!=nullptr;
                 for(auto& output:stage.extra)output.clear(0,count);
                 if(auto* module=modulation.patchModule(index)){
-                    if(module->type.instrument){
+                    if(module->type.instrument || module->type.midiInput){
                         stage.events.clear();
                         // install() already discards voices when their MIDI path changes.
                         // A later reset here would eat a manual strike before the first block.
                         collectMidi(stage,offset,count);
                         if(wires)stage.activity.midi|=!stage.events.isEmpty();
                     }
-                    modulation.renderPatchModule(index,stage.buffer,stage.extra,count,stage.events,clock);
+                    modulation.renderPatchModule(index,stage.buffer,stage.extra,count,stage.events,clock,nullptr,false,&stage.sidechain);
                 }else if(scanner){
                     modulation.renderScanner(index,stage.buffer,count,observe);
                 }else if(modulation.altWarperProcessor(index)){
@@ -1055,6 +1062,7 @@ void Chain::installPlan(std::unique_ptr<RoutePlan> next,var& model,PlanInstall r
     const bool restoring=reason==PlanInstall::restore;
     const ScopedLock guard(lock);
     if(plan){
+        if(reason!=PlanInstall::prepare)next->wasPlaying=plan->wasPlaying;
         next->releaseMidi=plan->releaseMidi || restoring || JSON::toString(layout["midiLinks"])!=JSON::toString(model["midiLinks"]);
         next->releaseMidiOutput=plan->releaseMidiOutput || (next->releaseMidi && !plan->stages.back().midiSources.empty());
     }
@@ -1093,6 +1101,7 @@ bool collectBuiltinEdits(const var& previous,const var& next,std::vector<Builtin
             const auto& candidate=entry.value;
             if(candidate.equalsWithSameType(before[key]))continue;
             if(key.toString().startsWith("traceUnipolar"))return false;
+            if(kind=="mesoTyphoon" && key.toString()=="textureMode" && ((int)before[key]==7 || (int)candidate==7))return false;
             const auto binding=builtinBinding(after,key.toString());
             if(!binding.spec)return false;
             object->setProperty(key,before[key]);
@@ -1613,7 +1622,8 @@ var Chain::graphStatus(bool wires){
             const auto stage=slots.size()+1+i;
             const auto& utility=graph.stages[graph.stageFor[stage]].utility;
             const int bands=utility && utility->kind=="bandSplit" ? 1+(int)utility->extra.size() : 0;
-            add(graph.modulation.id(i),sources[stage+1],bands,graph.modulation.isShaper(i));
+            const bool showPeak=graph.modulation.isShaper(i) || (utility && utility->kind=="gain");
+            add(graph.modulation.id(i),sources[stage+1],bands,showPeak);
         }
         result.getDynamicObject()->setProperty("ports",ports);
         result.getDynamicObject()->setProperty("links",activeLinks);
@@ -1713,7 +1723,7 @@ var Chain::panelTargetParameters(const String& id,bool modesOnly) const {
         if(node["id"].toString()!=id)continue;
         const auto kind=node["kind"].toString();
         if(!panelModeChoices(kind).empty())add(panelModeKey(kind),kind=="osc"?"Waveform":"Mode");
-        for(const auto& spec:builtinControls)if(spec.supports(kind) && (!modesOnly || spec.scale==BuiltinControl::toggle)){
+        for(const auto& spec:builtinControls)if(spec.supports(kind) && !builtinLatencySetting(spec.key) && (!modesOnly || spec.scale==BuiltinControl::toggle)){
             if(spec.bandParameter()){
                 for(int band=0;band<4;++band)if(const auto* b=eqBand(node,band);b && spec.activeForBand(*b))add(eqBandKey(band,spec.key),spec.label(band));
             }else for(int i=0;i<spec.count(node);++i)add(spec.parameterKey(i),spec.label(i));

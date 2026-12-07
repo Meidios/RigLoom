@@ -77,7 +77,7 @@ struct RoutePlan {
         std::vector<MidiInput> midiSources;
         bool midiOutputConnected=false;
         MidiBuffer events;
-        AudioBuffer<float> buffer;
+        AudioBuffer<float> buffer, sidechain;
         std::vector<AudioBuffer<float>> extra;
         bool vcoConnected=false;
         // Channels 0/1 carry the remaining dry signal, 2/3 carry the dry signal removed by Mix.

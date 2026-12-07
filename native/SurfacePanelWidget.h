@@ -158,8 +158,9 @@ private:
             for(const auto& key:ids){
                 auto b=std::make_unique<TextButton>();
                 b->setLookAndFeel(&art);b->setColour(TextButton::buttonColourId,art.colour("card"));
-                b->setColour(TextButton::buttonOnColourId,art.colour("card").interpolatedWith(colour,.48f));
-                b->setColour(TextButton::textColourOnId,ink);b->setColour(TextButton::textColourOffId,ink);
+                const bool graphite=art.theme.hasProperty("buttonActive");
+                b->setColour(TextButton::buttonOnColourId,graphite ? art.colour("buttonActive") : art.colour("card").interpolatedWith(colour,.48f));
+                b->setColour(TextButton::textColourOnId,graphite ? art.colour("canvas") : ink);b->setColour(TextButton::textColourOffId,ink);
                 b->onClick=[this,key]{
                     const ScopedLock guard(processor.control);
                     if(generation!=processor.generation)return;

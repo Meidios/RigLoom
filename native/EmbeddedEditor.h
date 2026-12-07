@@ -9,7 +9,7 @@ public:
     void start(const juce::File& application, juce::Colour background);
     void activate(juce::Point<int> viewport);
     void clipToCards(const std::vector<juce::Rectangle<int>>&);
-    void applyTheme(bool dark, juce::Colour background);
+    void applyTheme(juce::Colour background);
     bool running() const;
     bool requestExit();
     void requestHistory(bool redo);

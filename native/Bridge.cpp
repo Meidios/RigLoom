@@ -309,7 +309,11 @@ public:
                         if(kind.isEmpty())continue;
                         auto* catalog=result.getDynamicObject();
                         if(!catalog->hasProperty(kind))catalog->setProperty(kind,Array<var>{});
-                        catalog->getProperty(kind).getArray()->add(entry);
+                        if(hasOscillatorPitch(kind) && isLegacyOscillatorPitch(s.key)){
+                            auto legacy=entry.clone();
+                            legacy.getDynamicObject()->setProperty("legacy",true);
+                            catalog->getProperty(kind).getArray()->add(legacy);
+                        }else catalog->getProperty(kind).getArray()->add(entry);
                     }
                 }
                 Array<var> grid;

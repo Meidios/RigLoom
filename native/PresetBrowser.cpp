@@ -161,7 +161,7 @@ void PresetBrowser::BrowserStyle::drawDrawableButton(Graphics& g, DrawableButton
 }
 
 void PresetBrowser::BrowserStyle::drawTableHeaderBackground(Graphics& g, TableHeaderComponent& columns) {
-    g.fillAll(artwork.colour("chrome"));
+    g.fillAll(artwork.colour("sectionPlate", "chrome"));
     auto bounds = columns.getLocalBounds();
     g.setColour(artwork.colour("border").withAlpha(.65f));
     g.fillRect(bounds.removeFromBottom(1));
@@ -169,11 +169,13 @@ void PresetBrowser::BrowserStyle::drawTableHeaderBackground(Graphics& g, TableHe
 
 void PresetBrowser::BrowserStyle::drawTableHeaderColumn(Graphics& g, TableHeaderComponent&, const String& title,
         int, int width, int height, bool over, bool down, int flags) {
-    const auto link = artwork.colour("link");
+    const bool silver = artwork.theme.hasProperty("sectionPlate");
+    const auto link = artwork.colour(silver ? "canvas" : "link");
     const bool ascending = (flags & TableHeaderComponent::sortedForwards) != 0;
     const bool sorted = ascending || (flags & TableHeaderComponent::sortedBackwards) != 0;
     if (over || down || sorted) {
-        g.setColour(down ? artwork.colour("pressed") : over ? artwork.colour("hover") : link.withAlpha(.10f));
+        g.setColour(silver ? link.withAlpha(down ? .20f : over ? .12f : .06f)
+                           : down ? artwork.colour("pressed") : over ? artwork.colour("hover") : link.withAlpha(.10f));
         g.fillRect(0, 0, width, height - 1);
     }
     g.setColour(artwork.colour("border"));
@@ -189,7 +191,7 @@ void PresetBrowser::BrowserStyle::drawTableHeaderColumn(Graphics& g, TableHeader
         g.fillPath(marker);
         text.removeFromRight(5);
     }
-    g.setColour(sorted ? link : artwork.colour("muted"));
+    g.setColour(silver || sorted ? link : artwork.colour("muted"));
     g.setFont(artwork.fonts->font(12, true));
     g.drawText(title, text, Justification::centredLeft, true);
 }
@@ -388,8 +390,11 @@ void PresetBrowser::applyTheme() {
     const auto ink = art.colour("ink"), muted = art.colour("muted"), link = art.colour("link");
     const bool dark = art.theme.hasProperty("surfaceBase");
     const auto outline = dark ? Colours::transparentBlack : art.colour("border");
-    art.styleLabel(heading, 21, ink, true);
-    art.styleLabel(filtersHeading, 16, ink, true);
+    for (auto* label : {&heading, &filtersHeading}) {
+        const bool silver = art.theme.hasProperty("sectionPlate");
+        art.styleLabel(*label, label == &heading ? 21.f : 16.f, silver ? art.colour("canvas") : ink, true);
+        label->setColour(Label::backgroundColourId, silver ? art.colour("sectionPlate") : Colours::transparentBlack);
+    }
     art.styleLabel(count, 13, muted);
     art.styleLabel(hint, 14, muted);
     hint.setJustificationType(Justification::centred);
@@ -412,7 +417,7 @@ void PresetBrowser::applyTheme() {
     }
     browserStyle.setColour(PopupMenu::backgroundColourId, art.colour("card"));
     browserStyle.setColour(PopupMenu::textColourId, ink);
-    browserStyle.setColour(PopupMenu::highlightedBackgroundColourId, art.colour("accent"));
+    browserStyle.setColour(PopupMenu::highlightedBackgroundColourId, art.colour("buttonActive", "accent"));
     browserStyle.setColour(PopupMenu::highlightedTextColourId, Colours::black);
     for (auto* box : {&typeFilter, &categoryFilter, &ratingFilter, &tagFilter, &kind, &category}) {
         box->setColour(ComboBox::backgroundColourId, Colours::transparentBlack);
@@ -422,10 +427,11 @@ void PresetBrowser::applyTheme() {
     }
     for (auto* b : {&add, &openFile, &editInfo, &editContent, &load, &save, &cancel, &saveCopy, &discard, &showFilters, &clearFilters}) {
         const bool primary = b == &load || b == &save;
-        b->setColour(TextButton::buttonColourId, art.colour(primary ? "accent" : "card"));
-        b->setColour(TextButton::buttonOnColourId, art.colour("hover"));
+        b->setColour(TextButton::buttonColourId, primary ? art.colour("buttonActive", "accent") : art.colour("card"));
+        const bool activeToggle = art.theme.hasProperty("buttonActive") && (b == &showFilters || b == &editInfo);
+        b->setColour(TextButton::buttonOnColourId, art.colour(activeToggle ? "buttonActive" : "hover"));
         b->setColour(TextButton::textColourOffId, primary ? Colours::black : ink);
-        b->setColour(TextButton::textColourOnId, ink);
+        b->setColour(TextButton::textColourOnId, activeToggle ? art.colour("canvas") : ink);
     }
     starOutline = starIcon(BinaryData::star_svg, BinaryData::star_svgSize, muted.interpolatedWith(art.colour("canvas"), .32f));
     starFilled = starIcon(BinaryData::starfilled_svg, BinaryData::starfilled_svgSize, link);
@@ -1489,11 +1495,13 @@ void PresetBrowserWindow::applyTheme() {
     const auto chrome = art.colour("chrome"), ink = art.colour("ink");
     setBackgroundColour(chrome);
     if (auto window = static_cast<HWND>(getWindowHandle())) {
-        const BOOL dark = art.theme.hasProperty("surfaceBase");
+        const BOOL dark = chrome.getPerceivedBrightness() < .5f;
         if (FAILED(DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark))))
             DwmSetWindowAttribute(window, 19, &dark, sizeof(dark));
-        const auto caption = RGB(chrome.getRed(), chrome.getGreen(), chrome.getBlue());
-        const auto text = RGB(ink.getRed(), ink.getGreen(), ink.getBlue());
+        const auto heading = art.colour("sectionPlate", "chrome");
+        const auto foreground = art.theme.hasProperty("sectionPlate") ? art.colour("canvas") : ink;
+        const auto caption = RGB(heading.getRed(), heading.getGreen(), heading.getBlue());
+        const auto text = RGB(foreground.getRed(), foreground.getGreen(), foreground.getBlue());
         DwmSetWindowAttribute(window, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
         DwmSetWindowAttribute(window, DWMWA_TEXT_COLOR, &text, sizeof(text));
     }

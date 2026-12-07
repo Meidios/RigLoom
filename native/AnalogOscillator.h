@@ -2,6 +2,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <array>
 #include <string_view>
+#include "OscillatorPitch.h"
 
 namespace vstools {
 class AnalogOscillator {
@@ -12,6 +13,7 @@ public:
         Wave wave=triSaw;
         double coarseSemitones=0., fineCents=0., detune=4., sub=.22, warmth=.65, outputDb=-6.;
         double pulseWidth=defaultPulseWidth;
+        OscillatorPitch pitch;
     };
     static constexpr double releaseSeconds=.032;
     static const juce::StringArray& waveIds();

@@ -96,6 +96,7 @@
 .canvasFrame.panning,.canvasFrame.panning *{cursor:grabbing}
 .marquee{position:absolute;border:1px solid var(--muted);background:var(--selection);z-index:2;pointer-events:none}
 .workCanvas.dropActive{outline:2px solid var(--link);outline-offset:-2px}
+.fileDropActive{outline:2px solid var(--buttonActive,var(--ink));outline-offset:-2px}
 .graphMenu{position:fixed;z-index:20;display:grid;width:max-content;min-width:168px;max-width:calc(100vw - 8px);padding:4px;border:1px solid var(--border);border-radius:8px;background:var(--card);box-shadow:0 4px 16px #0003}
 .graphMenu button{justify-content:space-between;gap:20px;min-height:30px;border:0;background:transparent}
 .graphMenu button:enabled:hover,.graphMenu button:focus-visible{background:var(--hover)}

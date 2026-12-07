@@ -1,13 +1,13 @@
 'use strict';
 
-function createScannerPanel(scope,initial,port,save,current,mirrored){
-  const count=4,columns=128;
+function createScannerPanel(scope,initial,save,current){
+  const count=scannerInputNames.length,columns=128;
   const body=el('div','','scannerBody'),footer=el('div','','scannerFooter');
   scope.replaceWith(body);body.append(scope);body.after(footer);
   scope.className='scannerLanes';scope.setAttribute('role','group');scope.setAttribute('aria-label','Scanner audio inputs');
   const lanes=[];
   for(let input=count-1;input>=0;input--){
-    const lane=el('div','','scannerLane'),label=el('span',String(input+1)),name='Input '+(input+1);
+    const lane=el('div','','scannerLane'),label=el('span',String(input+1)),name=scannerInputNames[input];
     const hint=el('div','Not connected','scannerInputHint');
     lane.dataset.input=input;
     lane.setAttribute('role','group');label.title=name;
@@ -16,10 +16,6 @@ function createScannerPanel(scope,initial,port,save,current,mirrored){
     const peaks=facePart(wave,'path',{class:'scannerPeaks'}),line=facePart(wave,'path',{class:'scannerTrace'});
     hint.hidden=true;hint.setAttribute('aria-hidden','true');
     lane.prepend(label);lane.append(hint);
-    if(!mirrored){
-      const jack=port(initial.id,'input','audio',String(input));jack.dataset.label=name;
-      lane.append(jack);
-    }
     scope.append(lane);lanes[input]={lane,name,hint,peaks,line,history:[]};
   }
 

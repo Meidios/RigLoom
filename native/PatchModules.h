@@ -9,7 +9,11 @@
 namespace vstools {
 
 struct ModClock;
-enum class PatchModuleKind { band, crystal, loom, cistern, slide, trace, wake, strata, arpeggiator };
+enum class PatchModuleKind {
+    band, crystal, loom, cistern, slide, trace, wake, strata, arpeggiator,
+    clouds, typhoon, mesoTyphoon, ametista, spectralCompressor,
+    ott, fet76, opto2a, gBus, el8, eqp1a, limiter
+};
 
 struct PatchModuleType {
     PatchModuleKind kind;
@@ -22,6 +26,9 @@ struct PatchModuleType {
     // Port zero carries all MIDI channels. A numbered port selects that channel.
     std::initializer_list<const char*> midiOutputs;
     bool midiEffect = false;
+    bool stereoSidechain = false;
+    bool midiInput = false;
+    int audioInputCount() const { return 1 + (int)monoInputs.size() + (stereoSidechain ? 1 : 0); }
 };
 
 const PatchModuleType* patchModuleType(const juce::String& id);
@@ -32,6 +39,8 @@ struct ModuleInput {
     uint16_t gates = 0, hits = 0, connected = 0;
     double bpm = 120;
     bool playing = true;
+    float sideLeft = 0, sideRight = 0;
+    bool hasSidechain = false, bypassed = false;
     bool high(int port) const { return (gates & (1u << port)) != 0; }
     bool hit(int port) const { return (hits & (1u << port)) != 0; }
     bool patched(int port) const { return (connected & (1u << port)) != 0; }
@@ -67,6 +76,7 @@ public:
     virtual void connectParameter(std::string_view) {}
     virtual bool bipolar(int) const { return false; }
     virtual double tail() const { return 0.; }
+    virtual int latency() const { return 0; }
     virtual bool autonomous() const { return false; }
     virtual void save(juce::var&) const {}
     virtual void commitContent(juce::var&) {}

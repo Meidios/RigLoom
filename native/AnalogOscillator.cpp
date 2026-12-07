@@ -104,7 +104,7 @@ AnalogOscillator::AnalogOscillator(double sampleRate,const Settings& initial)
     reset();
 }
 void AnalogOscillator::updatePitch(){
-    const double note=(run.pitchKey%128)-69.+settings.coarseSemitones+settings.fineCents/100.+run.bend[run.pitchKey/128];
+    const double note=(run.pitchKey%128)-69.+settings.coarseSemitones+settings.fineCents/100.+settings.pitch.offset()+run.bend[run.pitchKey/128];
     const double step=440.*std::exp2(note/12.)/rate;
     run.step.setTargetValue(step);
     run.secondStep.setTargetValue(step*std::exp2(settings.detune/1200.));
@@ -126,6 +126,7 @@ void AnalogOscillator::setParameter(std::string_view key,double value){
     if(key=="oscWave"){settings.wave=(Wave)(int)value;updateTargets();}
     else if(key=="tune"){settings.coarseSemitones=value;updatePitch();}
     else if(key=="fineTune"){settings.fineCents=value;updatePitch();}
+    else if(settings.pitch.set(key,value))updatePitch();
     else if(key=="detune"){settings.detune=value;updatePitch();run.secondMix.setTargetValue(.24*std::min(1.,value/3.));}
     else if(key=="pulseWidth"){settings.pulseWidth=value;run.pulseWidth.setTargetValue(value);}
     else if(key=="sub"){settings.sub=value;run.sub.setTargetValue(value);}

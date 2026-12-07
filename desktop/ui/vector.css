@@ -6,6 +6,10 @@
 .vectorPuck{width:10px;height:10px;background:var(--wireAudio);box-shadow:0 1px 3px #0008}
 .widget.hasColor .vectorPuck{background:var(--controlAccent)}
 .vectorAnchor{width:6px;height:6px;background:var(--wireMod)}
+@media (forced-colors: none) {
+  [data-skin="graphite"] .vectorPuck{background:var(--buttonActive)}
+  [data-skin="graphite"] .vectorAnchor{background:var(--sectionPlate)}
+}
 .widget.vectorWidget{grid-template-rows:var(--widget-title-height) minmax(0,1fr) 20px}
 .vectorFields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;align-items:center}
 .vectorFields .field{display:flex;flex-direction:row;align-items:center;gap:4px;margin:0;font-size:11px;color:var(--muted)}

@@ -2,6 +2,7 @@
 
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <string_view>
+#include "OscillatorPitch.h"
 
 namespace vstools {
 
@@ -14,6 +15,7 @@ public:
     struct Settings {
         int bank = 0, voice = 0, rootNote = 60, feedback = 0, muteMask = 0;
         double tune = 0., brightness = 0., triggerVelocity = 1., outputDb = 0.;
+        OscillatorPitch pitch;
     };
     struct Frame { float audio = 0.f, vco = 0.f, env = 0.f; };
     struct Reading { int bank, voice, voices; Frame levels; };

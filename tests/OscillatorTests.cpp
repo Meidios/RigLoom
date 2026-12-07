@@ -265,6 +265,57 @@ void verifyLegacyTune(){
     restored.editPatch(routeOnly);
     require(restored.snapshot("Fine mapping")->getIntAttribute("version")==32,"Fine modulation writes v32 even at zero base and depth");
 }
+void verifySplitPitch(const File& bundle){
+    constexpr double fine=-432.1234;
+    for(const auto& [kind,key]:std::array<std::pair<const char*,const char*>,4>{{
+            {"osc","tune"},{"macroOscillator","macroTune"},{"operatorFm","operatorTune"},{"strata","strataTune"}}}){
+        auto legacy=patch();set(legacy,"kind",kind);set(legacy,key,12.+fine/100.);
+        auto split=patch();set(split,"kind",kind);set(split,"pitchOctave",1);set(split,"pitchCents",fine);
+        const auto expected=steady(legacy,57),actual=steady(split,57);
+        require(expected.getMagnitude(0,24000)>.001f && difference(expected,actual)<2.e-6,
+                String(kind)+" plays the same pitch from octave and fractional cents as from semitones.");
+    }
+    for(const auto* kind:{"loom","slide"}){
+        auto split=patch();set(split,"kind",kind);set(split,"stringRoot",57);
+        set(split,"pitchOctave",1);set(split,"pitchCents",-200.);
+        auto manual=patch();set(manual,"kind",kind);set(manual,"stringRoot",67);
+        Chain a,b;a.prepare(rate,127);b.prepare(rate,127);a.editPatch(split);b.editPatch(manual);
+        a.strikePatchModule("voice",3,1.f);b.strikePatchModule("voice",3,1.f);
+        const auto expected=play(b,6000,127),actual=play(a,6000,127);
+        require(expected.getMagnitude(0,6000)>.001f && difference(expected,actual)<2.e-6,
+                String(kind)+" transposes the central pitch of an open string.");
+        const auto midiExpected=steady(manual,67),midiActual=steady(split,57);
+        require(midiExpected.getMagnitude(0,24000)>.001f && difference(midiExpected,midiActual)<2.e-6,
+                String(kind)+" uses the same global tuning on MIDI and open strings.");
+    }
+
+    // Keep a legacy absolute mapping active while editing and recalling the split pitch.
+    auto model=patch();set(model,"oscWave","triangle");set(model,"sub",0.);set(model,"detune",0.);
+    set(model,"tune",7.25);set(model,"fineTune",12.34);
+    model.getDynamicObject()->setProperty("controls",JSON::parse(R"([{"id":"old","type":"knob","name":"Legacy Tune",
+        "min":0,"max":1,"value":0.5,"maps":[{"node":"voice","key":"tune","low":0,"high":1}]}])"));
+    Chain live;live.prepare(rate,127);live.editPatch(model);
+    auto split=live.patch();const double originalFine=split["mods"][0]["pitchCents"];
+    require((int)split["mods"][0]["pitchOctave"]==1 && std::abs(originalFine+462.66)<1.e-9,
+            "An old fractional pitch splits into the nearest octave and exact cent remainder.");
+    set(split,"pitchCents",originalFine+31.23456);live.editPatch(split);
+    live.setControl("old",.625);
+    const auto tuned=440.*std::exp2((12.+.1234+.3123456)/12.);
+    const auto snapshot=live.snapshot("Octave and Fine");
+    require(snapshot->getIntAttribute("version")==52,"Split pitch writes snapshot v52.");
+    Chain restored;restored.prepare(rate,127);restored.restore(*snapshot);
+    require(std::abs((double)restored.patch()["mods"][0]["pitchCents"]-(originalFine+31.23456))<1.e-9,
+            "Snapshot recall preserves fractional cents.");
+    require(std::abs(measuredPitch(play(live,24000,127,note()))-tuned)<.001
+        && std::abs(measuredPitch(play(restored,24000,127,note()))-tuned)<.001,
+        "Legacy mapped semitones keep their range after editing Fine and recalling the patch.");
+    if(bundle!=File{}){
+        auto fx=loadBouncePlugin(bundle,snapshot->toString(),true);
+        fx->prepareToPlay(rate,127);
+        const auto audio=render(24000,127,note(),[&](auto& a,auto& m){fx->processBlock(a,m);});
+        require(std::abs(measuredPitch(audio)-tuned)<.001,"The packaged VST3 recalls split pitch and the legacy mapping.");
+    }
+}
 void verifyRecall(const File& bundle){
     auto model=patch();set(model,"detune",5.43218);set(model,"warmth",.637821);set(model,"fineTune",-12.34567);
     set(model,"oscWave","pulse");set(model,"pulseWidth",.3776543);
@@ -341,7 +392,7 @@ void bounce(const File& bundle,const File& destination){
 }
 }
 void testOscillator(const File& bundle,const File& destination){
-    verifyTimbre();verifyPlaying();verifyFineTune();verifyPulseWidth();verifyLegacyTune();verifyRecall(bundle);
+    verifyTimbre();verifyPlaying();verifyFineTune();verifyPulseWidth();verifyLegacyTune();verifySplitPitch(bundle);verifyRecall(bundle);
     if(destination!=File{})bounce(bundle,destination);
 }
 void compareLegacyOscPulse(const File& reference){

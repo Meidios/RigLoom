@@ -165,4 +165,52 @@
     <path opacity=".45" d="m29 13 24 7 24-7M29 20l24 7 24-7"/>
     <path d="M29 8 53 2l24 6v14l-24 8-24-8Z M29 8l24 7 24-7 M53 15v15"/>
   </symbol>
+  <symbol id="clouds" viewBox="0 0 106 32">
+    <path d="M18 21h11l5-7 7 11 9-17 9 15 8-10 7 7h14"/>
+    <path opacity=".45" d="M25 10v4m16-9v5m26 13v5m15-17v4"/>
+  </symbol>
+  <symbol id="typhoon" viewBox="0 0 106 32">
+    <path d="M15 20c8 0 11-12 20-12s11 17 19 17 9-15 17-15 10 9 20 9"/>
+    <path opacity=".46" d="M24 24c9-2 12-20 21-20s14 20 24 20h17"/>
+  </symbol>
+  <symbol id="mesoTyphoon" viewBox="0 0 106 32">
+    <path d="M14 21c8 0 15-14 23-14s13 18 19 18 9-13 14-13 10 8 22 8"/>
+    <path opacity=".45" d="M20 25c11 0 13-12 19-12s11 7 15 7 12-13 16-13 10 10 17 10"/>
+  </symbol>
+  <symbol id="ametista" viewBox="0 0 106 32">
+    <path d="m29 22 12-12 8 8L60 5l15 17-22 6z M41 10l12 18L60 5"/>
+    <path opacity=".5" d="M22 10v6m-3-3h6m55-6v8m-4-4h8"/>
+  </symbol>
+  <symbol id="spectralCompressor" viewBox="0 0 106 32">
+    <path d="M18 25h70 M23 25v-7m10 7V11m10 14V7m10 18V10m10 15V8m10 17V14m10 11v-6"/>
+    <path opacity=".5" stroke-dasharray="3 3" d="M18 15q34-9 70 1"/>
+  </symbol>
+  <symbol id="ott" viewBox="0 0 106 32">
+    <path d="M21 8h17m-17 8h17m-17 8h17 M45 8h16m-16 8h16m-16 8h16 M68 8h17m-17 8h17m-17 8h17" opacity=".38"/>
+    <path d="M28 5v16m-4-4 4 4 4-4 M53 27V10m-4 4 4-4 4 4 M76 6v13m-4-4 4 4 4-4"/>
+  </symbol>
+  <symbol id="fet76" viewBox="0 0 106 32">
+    <path d="M15 23h18l9-14 6 9h43"/>
+    <path d="M15 25h22l5-18 9 2 9 12h31" opacity=".55"/>
+  </symbol>
+  <symbol id="opto2a" viewBox="0 0 106 32">
+    <path d="M15 23h18c6 0 4-13 14-13 19 0 13 11 44 12"/>
+    <path d="M15 26h25c10 0 4-12 14-12s13 9 37 10" opacity=".55"/>
+  </symbol>
+  <symbol id="gBus" viewBox="0 0 106 32">
+    <path d="M23 25h60v-7a30 30 0 0 0-60 0z M53 24l15-15"/>
+    <path d="m31 16 4 1m4-9 3 4m11-7v5m13-2-3 4m12 4-4 1" opacity=".55"/>
+  </symbol>
+  <symbol id="el8" viewBox="0 0 106 32">
+    <path d="M18 24h10m8-4h10m8-4h10m8-4h10"/>
+    <path d="M18 27V12h10m8 15V9h10m8 18V6h10m8 21V3h10" opacity=".48"/>
+  </symbol>
+  <symbol id="eqp1a" viewBox="0 0 106 32">
+    <path d="M14 18c17 0 15-10 26-10 10 0 8 14 20 14 9 0 13-15 20-15 6 0 10 9 12 13"/>
+    <path d="M14 19h78" opacity=".4"/>
+  </symbol>
+  <symbol id="limiter" viewBox="0 0 106 32">
+    <path d="M13 25h14c6 0 9-15 16-15h11c6 0 10 15 18 15h21"/>
+    <path d="M13 10h80" stroke-dasharray="3 3" opacity=".44"/>
+  </symbol>
 </svg>

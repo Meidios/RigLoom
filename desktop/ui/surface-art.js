@@ -10,7 +10,7 @@ function paintMix(a,b,fraction){
   return '#'+[1,3,5].map(i=>Math.round(channel(a,i)*fraction+channel(b,i)*(1-fraction)).toString(16).padStart(2,'0')).join('');
 }
 function surfacePaint(c={},t=webPanelTheme){
-  const web=t===webPanelTheme,accent=web?'var(--controlAccent,var(--link))':c.color||t.link;
+  const web=t===webPanelTheme,accent=web?'var(--controlAccent,var(--link))':c.color||t.activity||t.link;
   const darkDot=c.color&&[1,3,5].reduce((v,i,n)=>v+parseInt(c.color.slice(i,i+2),16)*[.299,.587,.114][n],0)>135;
   const outline=web?'var(--meterOutline,var(--canvas))':c.color?(darkDot?'#141416':'#F4F6F9'):t.canvas;
   const line=(stroke,width)=>({stroke,'stroke-width':width,'stroke-linecap':'round'});
@@ -20,18 +20,18 @@ function surfacePaint(c={},t=webPanelTheme){
   const well={fill:finish('Well','url(#surfaceInset)',t.bg),stroke:finish('Lip','url(#surfaceLip)',t.border),'stroke-width':1.3};
   const ring={fill:'none',...line(shade,3)};
   const dial=c.type==='knob'||(c.type==='button'&&c.buttonMode!=='trigger');
-  const capBody={fill:finish('Cap','url(#surfaceCap)','url(#'+(dial?'dialFinish':'faderFinish')+')'),
-    stroke:c.type==='knob'?finish('DialEdge',t.surfaceBottom,t.muted):finish('Edge','url(#surfaceEdge)',t.muted),'stroke-width':1.1};
+  const capBody={fill:t.controlFill??finish('Cap','url(#surfaceCap)','url(#'+(dial?'dialFinish':'faderFinish')+')'),
+    stroke:t.controlFill?t.border:c.type==='knob'?finish('DialEdge',t.surfaceBottom,t.muted):finish('Edge','url(#surfaceEdge)',t.muted),'stroke-width':1.1};
   const styles={
     scaleTick:line(label,.9),
     zeroTick:line(accent,1.8),capMark:line(accent,1.8),dialMark:line(accent,2.8),
     faderBed:line(shade,7),faderSlot:line(finish('Slot',t.surfaceWell,t.bg),4.5),faderFill:line(accent,3),
-    capBody,capBevel:{...line(finish('Bevel',t.surfaceHighlight,t.muted),.8),opacity:.6},padWell:well,switchWell:well,
+    capBody,capBevel:{...line(finish('Bevel',t.surfaceHighlight,t.muted),.8),opacity:t.controlFill?0:.6},padWell:well,switchWell:well,
     dialRim:{...well,fill:finish('Shade',t.surfaceShadow,t.bg),stroke:finish('DialLip',t.surfaceTop,t.border)},
     dialBed:ring,dialFill:{...ring,stroke:accent},modBand:{fill:'none',...line(t.modRange,3.2)},
     modDot:{fill:accent,stroke:outline,'stroke-width':1.15},padLamp:{fill:t.muted},switchLamp:{fill:t.muted},
     traceAxis:{fill:'none',stroke:t.edge,'stroke-width':1},traceFill:{fill:t.selection,stroke:'none'},
-    traceLine:{fill:'none',stroke:t.link,'stroke-width':1.7,'stroke-linejoin':'round'},
+    traceLine:{fill:'none',stroke:t.activity??t.link,'stroke-width':1.7,'stroke-linejoin':'round'},
     tableFrame:{fill:'none',stroke:t.muted,opacity:.55,'stroke-width':.85}
   };
   return {styles,accent,t,relief:finish('Relief',1,0)};
@@ -111,8 +111,9 @@ function drawFader(svg,c,w=112,h=78){
   const origin=bipolar?-c.min/(c.max-c.min):0;
   const track=faderTrack(vertical,w,h);
   const pos=t=>vertical?[track.x,track.y-track.length*t]:[track.x+track.length*t,track.y];
-  for(let i=0;i<=10;i++){
-    const [x,y]=pos(i/10),length=i%5===0?7:3;
+  const divisions=c.audioMeter?(c.max-c.min)/6:10,major=c.audioMeter?2:5;
+  for(let i=0;i<=divisions;i++){
+    const [x,y]=pos(i/divisions),length=i%major===0?7:3;
     if(vertical)faceLine(svg,x+11,y,x+11+length,y,'scaleTick');
     else if(h>42)faceLine(svg,x,y+12,x,y+12+length,'scaleTick');
   }
@@ -128,18 +129,24 @@ function drawFader(svg,c,w=112,h=78){
   }
   faceLine(svg,...pos(0),...pos(1),'faderBed');
   faceLine(svg,...pos(0),...pos(1),'faderSlot');
-  const fill=faceLine(svg,...pos(origin),...pos(origin),'faderFill');
+  const start=pos(c.audioMeter?0:origin),fill=faceLine(svg,...start,...start,'faderFill');
+  if(c.audioMeter)faceAttrs(fill,{class:'faderFill faderAudioLevel',visibility:'hidden'});
   const cap=facePart(svg,'g',{class:'faderCap'});
   raisedCap(cap,'rect',{x:-12,y:-5.5,width:24,height:11,rx:2.5},!vertical);
   faceLine(cap,-8,-3.3,8,-3.3,'capBevel');
   faceLine(cap,-8,0,8,0,'capMark');
   function paint(t){
     const [x,y]=pos(t);
-    fill.setAttribute('x2',x);fill.setAttribute('y2',y);
+    if(!c.audioMeter){fill.setAttribute('x2',x);fill.setAttribute('y2',y);}
     cap.setAttribute('transform','translate('+x+' '+y+')'+(vertical?'':' rotate(90)'));
   }
   const meterPoint=t=>{const [x,y]=pos(t);return vertical?[Math.max(4,x-13),y]:[x,Math.max(4,y-10)];};
   paint.meter=meterTrack(svg,(a,b)=>'M'+meterPoint(a).join(' ')+' L'+meterPoint(b).join(' '),meterPoint);
+  if(c.audioMeter)paint.peak=amplitude=>{
+    const level=amplitude>0?Math.max(0,Math.min(1,(20*Math.log10(amplitude)-c.min)/(c.max-c.min))):0;
+    const [x,y]=pos(level);
+    faceAttrs(fill,{x2:x,y2:y,visibility:level>0?'visible':'hidden'});
+  };
   return paint;
 }
 function drawKnob(svg,c){
@@ -174,7 +181,8 @@ function drawKnob(svg,c){
 }
 function drawButton(svg,c,w=112,h=78){
   const {accent,t:theme,styles}=svg.panelPaint;
-  const lampColor=on=>on?accent:c.color?paintMix(accent,theme.muted,.45):theme.muted;
+  const activeFill=!c.color&&theme.buttonActive;
+  const lampColor=on=>on?(activeFill?theme.canvas:accent):c.color?paintMix(accent,theme.muted,.45):theme.muted;
   if(c.buttonMode==='trigger'){
     const width=w*.46,height=Math.max(13,h*.54),x=(w-width)/2,y=(h-height)/2;
     facePart(svg,'rect',{x,y,width,height,rx:7,class:'padWell'});
@@ -184,18 +192,20 @@ function drawButton(svg,c,w=112,h=78){
     const lamp=facePart(cap,'rect',{x:w/2-8,y:y+4,width:16,height:2.5,rx:1.25,class:'padLamp'});
     return t=>{
       const on=t===1;cap.setAttribute('transform','translate(0 '+(on?4:0)+')');svg.classList.toggle('engaged',on);
-      faceAttrs(pad,on?{fill:theme.pressed,stroke:accent}:styles.capBody);lamp.setAttribute('fill',lampColor(on));
+      faceAttrs(pad,on?{fill:activeFill||theme.pressed,stroke:activeFill||accent}:styles.capBody);lamp.setAttribute('fill',lampColor(on));
     };
   }
   const width=w*.55,height=Math.min(width*.48,h*.34),x=(w-width)/2,cy=h*.46,r=height/2;
   const well=facePart(svg,'rect',{x,y:cy-r,width,height,rx:r,class:'switchWell'});
   const thumb=facePart(svg,'g',{class:'switchThumb'});
-  raisedCap(thumb,'circle',{cy,r:r*.76});
+  const cap=raisedCap(thumb,'circle',{cy,r:r*.76});
   const lamp=facePart(thumb,'circle',{cy,r:Math.min(2,r*.25),class:'switchLamp'});
   const off=x+r,on=x+width-r;
+  const activeWellFill=theme.sectionPlate??(c.color?paintMix(accent,theme.bg,.18):theme.selection);
   return t=>{
     const engaged=t===1;thumb.setAttribute('transform','translate('+(engaged?on:off)+' 0)');svg.classList.toggle('engaged',engaged);
-    faceAttrs(well,engaged?{stroke:accent,fill:c.color?paintMix(accent,theme.bg,.18):theme.selection}:styles.switchWell);
+    faceAttrs(well,engaged?{stroke:accent,fill:activeWellFill}:styles.switchWell);
+    if(activeFill)faceAttrs(cap,engaged?{fill:activeFill,stroke:activeFill}:styles.capBody);
     lamp.setAttribute('fill',lampColor(engaged));
   };
 }
@@ -345,7 +355,7 @@ function modTrace(m,paint=defaultPanelPaint,phase=0){
   const at=t=>phase?((t===1?.999999:t)+phase)%1:t;
   facePart(svg,'path',{class:'traceAxis',d:m.kind==='textModulator'?'M2 29 H104':'M2 16 H104'});
   if(m.kind==='sampler'||m.kind==='tinySampler'){
-    const ink=paint.t.wireAudio??paint.accent,shape=sampleWavePath(m.sample,106,32);
+    const ink=paint.t.activity??paint.t.wireAudio??paint.accent,shape=sampleWavePath(m.sample,106,32);
     facePart(svg,'path',{d:shape||samplePeakPath(m.sample?.peaks,106,32),fill:shape?ink:'none',stroke:ink,'stroke-width':.6});
     if(m.kind==='sampler'&&m.sample){
       for(const [key,fallback,loop] of [['start',0,false],['end',1,false],['loopIn',m.start??0,true],['loopOut',m.end??1,true]]){

@@ -80,7 +80,7 @@
         </Border><ContentPresenter VerticalAlignment="Center"/></DockPanel>
       </Border>
       <ControlTemplate.Triggers>
-        <Trigger Property="IsChecked" Value="True"><Setter TargetName="Box" Property="Background" Value="{DynamicResource accent}"/><Setter TargetName="Tick" Property="Visibility" Value="Visible"/></Trigger>
+        <Trigger Property="IsChecked" Value="True"><Setter TargetName="Box" Property="Background" Value="{DynamicResource checkMarkFace}"/><Setter TargetName="Tick" Property="Visibility" Value="Visible"/></Trigger>
         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource ink}"/></Trigger>
         <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="FocusBox" Property="BorderBrush" Value="{DynamicResource muted}"/></Trigger>
       </ControlTemplate.Triggers>

@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
@@ -381,7 +382,7 @@ def check_editor(browser, ui, command):
         request=(cmd,args={})=>['editPatch','patch','controlValue','parameters','restore','snapshot','graphStatus','panelMeters'].includes(cmd)
             ?engine({cmd,...args}):Promise.resolve(null);
         const theme=await (await fetch('theme.json')).json();
-        receive({data:{theme:theme.dark,dark:true,toolbar:theme.toolbar}});
+        receive({data:{theme:theme.dark,palette:'dark',toolbar:theme.toolbar}});
         builtinControlCatalog=await request('parameters',{builtinCatalog:true});
         state.patch=await request('patch');
         state.modules=['A','B','C','D'].map(id=>({Path:'QA Format '+id+'.vst3',Vendor:'QA',Category:'QA'}));
@@ -431,7 +432,8 @@ def run(bundle, probe):
         binary=bundle/"Contents/x86_64-win/RigLoom.vst3"
         with tempfile.TemporaryDirectory() as profile:
             env=dict(os.environ,APPDATA=profile,LOCALAPPDATA=profile)
-            for suite in ("--beat-grid","--phase-dispersion","--patch-modules"):
+            for suite in ("--beat-grid", "--phase-dispersion", "--patch-modules", "--osc",
+                          "--macro-oscillator", "--operator", "--routing-delete"):
                 subprocess.run([probe,suite,binary],env=env,check=True,timeout=180)
 
     resources=bundle/"Contents/Resources"
@@ -471,6 +473,22 @@ def run(bundle, probe):
         finally:
             dll.studio_close(session)
             browser.close()
+
+    if probe:
+        # Start the editor from the extracted bundle on a private desktop with a seeded index.
+        tests = Path(__file__).resolve().parent
+        for script, options in (
+            ("EditModeWindows.py", ("--graphite-only",)),
+            ("EditModeWindows.py", ("--osc-only", "--check-theme")),
+            ("EditModeWindows.py", ("--history-only", "--check-theme")),
+            ("EditModeWindows.py", ("--transport-only", "--check-theme")),
+            ("AssetDropWindows.py", ()),
+            ("SharedModulationPortsWindows.py", ()),
+            ("TextureEffectsWindows.py", ()),
+            ("ClassicEffectsWindows.py", ()),
+            ("LimiterWindows.py", ()),
+        ):
+            subprocess.run([sys.executable, "-B", tests/script, probe, bundle, *options], check=True, timeout=120)
 
 
 if __name__=="__main__":

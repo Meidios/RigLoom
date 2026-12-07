@@ -252,14 +252,13 @@ async function chooseMappedParameter(channel,node,x,y,modSource=null,existing=nu
     dismiss();
     if(modSource){
       await editInspector(p=>{
+        if(!existing)return addModulationRoute(p,{from:modSource,to:node,key:param.key,label:param.name,fromPort});
         const routes=p.modRoutes??=[];
         if(routes.some(r=>samePort(r)&&r.key===param.key))return false;
-        if(existing){
-          const r=routes.find(r=>samePort(r)&&r.key===existing.key);
-          if(!r)return false;
-          if(param.key===powerParameter.key&&r.key!==param.key)r.depth=defaultModDepth(node,param.key);
-          r.key=param.key;r.label=param.name;
-        }else routes.push({from:modSource,to:node,key:param.key,label:param.name,depth:defaultModDepth(node,param.key),...(fromPort?{fromPort}:{})});
+        const r=routes.find(r=>samePort(r)&&r.key===existing.key);
+        if(!r)return false;
+        if(param.key===powerParameter.key&&r.key!==param.key)r.depth=defaultModDepth(node,param.key);
+        r.key=param.key;r.label=param.name;
       });
       if(parameterButton && document.activeElement===document.body)parameterButton(param.key)?.focus({preventScroll:true});
       return;
@@ -310,7 +309,12 @@ async function chooseMappedParameter(channel,node,x,y,modSource=null,existing=nu
   place();search.focus({preventScroll:true});
   try{
     all=await destinationParameters(node,!!modSource,menu.parameterWatch);
-    all=all.filter(p=>!p.globalBypass&&(!modSource||p.automatable!==false));
+    all=all.filter(p=>!p.globalBypass&&(!p.legacy||p.key===existing?.key)&&(!modSource||p.automatable!==false));
+    const kind=modById(node)?.kind;
+    if(modSource&&!existing&&sharesModulationInput(kind)){
+      const {key,label}=inputMapping(kind);
+      all.unshift({key,name:label});
+    }
     loaded=true;
     if(valid()){fill();if(pendingKey)menu.revealParameter(pendingKey);}
   }

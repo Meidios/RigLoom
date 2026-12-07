@@ -77,7 +77,7 @@ internal sealed class EditorChild(nint parent) : IDisposable {
             reply = Marshal.PtrToStringUTF8(packet.Bytes, packet.Size);
             handled = true; return 1;
         }
-        if (msg == 0x8000 + 73) { desk?.ApplyTheme(sender != 0); handled = true; }
+        if (msg == 0x8000 + 73) { desk?.RefreshTheme(); handled = true; }
         if (msg == 0x8000 + 72) { FitToParent(hwnd); desk?.ActivateWorkspace(); handled = true; }
         if (msg == 0x8000 + 71) { desk?.RequestExit(); handled = true; }
         if (msg == 2) Application.Current?.Dispatcher.BeginInvoke(() => Application.Current?.Shutdown());

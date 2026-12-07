@@ -21,6 +21,15 @@ public partial class Desk {
         openedEditor = true;
     }
 
+    void InterceptPluginSearch(object sender, KeyEventArgs args) {
+        if (args.Key != Key.F || Keyboard.Modifiers != ModifierKeys.Control) return;
+        args.Handled = true;
+        if (!args.IsRepeat && ready && !closing && !mirrorRuntime && Web.IsEnabled && !ComponentDispatcher.IsThreadModal) {
+            // Post the message after the WebView accelerator callback has returned.
+            Dispatcher.InvokeAsync(() => Send(new { focusPluginSearch = true }));
+        }
+    }
+
     // Native plug-in children receive their own Win32 input, outside the WebView DOM.
     void FilterEditorInput(ref MSG msg, ref bool handled) {
         if (handled || !ready || closing) return;

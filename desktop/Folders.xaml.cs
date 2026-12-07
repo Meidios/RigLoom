@@ -33,9 +33,8 @@ public partial class Folders : Window {
             ProductIcon.Source = icon.Frames.MaxBy(frame => frame.PixelWidth);
         FontFamily = new System.Windows.Media.FontFamily(new Uri(AppContext.BaseDirectory),
             "./ui/fonts/#Inter, ./ui/fonts/#Noto Sans SC, Segoe UI, Microsoft YaHei UI");
-        LightTheme.IsChecked = themeMode == "light";
-        SystemTheme.IsChecked = themeMode == "system";
-        DarkTheme.IsChecked = themeMode == "dark";
+        NeumorphismTheme.IsChecked = themeMode == "dark";
+        GraphicRealismTheme.IsChecked = themeMode == "graphite";
         initialOpacity = store.ReadRoutingOpacity();
         PortOpacity.Value = initialOpacity.Ports;
         CableOpacity.Value = initialOpacity.Cables;
@@ -143,7 +142,7 @@ public partial class Folders : Window {
             if (PreferVst3Selected != initialPreferVst3) store.SavePreferVst3(PreferVst3Selected);
             bool automatic = AutomaticUpdates.IsChecked == true;
             if (automatic != initialAutoUpdates) store.SaveAutoUpdates(automatic);
-            string theme = LightTheme.IsChecked == true ? "light" : SystemTheme.IsChecked == true ? "system" : "dark";
+            string theme = GraphicRealismTheme.IsChecked == true ? "graphite" : "dark";
             if (theme != initialTheme) saveTheme(theme);
             if (PresetFolderChanged) store.SavePresetFolder(PresetFolderPath.Text);
             if (SelectedOpacity != initialOpacity) store.SaveRoutingOpacity(SelectedOpacity);

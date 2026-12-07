@@ -124,7 +124,7 @@
 }
 .bandEditor input { text-align: right; }
 @media (forced-colors: none) {
-  [data-theme="dark"] .bandPlot {
+  [data-theme="dark"]:where(:not([data-skin="graphite"])) .bandPlot {
     --band-accent: #66d5cd;
     --band-fill: #087d87;
     background-color: var(--surfaceShadow);

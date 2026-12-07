@@ -931,7 +931,7 @@ public:
     }
     void paint(Graphics& g) override {
         const bool sculpted=art.theme.hasProperty("surfaceBase");
-        const auto ink=art.colour("ink"),muted=art.colour(sculpted?"surfaceLabel":"muted"),edge=art.colour("edge");
+        const auto ink=art.colour("readout","ink"),muted=art.colour(sculpted?"surfaceLabel":"muted"),edge=art.colour("edge");
         art.surfaceCard(g,getLocalBounds().toFloat());
         auto area=getLocalBounds().reduced(9,6);
         if(title.isVisible())area.removeFromTop(23);
@@ -950,16 +950,19 @@ public:
             else{g.setColour(edge);g.fillRoundedRectangle(rail,3.f);}
             if(valid){
                 const auto value=(float)values[0],middle=rail.getCentreX();
+                const Rectangle<float> fill(middle+jmin(0.f,value)*rail.getWidth()*.5f,rail.getY()+1.f,
+                    std::abs(value)*rail.getWidth()*.5f,jmax(0.f,rail.getHeight()-2.f));
+                if(value>0.f)art.drawActivityHalo(g,fill,bar);
                 g.setColour(value<0.f?art.colour("danger"):bar);
-                g.fillRect(Rectangle<float>(middle+jmin(0.f,value)*rail.getWidth()*.5f,rail.getY()+1.f,
-                    std::abs(value)*rail.getWidth()*.5f,jmax(0.f,rail.getHeight()-2.f)));
+                g.fillRect(fill);
             }
             g.setColour(muted);g.drawVerticalLine(roundToInt(rail.getCentreX()),rail.getY(),rail.getBottom());
             g.setFont(art.fonts->font(10));g.drawText(String::fromUTF8("−1"),ticks,Justification::centredLeft);
             g.drawText("0",ticks,Justification::centred);g.drawText("+1",ticks,Justification::centredRight);
             art.readoutBackground(g,text.toFloat(),18.f);
-            g.setColour(ink);g.setFont(art.fonts->font(13));
-            g.drawText(valid?panelDecimal((double)values[0]):String::fromUTF8("—"),text,Justification::centred);
+            g.setFont(art.fonts->font(13));
+            art.drawActivityReadout(g,valid?panelDecimal((double)values[0]):String::fromUTF8("—"),
+                text.toFloat(),Justification::centred,ink,valid);
             return;
         }
         if(rows.isEmpty())return;
@@ -989,8 +992,8 @@ public:
             g.drawText(rows[i]=="mono"?"Mono":rows[i].toUpperCase(),channel,vertical?Justification::centred:Justification::centredLeft);
             art.readoutBackground(g,readout.withSizeKeepingCentre(readout.getWidth(),jmin(readout.getHeight(),fontSize+3.f)),10.f,!vertical);
             if(!vertical)readout.removeFromRight(4.f);
-            g.setColour(ink);
-            g.drawText(art.fonts->tabular(valid?String(db,1):String::fromUTF8(connected?"−∞":"—")),readout,vertical?Justification::centred:Justification::centredRight);
+            art.drawActivityReadout(g,art.fonts->tabular(valid?String(db,1):String::fromUTF8(connected?"−∞":"—")),
+                readout,vertical?Justification::centred:Justification::centredRight,ink,valid);
             if (sculpted) {
                 g.setColour(art.colour("surfaceHighlight").withAlpha(.48f)); g.fillRoundedRectangle(rail.translated(0,1),3.f);
                 g.setGradientFill(ColourGradient(art.colour("surfaceShadow"),rail.getTopLeft(),
@@ -1000,13 +1003,16 @@ public:
             const float floor=peak?-60.f:-48.f;
             const float fill=jlimit(0.f,1.f,((float)db-floor)/-floor);
             if (fill>0) {
+                const auto lit=vertical?rail.withTop(rail.getBottom()-rail.getHeight()*fill):rail.withWidth(rail.getWidth()*fill);
+                const bool overload=peak&&db>=0;
+                if(!overload)art.drawActivityHalo(g,lit,bar);
                 Graphics::ScopedSaveState clipped(g); Path track; track.addRoundedRectangle(rail,sculpted?3.f:2.f); g.reduceClipRegion(track);
-                const auto fillInk=peak&&db>=0?art.colour("danger"):bar;
+                const auto fillInk=overload?art.colour("danger"):bar;
                 if (sculpted) {
                     ColourGradient finish(fillInk.brighter(.15f),rail.getTopLeft(),fillInk.darker(.12f),rail.getBottomLeft(),false);
                     finish.addColour(.47,fillInk); g.setGradientFill(finish);
                 } else g.setColour(fillInk);
-                g.fillRect(vertical?rail.withTop(rail.getBottom()-rail.getHeight()*fill):rail.withWidth(rail.getWidth()*fill));
+                g.fillRect(lit);
             }
         }
     }
@@ -1049,7 +1055,7 @@ private:
                 const float x=b.getX()+b.getWidth()*i/(data->size()-1);
                 if(i==0)line.startNewSubPath(x,y);else line.lineTo(x,y);
             }
-            g.setColour(ink);g.strokePath(line,PathStrokeType(1.3f));
+            art.drawActivityTrace(g,line,ink,1.3f);
             if(fill){line.lineTo(b.getBottomRight());line.lineTo(b.getBottomLeft());line.closeSubPath();g.setColour(ink.withAlpha(.16f));g.fillPath(line);}
         };
         if(scope)trace(plotFrame["right"],art.colour("link").withAlpha(.8f),false);
@@ -1111,7 +1117,7 @@ public:
         : processor(owner),art(skin),id(c["id"].toString()),generation(owner.generation),
           outputs(vectorOutputs(c["vectorMode"].toString())),x(c["value"]),y(c["y"]) {
         const auto name=c["name"].toString();setName(name);setTitle(name);
-        accent=c.hasProperty("color")?Colour::fromString("ff"+c["color"].toString().substring(1)):art.colour("wireAudio");
+        accent=c.hasProperty("color")?Colour::fromString("ff"+c["color"].toString().substring(1)):art.colour("buttonActive","wireAudio");
         addPanelNameLabel(*this,title,art,c);
         setWantsKeyboardFocus(true);
         for(int i=0;i<2;++i){
@@ -1164,7 +1170,7 @@ public:
         }
         if(outputs>2)for(int i=0;i<outputs;++i){
             const auto& a=vectorRing[i*(outputs==4?2:1)];
-            g.setColour(art.colour("wireMod").withAlpha((float)(.32+.68*vectorWeight(outputs,i,x,y))));
+            g.setColour(art.colour("sectionPlate","wireMod").withAlpha((float)(.32+.68*vectorWeight(outputs,i,x,y))));
             dot(g,a.x*100.,a.y*100.,2.6f);
         }
         g.setColour(accent);dot(g,x,y,4.5f);
@@ -1253,7 +1259,14 @@ public:
           low(model["min"]), high(model["max"]), resetValue(panelDefaultValue(model)), button(skin),slider(face,skin) {
         parameter=owner.parameterFor(id);
         const auto name=model["name"].toString(); const double value=model["value"];
-        const auto ink=art.colour("ink"),readout=model.hasProperty("color")?ink:art.colour("link");
+        const auto ink=art.colour("ink");
+        const auto type=model["type"].toString();
+        const bool customColour=model.hasProperty("color");
+        auto readout=art.colour("readout",customColour?"ink":"link");
+        if(art.theme.hasProperty("activity")){
+            if(customColour)readout=Colour::fromString("ff"+model["color"].toString().substring(1));
+            else if(type=="knob" || type=="slider")readout=art.colour("activity");
+        }
         grouped=groupName.isNotEmpty();
         if(grouped){
             const auto prefix=groupName+String::fromUTF8(" · ");
@@ -1262,7 +1275,7 @@ public:
             label.setText(name.startsWith(prefix)?name.substring(prefix.length()):name,dontSendNotification);
             addAndMakeVisible(label);
         }else addPanelNameLabel(*this,label,art,model);
-        if (model["type"].toString()=="button") {
+        if (type=="button") {
             button.momentary=model["buttonMode"].toString()=="trigger";
             button.setClickingTogglesState(!button.momentary); button.setTriggeredOnMouseDown(button.momentary);
             button.setToggleState(!button.momentary && value==high,dontSendNotification);
@@ -1286,7 +1299,7 @@ public:
             addAndMakeVisible(button);
         } else {
             const auto axis=model["orientation"].toString(); const bool vertical=axis=="vertical";
-            if (model["type"].toString()=="knob") {
+            if (type=="knob") {
                 slider.setSliderStyle(Slider::RotaryVerticalDrag);
                 slider.setMouseDragSensitivity(150);
                 slider.setVelocityModeParameters(1.,1,0.,false);
@@ -1466,7 +1479,7 @@ public:
             button.setButtonText(sampler?"Audition":"Trigger");button.setTitle(model["name"].toString()+" · Note On");
             if(sampler)button.setEnabled(sampleName.isNotEmpty() && !(bool)model["bypass"]);
             button.setLookAndFeel(&art);
-            button.setColour(TextButton::buttonColourId,art.colour("card")); button.setColour(TextButton::buttonOnColourId,art.colour("accent"));
+            button.setColour(TextButton::buttonColourId,art.colour("card")); button.setColour(TextButton::buttonOnColourId,art.colour("buttonActive","accent"));
             button.setColour(TextButton::textColourOffId,art.colour("ink")); button.setColour(TextButton::textColourOnId,Colours::black);
             button.onStateChange=[this]{if(held!=button.isDown()){held=button.isDown();owner.audition(id,held,generation);}};
             addAndMakeVisible(button);
@@ -1584,7 +1597,7 @@ public:
                 g.setColour(art.colour("edge"));g.fillRoundedRectangle(track,2.f);
                 const float level=(float)macroStatus[key];
                 const float strength=jlimit(0.f,1.f,1.f+Decibels::gainToDecibels(level,-72.f)/72.f);
-                g.setColour(art.colour("wireAudio"));g.fillRoundedRectangle(track.withWidth(track.getWidth()*strength),2.f);
+                g.setColour(art.colour("activity","wireAudio"));g.fillRoundedRectangle(track.withWidth(track.getWidth()*strength),2.f);
             }
             auto pitch=macroStatus["note"].toString()+"  "+panelUnitText((double)macroStatus["hz"],"Hz");
             auto pitchArea=reading.removeFromRight(jmin(95,reading.getWidth()/2));
@@ -1601,7 +1614,7 @@ public:
                 const float y=bounds.getCentreY()-.48f*bounds.getHeight()*(float)points[i];
                 if(i==0)path.startNewSubPath(x,y);else path.lineTo(x,y);
             }
-            g.setColour(art.colour("wireAudio"));g.strokePath(path,PathStrokeType(1.5f));
+            g.setColour(art.colour("activity","wireAudio"));g.strokePath(path,PathStrokeType(1.5f));
             g.setFont(art.fonts->font(11));g.setColour(art.colour("muted"));
             g.drawText(oscPlot["wave"].toString(),reading,Justification::centredLeft);
             const double hz=oscPlot["hz"];
@@ -1619,7 +1632,7 @@ public:
                     const float y=bounds.getCentreY()-.48f*bounds.getHeight()*(float)values[i];
                     if(i==0)path.startNewSubPath(x,y);else path.lineTo(x,y);
                 }
-                g.setColour(art.colour(std::string_view(key)=="input"?"muted":"wireAudio"));
+                g.setColour(std::string_view(key)=="input"?art.colour("muted"):art.colour("activity","wireAudio"));
                 g.strokePath(path,PathStrokeType(1.3f));
             }
             g.setFont(art.fonts->font(11));g.setColour(art.colour("muted"));
@@ -1643,7 +1656,7 @@ public:
                 const float y=bounds.getBottom()-bounds.getHeight()*(dispersionBypassed?0.f:(float)PhaseDispersion::delayHeight((double)values[i]));
                 if(i==0)path.startNewSubPath(x,y);else path.lineTo(x,y);
             }
-            g.setColour(art.colour(dispersionBypassed?"disabled":"wireAudio"));g.strokePath(path,PathStrokeType(1.5f));
+            g.setColour(dispersionBypassed?art.colour("disabled"):art.colour("activity","wireAudio"));g.strokePath(path,PathStrokeType(1.5f));
             g.setColour(art.colour("muted"));g.setFont(art.fonts->font(11));
             g.drawText("Group Delay",reading,Justification::centredLeft);
             g.drawText(panelUnitText(hz,"Hz"),reading,Justification::centredRight);
@@ -1656,7 +1669,7 @@ public:
                 const float y=bounds.getBottom()-bounds.getHeight()*(satBypassed?0.f:jlimit(0.f,1.f,(float)db[i]/24.f));
                 if(i==0)path.startNewSubPath(x,y);else path.lineTo(x,y);
             }
-            g.setColour(art.colour("wireAudio"));g.strokePath(path,PathStrokeType(1.5f));
+            g.setColour(art.colour("activity","wireAudio"));g.strokePath(path,PathStrokeType(1.5f));
             g.setFont(art.fonts->font(11));g.setColour(art.colour("muted"));g.drawText("Focus",reading,Justification::centredLeft);
             g.drawText(panelValueText((double)satCurve["driveDb"])+" dB",reading,Justification::centredRight);return;
         }
@@ -1670,7 +1683,7 @@ public:
                 const auto y=bounds.getCentreY()-bounds.getHeight()*(float)(eqBypassed?0.:jlimit(-18.,18.,(double)db[i]))/36.f;
                 if(i==0)path.startNewSubPath(x,y);else path.lineTo(x,y);
             }
-            g.setColour(art.colour("wireAudio"));g.strokePath(path,PathStrokeType(1.5f));
+            g.setColour(art.colour("activity","wireAudio"));g.strokePath(path,PathStrokeType(1.5f));
             g.setFont(art.fonts->font(11));g.setColour(art.colour("muted"));g.drawText("20 Hz",reading,Justification::centredLeft);
             g.drawText(panelValueText((double)eqCurve["maxHz"]/1000)+" kHz",reading,Justification::centredRight);return;
         }
@@ -1683,7 +1696,7 @@ public:
                 const float y=bounds.getBottom()-bounds.getHeight()*(reverbBypassed?0.f:std::sqrt((float)curve[i]));
                 if(i==0)path.startNewSubPath(x,y);else path.lineTo(x,y);
             }
-            g.setColour(art.colour("wireAudio"));g.strokePath(path,PathStrokeType(1.5f));
+            g.setColour(art.colour("activity","wireAudio"));g.strokePath(path,PathStrokeType(1.5f));
             g.setColour(art.colour("link"));const auto& taps=reverbCurve["taps"];
             for(int i=0;!reverbBypassed && i<taps.size();++i){
                 const float x=bounds.getX()+bounds.getWidth()*(float)taps[i];
@@ -1739,7 +1752,9 @@ public:
                 if(i==0)centre.startNewSubPath(x,mid);else centre.lineTo(x,mid);
                 peaks.startNewSubPath(x,y(col.low));peaks.lineTo(x,y(col.high));
             }
-            g.setColour(art.colour("wireMod"));g.strokePath(peaks,PathStrokeType(1.f));g.strokePath(centre,PathStrokeType(1.5f));
+            const auto signal=art.colour("activity","wireMod");
+            g.setColour(signal);g.strokePath(peaks,PathStrokeType(1.f));
+            art.drawActivityTrace(g,centre,signal,1.5f);
             g.fillEllipse(plot.getRight()-2,y((float)value)-2,4,4);
         }
         g.setFont(art.fonts->font(11));g.setColour(art.colour("muted"));
@@ -1748,7 +1763,7 @@ public:
             wave.withSizeKeepingCentre(wave.getWidth(),6).toFloat();
         const float zero=bipolar?.5f:0.f,level=(float)jlimit(0.,1.,bipolar?(value+1.)*.5:value);
         g.setColour(art.colour("edge"));g.fillRoundedRectangle(lane,1.5f);
-        g.setColour(art.colour("link"));g.fillRect(lane.getX()+jmin(zero,level)*lane.getWidth(),lane.getY(),
+        g.setColour(art.colour("activity","link"));g.fillRect(lane.getX()+jmin(zero,level)*lane.getWidth(),lane.getY(),
                                                    std::abs(level-zero)*lane.getWidth(),lane.getHeight());
     }
     void resized() override {auto r=getLocalBounds().reduced(9,6);title.setBounds(r.removeFromTop(22).reduced(3,0));button.setBounds(r.removeFromBottom(30));}
@@ -1891,7 +1906,7 @@ class RecallEditor final : public AudioProcessorEditor, private Timer {
 public:
     explicit RecallEditor(Recall& p) : AudioProcessorEditor(p), processor(p) {
         setOpaque(true);
-        dark=usesDarkPalette();
+        palette=currentPalette();
         theme = JSON::parse(String::fromUTF8(BinaryData::theme_json, BinaryData::theme_jsonSize));
         artwork.toolbar = theme["toolbar"];
         presets.setTitle("Preset Library");
@@ -1982,14 +1997,16 @@ public:
         errorMessage.setMultiLine(true);errorMessage.setReadOnly(true);errorMessage.setFont(FontOptions(13));
         errorMessage.setColour(TextEditor::backgroundColourId,Colours::transparentBlack);
         errorMessage.setColour(TextEditor::outlineColourId,Colours::transparentBlack);
-        setResizable(true,true);setResizeLimits(430,280,1920,1440);
+        setResizable(true,true);
         freeWindowBounds=getConstrainer();
+        // Leave the horizontal extent to the host so it can fill any display.
+        setResizeLimits(430,280,freeWindowBounds->getMaximumWidth(),1440);
         const auto& view=processor.editorView;
         if (view.application || view.editing) fittedGeneration=processor.generation;
         auto size=view.editing ? view.workspace.value_or(defaultEditSize()) : view.application.value_or(Point<int>(560,340));
         setSize(size.x,size.y);
         if (view.editing) {
-            artwork.theme=theme[dark ? "dark" : "light"];
+            artwork.theme=theme[Identifier(palette)];
             hideApplication();
             applyChromeColours();
             edit.setTitle("Back");edit.setTooltip("Back");
@@ -2108,12 +2125,14 @@ public:
     }
     void paint(Graphics& g) override {
         g.fillAll(colour("panel"));
-        if (dark) {
-            const auto bar = getLocalBounds().withHeight(margin+barHeight+barGap).reduced(5,4);
-            artwork.relief(g,bar.toFloat(),9.f,colour("surfaceBase"),colour("chrome"),false);
-            if (!workspaceVisible && !restoring) artwork.well(g,performanceBackground().toFloat());
-        } else if (panel.isVisible()) {
-            g.setColour(colour("canvas")); g.fillRect(performanceBackground());
+        const auto bar = getLocalBounds().withHeight(margin+barHeight+barGap).reduced(5,4);
+        const bool useRelief=theme[Identifier(palette)].hasProperty("surfaceBase");
+        if (useRelief) artwork.relief(g,bar.toFloat(),9.f,colour("surfaceBase"),colour("chrome"),false);
+        else artwork.card(g,bar.toFloat(),colour("chrome"),colour("edge"),4.f);
+        if (!workspaceVisible && !restoring) {
+            const auto bounds=performanceBackground().toFloat();
+            if (useRelief) artwork.well(g,bounds);
+            else artwork.card(g,bounds,colour("canvas"),colour("edge"),4.f);
         }
     }
     bool keyPressed(const KeyPress& key) override {
@@ -2415,9 +2434,9 @@ private:
     std::unique_ptr<EmbeddedEditor> createSharingan(uint64 session){
         auto view=std::make_unique<EmbeddedEditor>([this,session](const var& req)->var{
             const auto cmd=req["cmd"].toString();
-            if(cmd=="appearance")return object({{"mode",appearance->current()},{"dark",usesDarkPalette()},{"gpu",appearance->gpuEnabled()}});
+            if(cmd=="appearance")return appearanceState();
             const ScopedLock guard(processor.control);
-            if(cmd=="editorBoot")return object({{"active",isCurrentMirror(session)},{"sharingan",true},{"dark",usesDarkPalette()}});
+            if(cmd=="editorBoot")return object({{"active",isCurrentMirror(session)},{"sharingan",true},{"palette",currentPalette()}});
             if(cmd=="editorPresented" || cmd=="editorError"){
                 Component::SafePointer<RecallEditor> safe(this);
                 const auto failed=cmd=="editorError";
@@ -2572,7 +2591,7 @@ private:
         workspace=std::make_unique<EmbeddedEditor>([this,session](const var& request)->var {
             const auto cmd=request["cmd"].toString();
             if (cmd=="appearance")
-                return object({{"mode",appearance->current()},{"dark",usesDarkPalette()},{"gpu",appearance->gpuEnabled()}});
+                return appearanceState();
             if(cmd=="setGpu"){
                 const auto result=appearance->saveGpu((bool)request["enabled"]);
                 require(result.wasOk(),result.getErrorMessage());return {};
@@ -2580,12 +2599,12 @@ private:
             if (cmd=="setAppearance") {
                 const auto result=appearance->save(request["mode"].toString());
                 require(result.wasOk(),result.getErrorMessage());
-                return usesDarkPalette();
+                return appearanceState();
             }
             const ScopedLock guard(processor.control);
             if (cmd=="editorBoot") {
                 shellReady=true;
-                return object({{"active",processor.editorView.editing},{"dark",usesDarkPalette()}});
+                return object({{"active",processor.editorView.editing},{"palette",currentPalette()}});
             }
             if (cmd=="editorPresented" || cmd=="exitEdit" || cmd=="editorError") {
                 if (cmd=="exitEdit" && (bool)request["editorStateChanged"] && processor.generation==editGeneration) {
@@ -2727,12 +2746,12 @@ private:
     Point<int> availableWindowSize() const {
         // The host owns the outer window. Measure its display in editor units, including host scaling.
         const auto* limits=freeWindowBounds;
-        Rectangle<int> available(limits->getMaximumWidth(),limits->getMaximumHeight());
+        Rectangle<int> available(1920,limits->getMaximumHeight());
         const auto& displays=Desktop::getInstance().getDisplays();
         const auto* display=getPeer()?displays.getDisplayForRect(getScreenBounds()):displays.getPrimaryDisplay();
         if(display!=nullptr){
             const auto workArea=getLocalArea(nullptr,display->userArea.reduced(16,32));
-            available=available.getIntersection(workArea.withZeroOrigin());
+            available=Rectangle<int>(workArea.getWidth(),jmin(workArea.getHeight(),limits->getMaximumHeight()));
         }
         return {jmax(limits->getMinimumWidth(),available.getWidth()),jmax(limits->getMinimumHeight(),available.getHeight())};
     }
@@ -2759,21 +2778,25 @@ private:
         if(getPeer()==nullptr)provisionalSize=preferred;
         setSize(preferred.x,preferred.y);
     }
-    bool usesDarkPalette() const {
-        return RigLoomAppearance::usesDarkPalette(appearance->current(),Desktop::getInstance().isDarkModeActive());
+    String currentPalette() const {
+        return appearance->current();
+    }
+    var appearanceState() const {
+        const auto mode=currentPalette();
+        return object({{"mode",mode},{"palette",mode},{"gpu",appearance->gpuEnabled()}});
     }
     void timerCallback() override {
-        const bool nextDark=usesDarkPalette();
-        if (nextDark!=dark) {
-            dark=nextDark;
+        const auto nextPalette=currentPalette();
+        if (nextPalette!=palette) {
+            palette=nextPalette;
             if (workspaceVisible || restoring || presetMirror) {
-                artwork.theme=theme[dark ? "dark" : "light"];
+                artwork.theme=theme[Identifier(palette)];
                 applyChromeColours();
             } else refresh();
-            if(sharingan)sharingan->applyTheme(dark,colour("canvas"));
-            if(warmMirror)warmMirror->applyTheme(dark,colour("canvas"));
-            if(presetMirror && presetMirror->view)presetMirror->view->applyTheme(dark,colour("canvas"));
-            if (workspace) workspace->applyTheme(dark,colour("canvas"));
+            if(sharingan)sharingan->applyTheme(colour("canvas"));
+            if(warmMirror)warmMirror->applyTheme(colour("canvas"));
+            if(presetMirror && presetMirror->view)presetMirror->view->applyTheme(colour("canvas"));
+            if (workspace) workspace->applyTheme(colour("canvas"));
         }
         if(presetMirror){
             const ScopedLock lock(processor.control);
@@ -2835,7 +2858,7 @@ private:
             for(const auto& w:widgets)if(auto* m=dynamic_cast<ModReadout*>(w.get()))m->update(data["levels"],(bool)data["rendered"]);
         }
     }
-    Colour colour(const char* key) const { return Colour::fromString("ff" + theme[dark ? "dark" : "light"][key].toString().substring(1)); }
+    Colour colour(const char* key) const { return Colour::fromString("ff" + theme[Identifier(palette)][key].toString().substring(1)); }
     void fitCurrentGeneration() {
         fittedGeneration=viewGeneration;
         fitWindowToContent();
@@ -2889,7 +2912,7 @@ private:
         seen = processor.revision.load();
         mirrorCards.clear();mirrorBounds={};
         if(openingProject && mirrorGeneration!=processor.generation){mirrorFailed=false;mirrorError.clear();}
-        widgets.clear(); artwork.theme=theme[dark ? "dark" : "light"];
+        widgets.clear(); artwork.theme=theme[Identifier(palette)];
         auto model=processor.chain.patch();
         const bool hasMods=model["mods"].size()>0;
         const bool hasMirrors=model["mirrors"].size()>0;
@@ -2935,7 +2958,7 @@ private:
             }
             if(groups)for(const auto& g:*groups)addItem(std::make_unique<SurfaceControlGroup>(processor,artwork,g,members),g["bounds"]);
             if(const auto* meters=model["analyzers"].getArray())for(const auto& m:*meters)
-                addItem(std::make_unique<SurfaceAnalyzer>(artwork,m,itemColour(m,"wireMod")),m["bounds"]);
+                addItem(std::make_unique<SurfaceAnalyzer>(artwork,m,itemColour(m,artwork.theme.hasProperty("activity")?"activity":"wireMod")),m["bounds"]);
             if(const auto* texts=model["texts"].getArray())for(const auto& item:*texts)
                 addItem(std::make_unique<SurfaceText>(artwork,item,itemColour(item,"ink")),item["bounds"]);
             if(const auto* components=model["panelWidgets"].getArray();components && !components->isEmpty()){
@@ -2970,41 +2993,42 @@ private:
         applyChromeColours();
     }
     void applyChromeColours() {
+        const bool useRelief=artwork.theme.hasProperty("surfaceBase");
         backdrop.setColour(colour("panel"));
         setColour(ResizableWindow::backgroundColourId,colour("panel"));
         errorMessage.applyColourToAllText(colour("danger"));
-        list.setColour(TextEditor::backgroundColourId, dark ? Colours::transparentBlack : colour("canvas"));
-        list.setColour(TextEditor::outlineColourId, dark ? Colours::transparentBlack : colour("edge"));
-        list.setOpaque(!dark);
-        bypass.setLookAndFeel(dark ? &artwork : nullptr);
+        list.setColour(TextEditor::backgroundColourId, useRelief ? Colours::transparentBlack : colour("canvas"));
+        list.setColour(TextEditor::outlineColourId, useRelief ? Colours::transparentBlack : colour("edge"));
+        list.setOpaque(!useRelief);
+        bypass.setLookAndFeel(&artwork);
         list.applyColourToAllText(colour("ink"));
         for (auto* button : std::initializer_list<TextButton*>{&edit, &mode, &presets}) {
-            button->setLookAndFeel(dark ? &artwork : nullptr);
+            button->setLookAndFeel(&artwork);
             button->setColour(TextButton::buttonColourId, colour("card"));
             button->setColour(TextButton::textColourOffId, colour("ink"));
         }
         snapshotPanel.applyTheme();
-        saveControl.applyTheme(dark);
+        saveControl.applyTheme();
         for(auto* b:{&undo,&redo}){
-            b->setLookAndFeel(dark?&artwork:nullptr);b->setColour(TextButton::buttonColourId,colour("card"));
+            b->setLookAndFeel(&artwork);b->setColour(TextButton::buttonColourId,colour("card"));
             const auto svg=b==&undo?String::fromUTF8(BinaryData::undo2_svg,BinaryData::undo2_svgSize)
                                    :String::fromUTF8(BinaryData::redo2_svg,BinaryData::redo2_svgSize);
             auto drawing=Drawable::createFromSVG(*parseXML(svg.replace("currentColor","#"+colour("ink").toDisplayString(false))));
             b->setImages(drawing.get());
         }
-        snapshotToggle.setLookAndFeel(dark ? &artwork : nullptr);
+        snapshotToggle.setLookAndFeel(&artwork);
         snapshotToggle.setColour(TextButton::buttonColourId,colour("card"));
-        snapshotToggle.setColour(TextButton::buttonOnColourId,colour("accent"));
+        snapshotToggle.setColour(TextButton::buttonOnColourId,artwork.colour("buttonActive","accent"));
         const auto camera=String::fromUTF8(BinaryData::camera_svg,BinaryData::camera_svgSize);
         auto cameraOff=Drawable::createFromSVG(*parseXML(camera.replace("currentColor","#"+colour("ink").toDisplayString(false))));
         auto cameraOn=Drawable::createFromSVG(*parseXML(camera.replace("currentColor","#101114")));
         snapshotToggle.setImages(cameraOff.get(),nullptr,nullptr,nullptr,cameraOn.get());
-        presets.setColour(TextButton::buttonOnColourId,colour("accent"));
+        presets.setColour(TextButton::buttonOnColourId,artwork.colour("buttonActive","accent"));
         presets.setColour(TextButton::textColourOnId,Colours::black);
         presets.updateIcons();
         presetBrowser.applyTheme();
         if (presetWindow) presetWindow->applyTheme();
-        bypass.setColour(TextButton::buttonColourId, colour("accent"));
+        bypass.setColour(TextButton::buttonColourId, artwork.colour("primary","accent"));
         bypass.setColour(TextButton::buttonOnColourId, colour("danger"));
         const auto svg = String::fromUTF8(BinaryData::power_svg, BinaryData::power_svgSize);
         auto offIcon = Drawable::createFromSVG(*parseXML(svg.replace("currentColor", "#101114")));
@@ -3069,7 +3093,7 @@ private:
     std::optional<uint64> fittedGeneration;
     uint64 viewGeneration = 0;
     std::optional<Point<int>> provisionalSize;
-    var theme; int seen = -1; bool dark = true;
+    var theme; String palette = "dark"; int seen = -1;
     ContentPage contentPage=ContentPage::empty;
     bool showMods=false,metered=false,hasBothPages=false,hasPanelComponents=false;
 };

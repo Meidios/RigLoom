@@ -2,6 +2,7 @@
 #include <iostream>
 
 std::unique_ptr<juce::AudioPluginInstance> loadBouncePlugin(const juce::File&,const juce::String&,bool instrument);
+void testClassicEffects(const juce::File& bundle);
 
 namespace {
 using namespace vstools;
@@ -261,6 +262,166 @@ double error(const AudioBuffer<float>& a,const AudioBuffer<float>& b) {
     for(int ch=0;ch<a.getNumChannels();++ch)for(int i=0;i<a.getNumSamples();++i)
         difference=jmax(difference,(double)std::abs(a.getSample(ch,i)-b.getSample(ch,i)));
     return difference;
+}
+
+void verifyTextureEffects() {
+    for(const auto& [kind,modes]:std::array<std::pair<const char*,int>,3>{{{"clouds",4},{"typhoon",8},{"mesoTyphoon",9}}}){
+        for(const auto sampleRate:{44100.,96000.}){
+            auto texture=module(kind,object({}),sampleRate);
+            for(int mode=0;mode<modes;++mode){
+                texture->set("textureMode",mode);
+                texture->set("textureQuality",mode%4);
+                texture->set("textureFreeze",0.);
+                double energy=0.;
+                for(int i=0;i<36000;++i){
+                    const int period=(int)(sampleRate/8);
+                    const auto sine=.3f*(float)std::sin(tau*223.*i/sampleRate);
+                    ModuleInput input{sine,.75f*sine};
+                    input.hits=i%period==0;input.gates=i%period<period/2;
+                    if(i==300)texture->strike(0,1.f);
+                    const auto out=texture->frame(input).audio[0];
+                    require(std::isfinite(out.left)&&std::isfinite(out.right),"Texture modes must emit finite stereo audio.");
+                    energy+=std::abs(out.left)+std::abs(out.right);
+                }
+                require(energy>1. && texture->reading().mode==mode,
+                        String(kind)+" did not render mode "+String(mode)+".");
+            }
+            texture->set("textureMode",0.);
+            texture->set("textureFreeze",1.);
+            for(int i=0;i<1000;++i)texture->frame({});
+            require(texture->reading().position==1.f,"Freeze updates the firmware state and monitor.");
+            texture->reset();
+            ModuleInput bypass; bypass.bypassed=true;
+            for(int i=0;i<=texture->latency();++i){
+                bypass.left=i==0?1.f:0.f;
+                require(texture->frame(bypass).audio[0].left==(i==texture->latency()?1.f:0.f),
+                    "Texture bypass remains aligned with the graph latency.");
+            }
+        }
+    }
+    std::cout<<"Textures: stock 4, Typhoon 8 and MesoTyphoon 9 modes, quality changes, gate, freeze and bypass at two sample rates.\n";
+}
+
+void verifyAmetista() {
+    auto reverb=module("ametista",object({{"amMix",1.},{"amPreDelay",60.},{"amDecay",2.},{"amChimes",0.},{"amShimmer",.6}}));
+    double early=0,late=0,side=0;
+    for(int i=0;i<96000;++i){
+        if(i==18000)reverb->set("amFreeze",1.);
+        const auto out=reverb->frame({i==0?.85f:0.f,0.f}).audio[0];
+        require(std::isfinite(out.left)&&std::isfinite(out.right),"Ametista must emit finite stereo audio.");
+        if(i<2880)early+=std::abs(out.left)+std::abs(out.right);
+        if(i>48000)late+=std::abs(out.left)+std::abs(out.right);
+        side+=std::abs(out.left-out.right);
+    }
+    require(early<1.e-6 && late>.001 && side>.05 && reverb->reading().position>.99f,
+            "Ametista predelay, stereo tail and Crystallize.");
+    auto bells=module("ametista",object({{"amMix",1.},{"amChimes",1.},{"amChimeLevel",.8}}));
+    MidiBuffer notes;notes.addEvent(MidiMessage::noteOn(1,69,.9f),0);
+    bells->midi(*notes.cbegin());
+    float peak=0;
+    for(int i=0;i<4000;++i)peak=jmax(peak,std::abs(bells->frame({}).audio[0].left));
+    require(peak>.05f,"MIDI can excite tuned Ametista chimes without program audio.");
+    auto tuned=module("ametista",object({{"amMix",1.},{"amPreDelay",500.},{"amChimes",1.},{"amChimeLevel",1.}}));
+    peak=0;
+    for(int i=0;i<4000;++i){
+        const auto mono=.25f*(float)std::sin(tau*330.*i/rate);
+        peak=jmax(peak,std::abs(tuned->frame({mono,mono}).audio[0].left));
+    }
+    require(peak>.025f,"Audio pitch can excite tuned chimes before the reverb's predelay.");
+    std::cout<<"Ametista: stereo predelay, Crystallize, MIDI and audio-tuned chimes.\n";
+}
+
+void verifySpectralDynamics() {
+    for(int window:{0,5,9}){
+        auto flat=module("spectralCompressor",object({{"specWindow",window},{"specDown",1.},{"specUp",1.},{"specMix",.43}}));
+        const int delay=flat->latency();
+        float maximumError=0;
+        auto signal=[](int i){return i<0?0.f:.31f*(float)std::sin(tau*481.*i/rate);};
+        for(int i=0;i<delay+10000;++i){
+            ModuleInput input{signal(i),0};
+            input.bypassed=(i/3000)%2!=0;
+            const auto result=flat->frame(input).audio[0];
+            maximumError=std::max(maximumError,std::abs(result.left-signal(i-delay)));
+            require(std::abs(result.right)<1.e-7,"Spectral processing preserves channel isolation.");
+        }
+        require(maximumError<.00005f,"FFT reconstruction, dry/wet and bypass have the same sample delay.");
+    }
+    const auto model=object({{"specMode",0},{"specWindow",5},{"specSlope",0.},{"specThreshold",-25.},
+        {"specDown",8.},{"specUp",4.},{"specUpLimit",18.},{"specAttack",10.},{"specRelease",100.},
+        {"specDownKnee",6.},{"specUpKnee",6.},{"specMix",1.},{"specGain",0.}});
+    auto spectral=module("spectralCompressor",model);
+    constexpr int modeSamples=(int)rate, measureSamples=modeSamples/4;
+    constexpr std::array inputPeak{.8,.015};
+    std::array<std::array<double,2>,2> energy{};
+    for(int i=0;i<2*modeSamples;++i){
+        if(i==modeSamples)spectral->set("specMode",1.);
+        const auto sine=(float)std::sin(tau*750.*i/rate);
+        ModuleInput input{(float)inputPeak[0]*sine,(float)inputPeak[1]*sine};
+        input.hasSidechain=true;input.sideLeft=.004f*sine;input.sideRight=.45f*sine;
+        const auto result=spectral->frame(input).audio[0];
+        if(i%modeSamples>=modeSamples-measureSamples){
+            auto& measured=energy[(size_t)(i/modeSamples)];
+            measured[0]+=result.left*result.left;
+            measured[1]+=result.right*result.right;
+        }
+    }
+    // The Hann-windowed tone lands on bin 32. Its reconstructed gain is the linear
+    // average of the center and adjacent bin gains, weighted 2/3 and 1/3 respectively.
+    constexpr std::array expectedDb{std::array{-18.0,10.4},std::array{-30.6,18.0}};
+    constexpr std::array modes{"Internal","Sidechain Match"};
+    for(size_t mode=0;mode<energy.size();++mode){
+        for(size_t channel=0;channel<inputPeak.size();++channel){
+            const auto peak=std::sqrt(2.*energy[mode][channel]/measureSamples);
+            const auto gainDb=Decibels::gainToDecibels(peak/inputPeak[channel]);
+            const auto expected=expectedDb[mode][channel];
+            require(std::abs(gainDb-expected)<=.5,String(modes[mode])+" "+(channel==0?"left":"right")
+                +" gain: expected "+String(expected,1)+" dB, measured "+String(gainDb,1)+" dB.");
+        }
+    }
+    const auto plot=spectral->reading();
+    require(plot.mode==1 && plot.position==1.f && plot.count==288,"The plot reports a connected Sidechain Match detector.");
+    std::cout<<"Spectral Compressor: 64–32768 FFT reconstruction, bypass latency and stereo sidechain match.\n";
+}
+
+void verifyTextureSnapshot() {
+    auto model=JSON::parse(R"({
+        "controls":[],"positions":{},"mods":[
+            {"id":"a","kind":"clouds","textureMode":2,"textureFreeze":true},
+            {"id":"b","kind":"typhoon","textureMode":7,"textureQuality":2},
+            {"id":"c","kind":"mesoTyphoon","textureMode":6,"mesoFuzz":0.67123},
+            {"id":"d","kind":"ametista","amInterval":3,"amFreeze":true,"amChimes":1.0},
+            {"id":"e","kind":"spectralCompressor","specWindow":6,"specMode":1}
+        ],
+        "links":[{"from":"IN","to":"a"},{"from":"a","to":"b"},{"from":"b","to":"c"},{"from":"c","to":"d"},
+                 {"from":"d","to":"e"},{"from":"IN","to":"e","toPort":1},{"from":"e","to":"OUT"}],
+        "midiLinks":[{"from":"IN","to":"d"}]
+    })");
+    Chain chain;chain.prepare(rate,127);chain.editPatch(model);
+    const auto snapshot=chain.snapshot("Built-in effects");
+    require(snapshot->getIntAttribute("version")==49,"New effects use the v49 snapshot version.");
+    Chain copy;copy.prepare(rate,257);copy.restore(*snapshot);
+    for(const char* key:{"mods","links","midiLinks"})
+        require(JSON::toString(chain.patch()[key])==JSON::toString(copy.patch()[key]),"Snapshot restores effect parameters and routes.");
+    require(chain.latency()==4096+3*50 && copy.latency()==chain.latency(),"Graph reports restored FFT and firmware buffering latency.");
+    auto run=[](Chain& graph,int block){
+        MidiBuffer notes;notes.addEvent(MidiMessage::noteOn(1,53,.8f),0);
+        int position=0;
+        return render(24000,block,notes,[&](auto& audio,auto& events){
+            for(int i=0;i<audio.getNumSamples();++i,++position){
+                audio.setSample(0,i,.26f*(float)std::sin(tau*381.*position/rate));
+                audio.setSample(1,i,.13f*(float)std::sin(tau*622.*position/rate));
+            }
+            graph.process(audio,nullptr,false,&events);
+        });
+    };
+    const auto original=run(chain,127);
+    require(original.getMagnitude(0,24000)>.001f && error(original,run(copy,257))<1.e-6,
+        "Restored effects are audible and deterministic across host block sizes.");
+    auto edited=copy.patch().clone();
+    edited["mods"][4].getDynamicObject()->setProperty("specWindow",5);
+    copy.editPatch(edited);
+    require(copy.latency()==2048+3*50,"Changing FFT window refreshes graph latency.");
+    std::cout<<"Effects: parameters and stereo sidechain/MIDI routing restored through the snapshot.\n";
 }
 
 void verifyStringResponse(const File& bundle) {
@@ -953,6 +1114,11 @@ void verifyGraph(const File& bundle) {
 void testArpTiming(const juce::File& bundle){verifyArpeggiator(bundle);}
 
 void testPatchModules(const juce::File& bundle) {
+    testClassicEffects(bundle);
+    verifyTextureEffects();
+    verifyAmetista();
+    verifySpectralDynamics();
+    verifyTextureSnapshot();
     verifyArpeggiator(bundle);
     verifyBand();
     verifyBandGateRouting();

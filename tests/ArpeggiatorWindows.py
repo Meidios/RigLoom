@@ -143,10 +143,8 @@ def check(page, work):
     wait_until(lambda: node.locator(".active .arpNote").count() == 1, 5)
     step = node.evaluate("n=>[...n.querySelectorAll('.arpNote')].findIndex(r=>r.parentElement.matches('.active'))")
     wait_until(lambda: node.evaluate("""(n,i)=>![...n.querySelectorAll('.arpNote')][i].parentElement.matches('.active')""", step), 5)
-    for theme in ("dark", "light"):
-        page.evaluate("""async name=>{const paint=(await (await fetch('./theme.json')).json())[name];
-            for(const [key,v] of Object.entries(paint))document.body.style.setProperty('--'+key,v);
-            document.body.dataset.theme=name;document.body.style.colorScheme=name;}""", theme)
+    for theme in ("dark", "graphite"):
+        harness.preview_palette(page, theme)
         for scale in (.25, .72, 1, 1.25, 2, 4):
             page.evaluate("s=>{camera.scale=s;mapRenderer.viewport.fit({x:196,y:48},true);mapRenderer.redraw()}", scale)
             check_port_geometry(page)
@@ -165,9 +163,8 @@ def check(page, work):
                 [...n.querySelectorAll('.field,.modValue,.modNumber,.modDial')].every(f=>f.scrollWidth<=f.clientWidth+2);
         }""")
         capture_node(theme)
-    page.evaluate("""async()=>{const p=(await (await fetch('./theme.json')).json()).dark;
-        for(const [key,v] of Object.entries(p))document.body.style.setProperty('--'+key,v);
-        document.body.dataset.theme='dark';document.body.style.colorScheme='dark';
+    harness.preview_palette(page, 'dark')
+    page.evaluate("""()=>{
         camera.scale=.55;mapRenderer.viewport.fit({x:-24,y:-155},true);mapRenderer.redraw()}""")
     if output:
         page.screenshot(path=str(output / "arpeggiator-routing.png"), animations="disabled")

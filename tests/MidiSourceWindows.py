@@ -102,12 +102,8 @@ def verify(page, work):
     (work / "midi-monitor").touch()
     wait_until(lambda: node.locator(".midiRow output").all_text_contents() ==
                ["All channels", "On", "C4 · 60", "101", "72", "-2048", "92"], 8)
-    for theme in ("dark", "light"):
-        page.evaluate("""async name=>{
-            const palette=(await (await fetch('./theme.json')).json())[name];
-            for(const [key,value] of Object.entries(palette))document.body.style.setProperty('--'+key,value);
-            document.body.dataset.theme=name;document.body.style.colorScheme=name;
-        }""", theme)
+    for theme in ("dark", "graphite"):
+        harness.preview_palette(page, theme)
         for scale in (.25, .72, 1, 1.25, 2, 4):
             page.evaluate("scale=>{camera.scale=scale;mapRenderer.viewport.fit({x:170,y:28},true);mapRenderer.redraw()}", scale)
             check_port_geometry(page)

@@ -73,6 +73,22 @@ void ParametricEQ::frame(float& left,float& right){
     }
     clock=(clock+1)%period;left=(float)signal[0];right=(float)signal[1];
 }
+void ParametricEQ::response(const Bands& bands,float* db,int count) const {
+    std::array<Pair,4> sections;
+    for(size_t i=0;i<bands.size();++i)sections[i]=design(bands[i]);
+    const double span=std::log(jmin(20000.,rate*.49)/20.);
+    for(int i=0;i<count;++i){
+        const double hz=20.*std::exp(span*i/jmax(1,count-1));
+        const auto z=std::polar(1.,-MathConstants<double>::twoPi*hz/rate),z2=z*z;
+        double magnitude=1.;
+        for(size_t band=0;band<bands.size();++band){
+            if(bands[band].type==off)continue;
+            for(const auto& c:sections[band])
+                magnitude*=std::abs((c[0]+c[1]*z+c[2]*z2)/(1.+c[4]*z+c[5]*z2));
+        }
+        db[i]=(float)Decibels::gainToDecibels(magnitude,-96.);
+    }
+}
 var ParametricEQ::plot(const Bands& bands){
     if(cached.isObject() && plotted==bands)return cached;
     plotted=bands;const double maxHz=jmin(20000.,rate*.49);

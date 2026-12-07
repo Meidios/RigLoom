@@ -102,14 +102,13 @@ void textTriggerSync(){
     text->setProperty("glide",0.);text->setProperty("text","930");
     auto* trigger=model["mods"][1].getDynamicObject();
     for(const auto mode:{"retrig","envelope"}){
-        trigger->setProperty("mode",mode);Render notes(model);
-        notes.audio(79);closeTo(notes.value("text"),0,"Wait for Note On");
-        notes.midi.addEvent(MidiMessage::noteOn(1,60,(uint8)100),3);
-        notes.audio(4);notes.midi.clear();closeTo(notes.value("text"),1,"Sample-offset Note On");
-        notes.audio(125);closeTo(notes.value("text"),1./3,"Next character");
-        notes.audio(250);closeTo(notes.value("text"),String(mode)=="retrig"?1.:0.,"Loop or hold last character");
-        notes.midi.addEvent(MidiMessage::noteOn(1,65,(uint8)100),0);
-        notes.audio(1);closeTo(notes.value("text"),1,"Restart at first character");
+        trigger->setProperty("mode",mode);Render transport(model);transport.playing=false;
+        transport.audio(79);closeTo(transport.value("text"),0,"Wait for transport start");
+        transport.playing=true;transport.audio(1);closeTo(transport.value("text"),1,"Start the text on the first playing sample");
+        transport.audio(125);closeTo(transport.value("text"),1./3,"Next character");
+        transport.audio(250);closeTo(transport.value("text"),String(mode)=="retrig"?1.:0.,"Loop or hold last character");
+        transport.playing=false;transport.audio(1);
+        transport.playing=true;transport.audio(1);closeTo(transport.value("text"),1,"Restart playback at the first character");
     }
     // Edit through the normal graph replacement path while the old loop is sounding.
     Chain chain;chain.prepare(1000,64);auto live=textPatch("93");chain.editPatch(live.clone());
@@ -163,10 +162,10 @@ void textChaos(){
     closeTo(run(smooth,25),.30596094420416403+.4*(.3439179286761114-.30596094420416403),"Glide to first target");
     closeTo(run(smooth,75),.3439179286761114+.6*(.6355642403517342-.3439179286761114),"Glide to secondary target");
     definition->setProperty("glide",0.);
-    model["mods"][1].getDynamicObject()->setProperty("mode","envelope");Render envelope(model);
+    model["mods"][1].getDynamicObject()->setProperty("mode","envelope");Render envelope(model);envelope.playing=false;
     closeTo(run(envelope,17),0.,"Chaos waits for Trigger");
-    envelope.midi.addEvent(MidiMessage::noteOn(1,60,(uint8)100),6);
-    closeTo(run(envelope,7),.3439179286761114,"Chaos restarts on Note On");envelope.midi.clear();
+    envelope.playing=true;
+    closeTo(run(envelope,1),.3439179286761114,"Chaos restarts on transport start");
     closeTo(run(envelope,1000),.5839774106159218,"Envelope holds last Chaos target");
     closeTo(run(envelope,250),.5839774106159218,"Held endpoint stays stable");
 
@@ -306,7 +305,7 @@ void randomModulator(){
     model["mods"].getArray()->add(parse(R"({"id":"otherMix","kind":"modMixer"})"));
     Chain chain;chain.editPatch(model);auto snap=chain.snapshot("Random");
     expect(snap->getIntAttribute("version")==14,"Random snapshot version");
-    Chain restored;restored.restore(*snap);Render ext(restored.patch());
+    Chain restored;restored.restore(*snap);Render ext(restored.patch());ext.playing=false;
     closeTo(runStep(ext,1300),0,"External clock waits for first trigger");
     ext.plan.modulation.audition("clock",true);
     closeTo(runStep(ext,1500),barStart,"One trigger produces one held value");
@@ -615,8 +614,8 @@ void triggerModule(){
     auto model=patch(parse(R"([
         {"id":"wave","kind":"lfo","wave":"saw","bipolar":false,"rate":3,"gates":["clock"]},
         {"id":"gate","kind":"ar","attack":0,"release":0,"gates":["clock","@play"]},
-        {"id":"clock","kind":"trigger","mode":"free","unit":"beat","beats":1}
-    ])"));
+        {"id":"clock","kind":"trigger","mode":"free","unit":"beat","beats":1,"gates":["trigger-button"]}
+    ])"),parse(R"([{"id":"trigger-button","type":"button","buttonMode":"trigger","name":"Trigger","min":0,"max":1,"value":0,"maps":[]}])"));
     model.getDynamicObject()->setProperty("midiLinks",parse(R"([{"from":"IN","to":"OUT"}])"));
     auto& clock=*model["mods"][2].getDynamicObject();
     Render free(model);free.position=125;free.midi.addEvent(MidiMessage::noteOn(1,60,.8f),0);
@@ -626,29 +625,40 @@ void triggerModule(){
     closeTo(free.value("gate"),0,"Free closes gate on stop");
     clock.setProperty("mode","retrig");clock.setProperty("unit","hz");clock.setProperty("rate",10.);
     Render retrig(model);retrig.playing=false;
-    retrig.audio(37);closeTo(retrig.value("wave"),0,"Retrig waits for a note");
+    retrig.audio(37);closeTo(retrig.value("wave"),0,"Retrig waits for transport start");
     retrig.midi.addEvent(MidiMessage::noteOn(2,52,.8f),7);
     retrig.midi.addEvent(MidiMessage::noteOn(3,64,.9f),55);
     retrig.midi.addEvent(MidiMessage::noteOff(3,64),58);
     retrig.audio(64);
-    closeTo(retrig.value("wave"),.08,"Overlapping notes retrigger at actual block offsets");
+    closeTo(retrig.value("wave"),0,"MIDI input does not start Retrig");
     expect(retrig.midi.getNumEvents()==3,"Trigger leaves routed MIDI events intact");retrig.midi.clear();
-    retrig.audio(100);closeTo(retrig.value("wave"),.08,"Retrig loops at selected Hz after note-off");
+    retrig.position=275;retrig.playing=true;retrig.audio(1);
+    closeTo(retrig.value("wave"),0,"Retrig starts from phase zero at an off-grid playback position");
+    retrig.audio(25);closeTo(retrig.value("wave"),.25,"Retrig advances at the selected Hz");
+    retrig.position=1700;retrig.audio(101);closeTo(retrig.value("wave"),.26,"Seeking during continuous playback keeps the running cycle");
+    retrig.playing=false;retrig.audio(5);
+    retrig.playing=true;retrig.audio(1);closeTo(retrig.value("wave"),0,"Retrig restarts after stopping");
     clock.setProperty("mode","envelope");
-    Render once(model);once.midi.addEvent(MidiMessage::noteOn(1,48,.5f),12);once.audio(13);
-    closeTo(once.value("wave"),0,"Envelope starts at first point");once.midi.clear();
+    Render once(model);once.playing=false;once.audio(1);
+    once.playing=true;once.audio(1);
+    closeTo(once.value("wave"),0,"Envelope starts at first point when playback starts");
     closeTo(once.value("gate"),1,"Envelope opens its connected gate");
     once.audio(25);closeTo(once.value("wave"),.25,"Envelope uses clock Rate");
     once.audio(200);closeTo(once.value("wave"),1,"Envelope holds its final value");closeTo(once.value("gate"),0,"One-shot end releases gate");
-    once.midi.addEvent(MidiMessage::noteOn(1,60,(uint8)0),0);once.audio(1);once.midi.clear();
-    closeTo(once.value("wave"),1,"Velocity-zero note-on does not retrigger");
-    once.plan.modulation.audition("clock",true);once.audio(2);closeTo(once.value("wave"),.01,"Manual note restarts the one-shot");
+    once.midi.addEvent(MidiMessage::noteOn(1,60,.8f),0);once.audio(1);once.midi.clear();
+    closeTo(once.value("wave"),1,"MIDI input does not restart a completed Envelope");
+    once.playing=false;once.audio(1);
+    once.playing=true;once.audio(1);closeTo(once.value("wave"),0,"Envelope re-arms on the next playback start");
+    once.playing=false;once.audio(5);
+    once.plan.modulation.panel("trigger-button",true);once.audio(2);
+    closeTo(once.value("wave"),.01,"A Panel button restarts the one-shot while stopped");
     Chain saved,restored;saved.editPatch(model);restored.restore(*saved.snapshot("Trigger"));
     const auto again=restored.patch()["mods"];
     expect(again[2]["mode"].toString()=="envelope" && (double)again[2]["rate"]==10.
-        && again[0]["gates"][0].toString()=="clock" && again[1]["gates"][0].toString()=="clock","Trigger settings and fan-out restored");
+        && again[0]["gates"][0].toString()=="clock" && again[1]["gates"][0].toString()=="clock"
+        && again[2]["gates"][0].toString()=="trigger-button","Trigger settings, Panel button and fan-out restored");
 }
-void triggerOutputModes(){
+void triggerOutputModes(const File& bundle={}){
     constexpr double sampleRate=1024;
     auto model=patch(parse(R"([
         {"id":"clock","kind":"trigger","mode":"free","unit":"beat","beats":1},
@@ -692,14 +702,55 @@ void triggerOutputModes(){
     clock.setProperty("unit","hz");clock.setProperty("rate",8.);
     for(bool repeats:{false,true}){
         clock.setProperty("mode",repeats?"retrig":"envelope");
-        Render notes(model,sampleRate);notes.playing=false;
-        notes.midi.addEvent(MidiMessage::noteOn(1,60,.8f),31);
-        notes.midi.addEvent(MidiMessage::noteOff(1,60),45);
-        notes.midi.addEvent(MidiMessage::noteOn(2,62,.8f),48);
-        notes.midi.addEvent(MidiMessage::noteOn(2,64,(uint8)0),95);
-        std::vector<float> output(328);output[31]=output[48]=1.f;
-        if(repeats)output[176]=output[304]=1.f;
-        expect(notes.audio(328,1,328)==output,"Note-driven pulses follow note offsets and the selected repeat mode");
+        std::vector<float> expectedStart(328);expectedStart[0]=1.f;
+        if(repeats)expectedStart[128]=expectedStart[256]=1.f;
+        for(int block:{17,127,328}){
+            Render transport(model,sampleRate);transport.playing=false;
+            expect(transport.audio(32)==std::vector<float>(32),"No transport pulse before playback");
+            transport.position=901;transport.playing=true;
+            transport.midi.addEvent(MidiMessage::noteOn(1,60,.8f),9);
+            expect(transport.audio(328,1,block)==expectedStart,"Transport pulses start at sample zero and follow the selected repeat mode");
+            transport.midi.clear();transport.playing=false;transport.audio(1);
+            transport.playing=true;
+            expect(transport.audio(328,1,block)==expectedStart,"Stop and resume emits the same pulse sequence");
+        }
+    }
+
+    Chain edited;edited.prepare(sampleRate,512);edited.editPatch(model.clone());
+    auto process=[&](int size,AudioPlayHead* head){
+        AudioBuffer<float> audio(2,size);
+        for(int ch=0;ch<2;++ch)FloatVectorOperations::fill(audio.getWritePointer(ch),1.f,size);
+        edited.process(audio,head);
+        return std::vector<float>(audio.getReadPointer(0),audio.getReadPointer(0)+size);
+    };
+    expect(process(16,nullptr)==std::vector<float>(16),"The fallback Free timeline does not synthesize transport start");
+    BlockPlayHead host;host.position.setIsPlaying(true);host.position.setTimeInSamples(300);
+    AudioBuffer<float> flush(2,0);edited.process(flush,&host);
+    std::vector<float> initial(32);initial[0]=1.f;
+    expect(process(32,&host)==initial,"First observed playing block starts the Trigger");
+    auto changed=model.clone();changed["mods"].getArray()->add(parse(R"({"id":"unrelated","kind":"ad"})"));
+    edited.editPatch(changed);host.position.setTimeInSamples(332);
+    std::vector<float> continued(128);continued[96]=1.f;
+    expect(process(128,&host)==continued,"Rebuilding the graph during playback preserves the running Trigger phase");
+
+    if(bundle!=File{}){
+        saved.editPatch(model);
+        BlockPlayHead packagedHost;
+        auto plugin=loadBouncePlugin(bundle,saved.snapshot("Transport Trigger")->toString());
+        plugin->setPlayHead(&packagedHost);plugin->prepareToPlay(48000,32);
+        const auto render=[&](bool playing,int64 position){
+            packagedHost.position.setIsPlaying(playing);packagedHost.position.setTimeInSamples(position);
+            AudioBuffer<float> audio(2,32);MidiBuffer midi;
+            for(int ch=0;ch<2;++ch)FloatVectorOperations::fill(audio.getWritePointer(ch),1.f,32);
+            plugin->processBlock(audio,midi);
+            return std::vector<float>(audio.getReadPointer(0),audio.getReadPointer(0)+32);
+        };
+        const std::vector<float> silence(32);
+        expect(render(false,5000)==silence && render(true,5000)==initial && render(true,5032)==silence,
+            "Packaged VST3 starts the pulse once when the host starts playing");
+        expect(render(false,5000)==silence && render(true,5000)==initial,
+            "Packaged VST3 restarts the pulse when host playback resumes");
+        plugin->releaseResources();plugin->setPlayHead(nullptr);
     }
 }
 void audioTargets(){
@@ -1134,6 +1185,13 @@ void vcaAndParameterModulation(){
     chain.audition("env",false);closeTo(sample(1),0.,"Release to silence");
     auto base=chain.patch();base.getDynamicObject()->removeProperty("modRoutes");
     chain.editPatch(base);closeTo(sample(8),Decibels::decibelsToGain(-6.),"Remove CV to restore trim");
+    chain.graphStatus(true);
+    AudioBuffer<float> peak(2,64);peak.clear();
+    peak.setSample(1,0,-.9f);peak.setSample(0,63,.2f);
+    chain.process(peak);
+    closeTo((double)chain.graphStatus(true)["ports"]["amp"]["peak"],.9*Decibels::decibelsToGain(-6.),
+            "VCA meter reports the largest output peak across both channels and sub-blocks");
+    expect(!chain.graphStatus(true)["ports"].hasProperty("amp"),"VCA meter does not repeat a consumed peak");
     auto legacy=chain.snapshot("Old Gain");legacy->setAttribute("version",11);
     base["mods"][0].getDynamicObject()->setProperty("name","Gain");
     auto* body=legacy->getChildByName("Patch");body->deleteAllChildElements();body->addTextElement(JSON::toString(base));
@@ -2042,7 +2100,7 @@ void recallPanelFaces(){
         return a.getAlpha()>200 && std::abs(a.getRed()-b.getRed())<8 && std::abs(a.getGreen()-b.getGreen())<8
                                 && std::abs(a.getBlue()-b.getBlue())<8;
     };
-    for(const char* mode:{"dark","light"}){
+    for(const char* mode:{"dark","graphite"}){
         artwork.theme=palette[mode];
         for(bool region:{false,true}){
             Image card(Image::ARGB,128,96,true);
@@ -2051,7 +2109,7 @@ void recallPanelFaces(){
             if(String(mode)=="dark")
                 expect(region ? top.getRed()+6<bottom.getRed() : top.getRed()>bottom.getRed()+6,
                        String(region?"Inset region":"Raised control")+" lighting from "+top.toDisplayString(true)+" to "+bottom.toDisplayString(true));
-            else expect(top==bottom,"Light surfaces keep their flat finish");
+            else expect(top==bottom,"Graphic Realism surfaces keep their flat finish");
         }
         for(const char* type:{"knob","slider","toggle","trigger"}){
             const bool button=String(type)=="toggle" || String(type)=="trigger";
@@ -2924,8 +2982,11 @@ void samplerPlayback(const File& bundle={}){
     model["mods"].getArray()->add(object({{"id","clock"},{"kind","trigger"},{"mode","envelope"}}));
     model["mods"][0].getDynamicObject()->setProperty("gates",Array<var>{"clock"});
     chain.editPatch(model.clone());
-    auto hit=render(chain,40,note(48,29));
-    closeTo(hit.getSample(0,28),0,"Tiny waits for Trigger");closeTo(hit.getSample(0,29),1./128.,"Wired Trigger onset");
+    auto beforePlay=render(chain,29);
+    closeTo(beforePlay.getSample(0,28),0,"Tiny waits for Trigger");
+    BlockPlayHead start;start.position.setTimeInSamples(29);start.position.setIsPlaying(true);
+    AudioBuffer<float> hit(2,11);hit.clear();chain.process(hit,&start);
+    closeTo(hit.getSample(0,0),1./128.,"Wired Trigger onset at transport start");
     field("links",R"([{"from":"keys","to":"OUT"}])");
     field("midiLinks",R"([{"from":"IN","to":"keys"}])");
     chain.editPatch(model.clone());
@@ -3047,8 +3108,8 @@ void sharinganPluginHost(const File& work) {
     Component root;root.setSize(660,220);root.addToDesktop(0);root.setVisible(true);
     EmbeddedEditor view([&](const var& req)->var{
         const auto cmd=req["cmd"].toString();
-        if(cmd=="appearance")return object({{"mode","dark"},{"dark",true},{"gpu",true}});
-        if(cmd=="editorBoot")return object({{"active",true},{"sharingan",true},{"dark",true}});
+        if(cmd=="appearance")return object({{"mode","dark"},{"palette","dark"},{"gpu",true}});
+        if(cmd=="editorBoot")return object({{"active",true},{"sharingan",true},{"palette","dark"}});
         if(cmd=="editorPresented"||cmd=="editContext")return object({});
         return studio->run(req);
     });
@@ -3325,21 +3386,28 @@ void verifyApplicationSave(const File& work) {
     };
     const auto capture=[&](const String& theme,int width) {
         expect(appearance.replaceWithText(theme),"Change the isolated palette");
-        const auto expected=theme=="dark"?Colour(0xff323335):Colour(0xfff4f6f9);
+        const auto palettes=JSON::parse(String::fromUTF8(BinaryData::theme_json,BinaryData::theme_jsonSize));
+        const auto colours=palettes[Identifier(theme)];
+        const auto expected=Colour::fromString("ff"+colours["panel"].toString().substring(1));
         waitFor([&]{return editor->createComponentSnapshot({1,1,1,1}).getPixelAt(0,0)==expected;},"Apply the palette to native chrome");
+        const auto buttonInk=colours[colours.hasProperty("buttonActive")?"buttonActive":"accent"].toString();
+        expect(trigger.findColour(TextButton::buttonColourId)==Colour::fromString("ff"+buttonInk.substring(1)),
+               "Use the current accent on the native Save button");
         verifyToolbar(width);
         trigger.onClick();
         expect(save.isShowing(),"The save menu opens beneath the toolbar");
         const auto clip=Rectangle<int>(0,0,editor->getWidth(),116);
         const auto image=editor->createComponentSnapshot(clip);
         MemoryOutputStream png;
+        const auto previewName="save-menu-"+theme+(width<400?"-compact":"")+".png";
         expect(PNGImageFormat().writeImageToStream(image,png)
-            && work.getChildFile("save-menu-"+theme+".png").replaceWithData(png.getData(),png.getDataSize()),
+            && work.getChildFile(previewName).replaceWithData(png.getData(),png.getDataSize()),
             "Capture the application save menu");
     };
     capture("dark",480);
     for (int width:{820,821,1280,1281}) verifyToolbar(width);
-    capture("light",310);
+    capture("graphite",480);
+    capture("graphite",310);
 
     trigger.grabKeyboardFocus();
     auto* peer=editor->getPeer();
@@ -3626,11 +3694,11 @@ void verifyPresetWindow(AudioProcessor& processor,AudioProcessorEditor& editor,c
     const auto previous=appearance.current();
     const auto corner=[&]{return browser->createComponentSnapshot({0,0,1,1}).getPixelAt(0,0);};
     const auto dark=corner();
-    expect(appearance.save("light").wasOk(),"Use the light palette in the private test profile");
+    expect(appearance.save("graphite").wasOk(),"Use Graphic Realism in the private test profile");
     waitFor([&]{return corner()!=dark;},"An open preset window follows theme changes");
     checkListFocus();
-    capture("presets-columns-light.png");
-    checkPresetFocus("presets-form-focus-light.png");
+    capture("presets-columns-graphite.png");
+    checkPresetFocus("presets-form-focus-graphite.png");
     expect(appearance.save(previous).wasOk(),"Restore the original test palette");
 
     for(int column=1;column<=5;++column){
@@ -3959,16 +4027,43 @@ void verifyPresetLayoutAfterRestart(const File& work) {
 
 void editModeHost(const File& work) {
     const bool historyOnly=work.getChildFile("history-only").existsAsFile();
-    if(!historyOnly)testHostedWindowSize(work.getChildFile("RigLoom.vst3"));
+    const bool graphitePreview=work.getChildFile("graphite-preview").existsAsFile();
+    const bool captureGraphiteNative=work.getChildFile("graphite-native-preview").existsAsFile();
+    if(captureGraphiteNative)expect(RigLoomAppearance().current()=="graphite","Use the saved Graphite appearance for native capture");
+    if(!historyOnly || work.getChildFile("check-window-size").existsAsFile())testHostedWindowSize(work.getChildFile("RigLoom.vst3"));
     TransportProbe transport(work);
     const ScopedValueSetter<bool> instrumentScope(rigLoomInstrument,(bool)JSON::parse(work.getChildFile("fixture.json"))["instrumentHost"]);
     std::unique_ptr<AudioProcessor> processor(createPluginFilter());
+    int graphiteSample=0;
+    const auto feedGraphiteSignal=[&]{
+        AudioBuffer<float> audio(2,128);MidiBuffer midi;
+        for(int i=0;i<audio.getNumSamples();++i){
+            const auto t=MathConstants<double>::twoPi*graphiteSample++/48000.;
+            audio.setSample(0,i,(float)(.66*std::sin(180*t)));
+            audio.setSample(1,i,(float)(.53*std::sin(220*t+.4)));
+        }
+        processor->processBlock(audio,midi);
+    };
     {
         Chain initial;
         if(transport.handle()) {
             auto model=initial.patch();
             model.getDynamicObject()->setProperty("controls",parse(R"([{"id":"transport-trigger","type":"button","buttonMode":"trigger",
                 "name":"Transport Trigger","min":0,"max":100,"value":0,"maps":[],"bounds":{"x":20,"y":24,"width":132,"height":88}}])"));
+            initial.editPatch(model);
+        }
+        if(captureGraphiteNative){
+            auto model=initial.patch();
+            model.getDynamicObject()->setProperty("controls",parse(R"([
+                {"id":"level","type":"knob","name":"Blend","min":0,"max":100,"value":65,"maps":[],"bounds":{"x":24,"y":24,"width":168,"height":172}},
+                {"id":"trim","type":"slider","orientation":"vertical","name":"Output Trim","min":0,"max":100,"value":45,"maps":[],"bounds":{"x":208,"y":24,"width":168,"height":172}},
+                {"id":"enable","type":"button","buttonMode":"toggle","name":"Enable","min":0,"max":100,"value":100,"maps":[],"bounds":{"x":392,"y":24,"width":168,"height":172}},
+                {"id":"graphite-vector","type":"vector","vectorMode":"8","name":"Vector-8","showName":true,"min":-100,"max":100,"value":50,"y":35,"maps":[],"bounds":{"x":24,"y":344,"width":168,"height":172}}
+            ])"));
+            model.getDynamicObject()->setProperty("analyzers",parse(R"([
+                {"id":"peak","kind":"peak","name":"Input Peak","showName":true,"source":"IN","bounds":{"x":24,"y":216,"width":250,"height":112}},
+                {"id":"scope","kind":"oscilloscope","name":"Input Waveform","showName":true,"source":"IN","bounds":{"x":290,"y":216,"width":270,"height":112}}
+            ])"));
             initial.editPatch(model);
         }
         auto doc=initial.snapshot("Portable");
@@ -3985,6 +4080,46 @@ void editModeHost(const File& work) {
     std::unique_ptr<AudioProcessorEditor> editor(processor->createEditor());
     editor->addToDesktop(0,transport.handle());
     editor->setVisible(true);
+    if(captureGraphiteNative){
+        try {
+            auto capture=[&](Component& component,const char* name){
+                MemoryOutputStream png;
+                expect(PNGImageFormat().writeImageToStream(component.createComponentSnapshot(component.getLocalBounds()),png)
+                    && work.getChildFile(name).replaceWithData(png.getData(),png.getDataSize()),"Capture Graphite native UI");
+            };
+            editor->setSize(680,590);
+            const auto* blend=findPresetControl<Slider>(*editor,"Blend");
+            const auto* trim=findPresetControl<Slider>(*editor,"Output Trim");
+            expect(blend && blend->findColour(Slider::textBoxTextColourId)==Colour(0xffa6e956),"Graphite native knob readout follows the theme arc");
+            expect(trim && trim->findColour(Slider::textBoxTextColourId)==Colour(0xffa6e956),"Graphite native fader readout follows the theme fill");
+            openApplicationPresets(*editor);
+            auto* window=visiblePresetWindow();
+            expect(window!=nullptr,"Open Graphite native Presets window");
+            auto* rows=dynamic_cast<ListBox*>(findNamedComponent(*window->getContentComponent(),"Presets"));
+            expect(rows!=nullptr,"Find the Graphite preset list");
+            const auto deadline=Time::getMillisecondCounterHiRes()+4000.;
+            while(rows->getModel()->getNumRows()==0 && Time::getMillisecondCounterHiRes()<deadline)dispatchEditorTestFrame();
+            expect(rows->getModel()->getNumRows()>0,"Show the seeded Graphite preset library");
+            rows->selectRow(0);
+            expect(presetWindowControl<Button>(*window,"Load").isEnabled(),"Enable Load for the selected preset");
+            const auto signalDeadline=Time::getMillisecondCounterHiRes()+120.;
+            while(Time::getMillisecondCounterHiRes()<signalDeadline){
+                for(int block=0;block<12;++block)feedGraphiteSignal();
+                dispatchEditorTestFrame();
+            }
+            capture(*editor,"Graphite-daw.png");
+            auto* vector=findNamedComponent(*editor,"Vector-8");
+            expect(vector!=nullptr,"Find the Graphite native Vector-8 pad");
+            capture(*vector,"Graphite-vector-daw.png");
+            capture(*window,"Graphite-presets.png");
+            editor.reset();
+            processor->releaseResources();
+            return;
+        } catch(const std::exception& e) {
+            work.getChildFile("failure.txt").replaceWithText(String::fromUTF8(e.what()));
+            throw;
+        }
+    }
     if(transport.handle()){
         transport.checkHostedControls();
         auto* trigger=dynamic_cast<Button*>(findNamedComponent(*editor,"Transport Trigger"));
@@ -4023,13 +4158,9 @@ void editModeHost(const File& work) {
         return editor->createComponentSnapshot({1,1,1,1}).getPixelAt(0,0)==expected;
     };
     if (checkTheme) {
-        expect(panelUses("dark"),"Fresh native panel uses the dark palette");
-        for (bool systemDark:{false,true}) {
-            expect(RigLoomAppearance::usesDarkPalette("dark",systemDark),"Forced dark appearance");
-            expect(!RigLoomAppearance::usesDarkPalette("light",systemDark),"Forced light appearance");
-            expect(RigLoomAppearance::usesDarkPalette("system",systemDark)==systemDark,"Follow system appearance");
-        }
-        work.getChildFile("system-palette").replaceWithText(Desktop::getInstance().isDarkModeActive() ? "dark" : "light");
+        expect(panelUses("dark"),"Fresh native panel uses Neumorphism");
+        RigLoomAppearance appearance;
+        expect(appearance.save("light").failed() && appearance.save("system").failed(),"Retired themes cannot be saved");
     }
     auto press=[&](const String& title){
         for(auto* child:editor->getChildren())
@@ -4171,6 +4302,7 @@ void editModeHost(const File& work) {
             }
             if(historyOnly){
                 if(work.getChildFile("verified").existsAsFile()){MessageManager::getInstance()->stopDispatchLoop();return;}
+                if(graphitePreview){for(int block=0;block<18;++block)feedGraphiteSignal();}
                 const auto ready=work.getChildFile("workspace-ready");
                 if(workspace() && workspace()->isVisible() && !ready.existsAsFile()) ready.replaceWithText("ok");
                 const auto action=work.getChildFile("history-action");
@@ -4221,7 +4353,7 @@ void editModeHost(const File& work) {
                 expect(editor->getLocalBounds().getBottomRight()==editSize,"Restored Edit Mode remains at chosen size");
                 press("Back"); ++stage;
             } else if(stage==2 && (!workspace() || !workspace()->isVisible()) && findNamedComponent(*editor,"QA panel")) {
-                if (checkTheme) expect(panelUses("light"),"Native panel uses the saved light palette");
+                if (checkTheme) expect(panelUses("graphite"),"Native panel uses the saved Graphic Realism palette");
                 auto* region=findNamedComponent(*editor,"QA panel");
                 const auto r=editor->getLocalArea(region,region->getLocalBounds());
                 expect(std::abs(r.getX()-4)<=1 && std::abs(editor->getWidth()-r.getRight()-4)<=1,"newly authored panel fits on explicit exit");
@@ -4354,8 +4486,13 @@ int wmain(int argc, wchar_t** argv){
     try{
         ScopedJuceInitialiser_GUI init;
         if(argc==3 && String(argv[1])=="--embedded"){runEmbeddedStartupChild(argv[2]);return 0;}
+        if(argc==3 && String(argv[1])=="--window-size"){
+            testHostedWindowSize(File(String(argv[2])));
+            std::cout<<"PASS: VST3 wide resize, edge anchoring, editor reopen and panel aspect ratio.\n";return 0;
+        }
         if(argc==3 && String(argv[1])=="--beat-grid"){
-            beatGridTiming();clocksAndCurves();triggerModule();triggerOutputModes();randomModulator();testArpTiming(File(String(argv[2])));
+            const File bundle{String(argv[2])};
+            beatGridTiming();clocksAndCurves();triggerModule();triggerOutputModes(bundle);randomModulator();testArpTiming(bundle);
             std::cout<<"PASS: shared beat grid, delay, clocks, Trigger, ARP and snapshots.\n";return 0;
         }
         if(argc==2 && String(argv[1])=="--embedded-startup"){testEmbeddedStartup();return 0;}

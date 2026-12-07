@@ -64,8 +64,8 @@
   [data-theme="dark"] :is(.search,.parameterSearch,.parameterMenu input,#libraryGrouping,
     .configCard select,.configCard input:not([type="checkbox"],[type="range"],[type="color"]),
     #libraryDialog input,#libraryDialog select,#exportIssues) {
-    background-color: var(--surfaceWell);
-    background-image: var(--inset-face);
+    background-color: var(--well-color,var(--surfaceWell));
+    background-image: var(--well-image,var(--inset-face));
     box-shadow: var(--inset-edge);
   }
   [data-theme="dark"] :is(.graphMenu,dialog,#notice) {
@@ -77,4 +77,246 @@
     box-shadow: inset 1px 1px 1px #ffffff14;
   }
   [data-theme="dark"] ::selection { background: var(--accent); color: var(--canvas); }
+}
+
+@media (forced-colors: none) {
+  body[data-skin="graphite"] {
+    --data-accent: var(--activity);
+    --raised-face: var(--card);
+    --inset-face: var(--canvas);
+    --well-color: var(--canvas);
+    --well-image: none;
+    --raised-edge: none;
+    --inset-edge: none;
+    --button-bevel: none;
+    --faceCap: var(--controlFill);
+    --faceDialEdge: var(--border);
+    --faceEdge: var(--border);
+    --faceLip: var(--edge);
+    --faceShade: var(--edge);
+    --faceBevel: transparent;
+  }
+  [data-skin="graphite"] :is(header,.workspace,aside) {
+    background: var(--chrome);
+  }
+  [data-skin="graphite"] :is(header,aside,.workCanvas,.switchTrack,.graphMenu,dialog,#notice),
+  [data-skin="graphite"] .switchTrack::after,
+  [data-skin="graphite"] .graphMenu button:is(:focus-visible,:enabled:hover) { box-shadow: none; }
+  [data-skin="graphite"] :is(.graphFrame,.surfaceGrid) {
+    background-image: radial-gradient(circle at 1px 1px, var(--grid) .8px, transparent 1px);
+    background-size: 16px 16px;
+  }
+  [data-skin="graphite"] :is(#chain,.builtins) [data-signal="audio"] { --signal: var(--routingAudio); }
+  [data-skin="graphite"] :is(#chain,.builtins) [data-signal="midi"] { --signal: var(--routingMidi); }
+  [data-skin="graphite"] :is(#chain,.builtins) [data-signal="gate"] { --signal: var(--routingGate); }
+  [data-skin="graphite"] :is(#chain,.builtins) [data-signal="mod"] { --signal: var(--routingMod); }
+  [data-skin="graphite"] #chain [data-signal="control"] { --signal: var(--routingControl); }
+  [data-skin="graphite"] #chain .port::before,
+  [data-skin="graphite"] #chain .cable {
+    filter: drop-shadow(0 0 2px color-mix(in srgb,var(--signal) 82%,transparent));
+  }
+  [data-skin="graphite"] #chain .cable:is(.selected,.preview,.insertTarget) {
+    filter: drop-shadow(0 0 3px var(--signal));
+  }
+  [data-skin="graphite"] :is(#library .heading,#inspector .heading,.builtins > summary,
+    #params :is(.configCard,.paramHead) > h3,.mappingHeading,dialog h2) {
+    background: var(--sectionPlate);
+    color: var(--canvas);
+    box-shadow: inset 0 -1px var(--edge);
+    border-radius: 3px;
+  }
+  [data-skin="graphite"] :is(#library .heading > i,#inspector .heading > i,.builtins > summary small,.mappingHeading small) {
+    color: var(--canvas);
+  }
+  [data-skin="graphite"] #pluginShelf .heading button {
+    background: transparent;
+    color: var(--canvas);
+    border-color: transparent;
+    box-shadow: none;
+  }
+  [data-skin="graphite"] #pluginShelf .heading button:enabled:hover {
+    background: color-mix(in srgb,var(--sectionPlate) 84%,var(--canvas));
+  }
+  [data-skin="graphite"] #pluginShelf .heading button:focus-visible { outline-color: var(--canvas); }
+  [data-skin="graphite"] :is(.viewTabs > button,#nodePanels,#dualView,#gridSnap,#settings,#open,#saveMenuButton,#favoriteFilter),
+  [data-skin="graphite"]:has(#mapTab[aria-pressed="true"]) #params button:is(
+    [aria-label="Remove Node"],[aria-label="Remove Component"],[aria-label="Remove Modulation"]) {
+    background: var(--button-fill,var(--sectionPlate));
+    color: var(--canvas);
+    border-color: transparent;
+    box-shadow: none;
+  }
+  [data-skin="graphite"] header :is(.viewTabs > button,#nodePanels,#dualView,#gridSnap)[aria-pressed="true"],
+  [data-skin="graphite"] #favoriteFilter[aria-pressed="true"],
+  [data-skin="graphite"] #saveMenuButton { --button-fill: var(--buttonActive); }
+  [data-skin="graphite"] :is(#favoriteFilter,.moduleRow .moduleStar) > i { mask-image: url("icons/favorite-graphite.svg"); }
+  [data-skin="graphite"] .moduleRow .moduleStar[aria-pressed="true"] { color: var(--buttonActive); }
+  [data-skin="graphite"] .moduleRow .moduleStar[aria-pressed="false"] > i { opacity: .62; }
+  [data-skin="graphite"] :is(#mapTab,#panelTab)[aria-pressed="false"] {
+    --button-fill: transparent;
+    color: var(--muted);
+  }
+  [data-skin="graphite"] #saveMenuButton:hover { filter: none; }
+  [data-skin="graphite"] #saveMenuButton:disabled { opacity: 1; }
+  [data-skin="graphite"] #saveMenuButton:disabled > i { opacity: .48; }
+  [data-skin="graphite"] :is(.modPanel,.panelButtonStrip,.modOverlay) button:is([aria-pressed="true"],[data-active="true"]):not(.bypass,.widgetTitle),
+  [data-skin="graphite"] dialog button.primary {
+    background: var(--buttonActive);
+    color: var(--canvas);
+    border-color: transparent;
+    box-shadow: none;
+  }
+  [data-skin="graphite"] .engaged .switchWell { fill: var(--sectionPlate); }
+  [data-skin="graphite"] .widget:not(.hasColor) .engaged :is(.padCap,.switchThumb) .capBody {
+    fill: var(--buttonActive);
+    stroke: var(--buttonActive);
+  }
+  [data-skin="graphite"] .widget:not(.hasColor) .engaged :is(.padLamp,.switchLamp) { fill: var(--canvas); }
+  [data-skin="graphite"] #nodePanels .switchTrack {
+    background: var(--canvas);
+    border-color: transparent;
+    color: var(--button-fill,var(--sectionPlate));
+  }
+  [data-skin="graphite"] .builtins .modTile,
+  [data-skin="graphite"] #controlPresets .presetTile {
+    gap: 0;
+    padding: 0;
+    overflow: hidden;
+    border-color: color-mix(in srgb,var(--muted) 78%,var(--border));
+    border-radius: 7px;
+  }
+  [data-skin="graphite"] .builtins .modTile {
+    grid-template: 36px minmax(21px,auto) / minmax(0,1fr);
+    place-items: center;
+  }
+  [data-skin="graphite"] .builtins .modTile > svg {
+    width: calc(100% - 14px);
+    background: transparent;
+    color: var(--signal,var(--ink));
+  }
+  [data-skin="graphite"] .builtins .modTile :is(.traceLine,.tableFrame) { stroke: currentColor; }
+  [data-skin="graphite"] .builtins .modTile .traceFill { fill: currentColor; opacity: .08; }
+  [data-skin="graphite"] .builtins .modTile > span,
+  [data-skin="graphite"] #controlPresets .presetTile > .presetCaption {
+    display: grid;
+    place-items: center;
+    place-self: stretch;
+    padding: 3px 4px;
+    overflow-wrap: anywhere;
+    text-align: center;
+    font-weight: 600;
+    background: var(--sectionPlate);
+    color: var(--canvas);
+  }
+  [data-skin="graphite"] .builtins .modTile:hover,
+  [data-skin="graphite"] #controlPresets .presetTile:hover {
+    background: var(--hover);
+    border-color: var(--sectionPlate);
+  }
+  [data-skin="graphite"] .builtins .modTile:active,
+  [data-skin="graphite"] #controlPresets .presetTile:active { background: var(--pressed); }
+  [data-skin="graphite"] .builtins .modTile:active > span,
+  [data-skin="graphite"] #controlPresets .presetTile:active > .presetCaption { background: var(--buttonActive); }
+  [data-skin="graphite"] #controlPresets .presetTile {
+    --controlAccent: var(--activity);
+    display: grid;
+    grid-template: minmax(var(--preview-height,48px),1fr) minmax(21px,auto) / minmax(0,1fr);
+    place-items: stretch;
+    min-height: 0;
+    height: auto;
+    background: var(--card);
+    font-size: 11px;
+    line-height: 13px;
+  }
+  [data-skin="graphite"] #controlPresets .presetTile:has(> :is(.channelPreview,.analysisPlot)) { --preview-height: 64px; }
+  [data-skin="graphite"] #controlPresets .presetTile:not(:has(> .presetCaption)) { grid-template-rows: minmax(68px,1fr); }
+  [data-skin="graphite"] #controlPresets .presetTile > :where(:not(.presetCaption)) {
+    width: auto;
+    max-width: none;
+    min-width: 0;
+    height: auto;
+    margin: 4px 7px;
+  }
+  [data-skin="graphite"] #controlPresets .presetTile > i { place-self: center; width: 22px; height: 22px; }
+  [data-skin="graphite"] #controlPresets .presetTile > .controlFace { aspect-ratio: auto; }
+  [data-skin="graphite"] #controlPresets .presetTile .regionPreviewTitle { font-size: 0; }
+  [data-skin="graphite"] #controlPresets .presetTile :is(.panelParameterReadout > output,.panelMorphPreview output,.correlationFace output) {
+    color: var(--readout);
+  }
+  [data-skin="graphite"] #controlPresets .presetTile .panelMorphPreviewTrack {
+    background: linear-gradient(to right,var(--activity) var(--morph-position),var(--canvas) 0);
+  }
+  [data-skin="graphite"] #controlPresets .presetTile .panelMorphPreviewTrack::after { background: var(--buttonActive); }
+  [data-skin="graphite"] #controlPresets .presetTile .panelChoice[data-active="true"] {
+    background: var(--buttonActive);
+    border-color: var(--buttonActive);
+    color: var(--canvas);
+  }
+  [data-skin="graphite"] .patchNode.modNode:not(.selected,.bypassed) > .nodeTitle {
+    background: var(--plate);
+    color: var(--ink);
+  }
+  [data-skin="graphite"] .patchNode.modNode:not(.selected,.bypassed) > .nodeTitle:hover {
+    background: var(--hover);
+  }
+  [data-skin="graphite"] .patchNode.selected > .nodeTitle,
+  [data-skin="graphite"] .widget.selected:not(.panelText,.nameHidden) > .widgetTitle {
+    background: var(--accent);
+    color: var(--canvas);
+  }
+  [data-skin="graphite"] .patchNode.selected > .nodeTitle small { color: var(--canvas); }
+  [data-skin="graphite"] :is(.workCanvas,.patchNode,.widget,.presetTile,.configCard) { border-radius: 4px; }
+  [data-skin="graphite"] :is(.nodeTitle,.widgetTitle) { border-radius: 3px; }
+  [data-skin="graphite"] .modNode > .nodeTitle { border-radius: 3px 3px 0 0; }
+  [data-skin="graphite"] .patchNode > .bypass > i { mask-image: url("icons/bypass-graphite.svg"); }
+  [data-skin="graphite"] .patchNode > .bypass[aria-pressed="false"] {
+    background: var(--card);
+    border-color: var(--border);
+    color: var(--ink);
+  }
+  [data-skin="graphite"] .modNode .modPanel select { padding-inline-start: 6px; }
+  [data-skin="graphite"] .modPanel { --controlAccent: var(--activity); }
+  [data-skin="graphite"] :is(.widget output,.analysisValue,.modPanel output) { color: var(--readout); }
+  [data-skin="graphite"] :is(.widget,.channelCell):is(.hasColor,:has(> :is(.knobFace,.sliderFace))) > output {
+    color: var(--controlAccent);
+  }
+  [data-skin="graphite"] .verticalFader .modValue input:not(:focus) { color: var(--controlAccent); }
+  [data-skin="graphite"] :is(.widget output,.analysisValue,.modPanel output,:is(.modDial,.verticalFader) .modValue input:not(:focus)) {
+    text-shadow: 0 0 2px color-mix(in srgb,currentColor 52%,transparent),
+      0 0 6px color-mix(in srgb,currentColor 25%,transparent);
+  }
+  [data-skin="graphite"] :is(.analysisRow,.analysisUnit) { color: var(--muted); }
+  [data-skin="graphite"] .widget { --readout-fill: var(--pressed); --readout-radius: 3px; }
+  [data-skin="graphite"] :is(.modWave,.analysisPlot,.analysisTrack),
+  [data-skin="graphite"] .levelFader input[type="range"]::-webkit-slider-runnable-track {
+    border-color: var(--edge);
+    background-color: var(--canvas);
+    box-shadow: none;
+  }
+  [data-skin="graphite"] :is(.modWave,.samplePlot,.spectrumPlot,.operatorMonitor,.patchModuleDisplay,.liveScopeLayer) {
+    --wireAudio: var(--activity);
+    --wireMod: var(--activity);
+  }
+  [data-skin="graphite"] .modWave .traceLine { stroke: var(--activity); }
+  [data-skin="graphite"] .modWave .traceFill { opacity: .09; }
+  [data-skin="graphite"] .analysisTrack { overflow: visible; }
+  [data-skin="graphite"] .analysisTrack > span { border-radius: inherit; }
+  [data-skin="graphite"] .analyzerWidget:not(.hasColor) .analysisTrack > span:not(.over) { background-color: var(--activity); }
+  [data-skin="graphite"] .analysisTrack > span:not(.over) {
+    --glow-ink: var(--controlAccent,var(--activity));
+    box-shadow: 0 0 3px color-mix(in srgb,var(--glow-ink) 66%,transparent),
+      0 0 8px color-mix(in srgb,var(--glow-ink) 33%,transparent);
+  }
+  [data-skin="graphite"] .levelFader input[type="range"]::-webkit-slider-thumb {
+    background: linear-gradient(to right,transparent 40%,var(--controlAccent) 40% 60%,transparent 60%) var(--controlFill);
+    box-shadow: none;
+  }
+  [data-skin="graphite"] :is(.modPanel,.widget) .controlFace :is(.dialFill,.faderFill,.dialMark,.capMark),
+  [data-skin="graphite"] :is(.modWave .traceLine,.liveScopeLayer .liveLine,.liveScopeLayer .livePoint,
+    .widget .plotLeft,.widget .plotRight,.widget .modulationScopeTrace,.modPanel .spectrumTrace,.modPanel .samplePeaks) {
+    filter: drop-shadow(0 0 1.4px color-mix(in srgb,var(--glow-ink,var(--controlAccent,var(--activity))) 75%,transparent))
+      drop-shadow(0 0 4px color-mix(in srgb,var(--glow-ink,var(--controlAccent,var(--activity))) 43%,transparent));
+  }
+  [data-skin="graphite"] :is(.modWave .traceLine,.liveScopeLayer,.modPanel .spectrumTrace) { --glow-ink: var(--activity); }
+  [data-skin="graphite"] .widget .plotRight { --glow-ink: var(--link); }
 }

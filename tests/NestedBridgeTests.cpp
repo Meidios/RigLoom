@@ -1,4 +1,8 @@
 #include "Chain.h"
+#include <pluginterfaces/gui/iplugview.h>
+#include <pluginterfaces/vst/ivstaudioprocessor.h>
+#include <pluginterfaces/vst/ivsteditcontroller.h>
+#include <pluginterfaces/vst/ivstmessage.h>
 #include <iostream>
 
 using namespace vstools;
@@ -123,6 +127,65 @@ void checkHostedAudioShapers(AudioPluginInstance& fx){
         }
     }
 }
+void checkVst3ResizeEdges(const File& bundle) {
+    using namespace Steinberg;
+    using namespace Steinberg::Vst;
+
+    DynamicLibrary library;
+    require(library.open(bundle.getChildFile("Contents/x86_64-win/RigLoom.vst3").getFullPathName()),
+            "Load the packaged VST3 for positioned resize proposals.");
+    const auto getFactory=reinterpret_cast<decltype(&GetPluginFactory)>(library.getFunction("GetPluginFactory"));
+    require(getFactory!=nullptr,"Missing VST3 factory.");
+    const IPtr<IPluginFactory> factory(getFactory(),false);
+    IComponent* componentRaw=nullptr;
+    for(int32 i=0;i<factory->countClasses();++i){
+        PClassInfo info{};
+        if(factory->getClassInfo(i,&info)==kResultOk && String(info.category)==kVstAudioEffectClass
+           && String(info.name)=="RigLoom"){
+            require(factory->createInstance(info.cid,INLINE_UID_OF(IComponent),reinterpret_cast<void**>(&componentRaw))==kResultOk,
+                    "Create the RigLoom component.");
+            break;
+        }
+    }
+    const IPtr<IComponent> component(componentRaw,false);
+    TUID controllerId;
+    require(component && component->initialize(nullptr)==kResultOk && component->getControllerClassId(controllerId)==kResultOk,
+            "Initialize the RigLoom component.");
+    IEditController* controllerRaw=nullptr;
+    require(factory->createInstance(controllerId,INLINE_UID_OF(IEditController),reinterpret_cast<void**>(&controllerRaw))==kResultOk,
+            "Create the RigLoom edit controller.");
+    const IPtr<IEditController> controller(controllerRaw,false);
+    IConnectionPoint* componentConnectionRaw=nullptr;
+    IConnectionPoint* controllerConnectionRaw=nullptr;
+    require(component->queryInterface(INLINE_UID_OF(IConnectionPoint),reinterpret_cast<void**>(&componentConnectionRaw))==kResultOk,
+            "Find the VST3 component connection.");
+    const IPtr<IConnectionPoint> componentConnection(componentConnectionRaw,false);
+    require(controller->initialize(nullptr)==kResultOk
+            && controller->queryInterface(INLINE_UID_OF(IConnectionPoint),reinterpret_cast<void**>(&controllerConnectionRaw))==kResultOk,
+            "Find the VST3 controller connection.");
+    const IPtr<IConnectionPoint> controllerConnection(controllerConnectionRaw,false);
+    require(controllerConnection->connect(componentConnection)==kResultOk,"Connect the VST3 view to the test component.");
+    {
+        const IPtr<IPlugView> view(controller->createView(ViewType::kEditor),false);
+        require(view && view->canResize()==kResultTrue,"Create the resizable VST3 view.");
+        ViewRect previous{-950,80,-150,578};
+        require(view->onSize(&previous)==kResultTrue,"Accept the initial position on a monitor to the left.");
+        for(const int width:{2560,3840}){
+            ViewRect wider{previous.right-width,previous.top,previous.right,previous.bottom};
+            require(view->checkSizeConstraint(&wider)==kResultTrue && wider.getWidth()==width && wider.right==previous.right,
+                    "Allow wide left-edge proposals while keeping the right edge fixed.");
+        }
+        ViewRect fromLeft{previous.right-100,previous.top,previous.right,previous.bottom};
+        require(view->checkSizeConstraint(&fromLeft)==kResultTrue && fromLeft.getWidth()==430 && fromLeft.right==previous.right,
+                "Clamping a left-edge proposal preserves the right edge at minimum width.");
+        ViewRect fromRight{previous.left,previous.top,previous.left+100,previous.bottom};
+        require(view->checkSizeConstraint(&fromRight)==kResultTrue && fromRight.getWidth()==430 && fromRight.left==previous.left,
+                "Clamping a right-edge proposal preserves the left edge at minimum width.");
+    }
+    controllerConnection->disconnect(componentConnection);
+    controller->terminate();
+    component->terminate();
+}
 }
 
 // The private-desktop fixture also exercises the actual VST3 IPlugView resize negotiation.
@@ -136,7 +199,7 @@ void testHostedWindowSize(const File& module) {
     String error;
     auto effect=manager.createPluginInstance(*classes[0],48000,128,error);
     require(effect!=nullptr,error);
-    const Point<int> size{774,498};
+    const Point<int> size{3840,498};
     for (int pass=0;pass<2;++pass) {
         std::unique_ptr<AudioProcessorEditor> view(effect->createEditorIfNeeded());
         require(view!=nullptr,"VST3 has no editor.");
@@ -146,6 +209,7 @@ void testHostedWindowSize(const File& module) {
         view->setVisible(false); view->removeFromDesktop();
         effect->editorBeingDeleted(view.get());
     }
+    checkVst3ResizeEdges(module);
     Chain studio;
     auto patch=studio.patch();
     patch.getDynamicObject()->setProperty("regions",JSON::parse(R"([{"id":"region","name":"Panel","bounds":{"x":16,"y":16,"width":480,"height":304}}])"));

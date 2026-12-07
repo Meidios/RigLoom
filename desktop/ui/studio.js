@@ -15,22 +15,28 @@ document.addEventListener('focusin',()=>{if(!historyPointer)++gestureNumber;},tr
 document.addEventListener('keydown',e=>{
   if(!e.target.matches?.('input:not([type=range]),textarea') || e.ctrlKey || e.key==='Enter')++gestureNumber;
 },true);
-function request(cmd, args = {}) {
+function request(cmd, args = {}, files) {
   const id = ++serial;
   return new Promise((resolve, reject) => {
     const message = {request:id, cmd, ...args};
-    bridge.postMessage(message);
+    if(files)bridge.postMessageWithAdditionalObjects(message,files);
+    else bridge.postMessage(message);
     pending.set(id, {resolve, reject});
   });
 }
+let themeKeys = [];
+function applyWorkspaceTheme(theme, palette, toolbar = {}) {
+  const {style, dataset} = document.body;
+  for (const key of themeKeys) if (!Object.hasOwn(theme, key)) style.removeProperty('--'+key);
+  themeKeys = Object.keys(theme);
+  for (const [key,value] of Object.entries(theme)) style.setProperty('--'+key,value);
+  for (const [key,value] of Object.entries(toolbar)) style.setProperty('--toolbar-'+key,value+'px');
+  dataset.skin = palette;
+  refreshPanelColorTheme?.();
+}
 bridge.addEventListener('message', ({data}) => {
   if (data.theme) {
-    for (const [k,v] of Object.entries(data.theme)) document.body.style.setProperty('--'+k,v);
-    for (const [key,value] of Object.entries(data.toolbar ?? {}))
-      document.body.style.setProperty('--toolbar-'+key,value+'px');
-    const themeName = data.dark ? 'dark' : 'light';
-    document.body.style.colorScheme = themeName;
-    document.body.dataset.theme = themeName;
+    applyWorkspaceTheme(data.theme, data.palette ?? 'dark', data.toolbar);
   } else if (data.routingOpacity) {
     const {Ports,Cables}=data.routingOpacity;
     document.body.style.setProperty('--port-opacity',Ports/100);
@@ -47,6 +53,8 @@ bridge.addEventListener('message', ({data}) => {
     $('title').textContent=state.name=data.presetRenamed;
   } else if (data.historyShortcut) {
     act(()=>replayHistory(data.historyShortcut))();
+  } else if (data.focusPluginSearch) {
+    focusPluginSearch();
   } else if (data.saveShortcut) {
     saveSnapshot(data.saveShortcut);
   } else if (data.editorNotice) { notice(data.editorNotice); }
@@ -73,6 +81,37 @@ function notice(message='', error=false) {
   $('notice').textContent = message; $('notice').hidden = !message; $('notice').classList.toggle('error',error);
 }
 function act(fn) { return async event => { try { await fn(event); } catch (ex) { notice(ex.message,true); } }; }
+let activeFileDrop=null;
+function fileDropTarget(e){
+  const target=e.target.closest?.('.patchNode,.sharingan');
+  return target?.loadDroppedAsset?target:null;
+}
+function showFileDrop(target){
+  if(activeFileDrop===target)return;
+  activeFileDrop?.classList.remove('fileDropActive');
+  activeFileDrop=target;
+  activeFileDrop?.classList.add('fileDropActive');
+}
+document.addEventListener('dragover',e=>{
+  if(!e.dataTransfer?.types.includes('Files'))return;
+  const target=fileDropTarget(e);
+  e.preventDefault();e.stopPropagation();
+  e.dataTransfer.dropEffect=target?'copy':'none';
+  showFileDrop(target);
+},true);
+document.addEventListener('dragleave',e=>{
+  if(activeFileDrop&&!activeFileDrop.contains(e.relatedTarget))showFileDrop(null);
+});
+document.addEventListener('drop',act(async e=>{
+  if(!e.dataTransfer?.types.includes('Files'))return;
+  e.preventDefault();e.stopPropagation();showFileDrop(null);
+  const target=fileDropTarget(e);
+  if(!target)return;
+  const files=e.dataTransfer.files;
+  if(files.length!==1)throw Error('Drop one file at a time.');
+  await target.loadDroppedAsset(files[0]);
+}),true);
+window.addEventListener('blur',()=>showFileDrop(null));
 function el(tag, text='', cls='') {
   const node = document.createElement(tag); node.textContent = text; if (cls) node.className = cls; return node;
 }
@@ -175,6 +214,7 @@ function renderParams(){return paintInspector(edits);}
 async function paintInspector(pendingEdits) {
   const rev=++paramsRevision,box=$('params');
   refreshInspectorValues=null;
+  refreshPanelColorTheme=null;
   box.replaceChildren();
   // A newly selected item may depend on an edit still being applied to the previous one.
   if(pendingEdits){await pendingEdits;if(rev!==paramsRevision)return;}
@@ -380,6 +420,17 @@ $('settings').onclick=act(()=>request('settings'));
 $('scan').onclick=act(()=>request('scan'));
 $('cancel').onclick=()=>$('classes').close();
 $('libraryToggle').onclick=()=>$('library').classList.toggle('open');
+function focusPluginSearch(){
+  if(sharinganRuntime||view!=='map'||!state.patch||document.querySelector('dialog[open],.graphMenu[role=dialog]'))return;
+  if($('libraryToggle').getClientRects().length)$('library').classList.add('open');
+  const search=$('search');
+  search.focus({preventScroll:true});search.select();
+}
+window.addEventListener('keydown',e=>{
+  if(!e.ctrlKey||e.shiftKey||e.altKey||e.metaKey||e.key.toLowerCase()!=='f')return;
+  e.preventDefault();e.stopImmediatePropagation();
+  if(!e.repeat&&!e.isComposing)focusPluginSearch();
+},true);
 document.addEventListener('pointerdown',e=>{if(!e.target.closest('#library,#libraryToggle,#libraryDialog'))$('library').classList.remove('open');});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!document.querySelector('dialog[open]'))$('library').classList.remove('open');});
 if(sharinganRuntime)initNodeEditors();else initPatch();

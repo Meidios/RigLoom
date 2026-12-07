@@ -300,7 +300,7 @@ void OperatorSynth::setParameter(std::string_view key, double value) {
     else if (key == "outputDb") {
         settings.outputDb = value;
         core->level.setTargetValue(Decibels::decibelsToGain((float)value, -60.f));
-    }
+    } else settings.pitch.set(key,value);
 }
 
 void OperatorSynth::noteOn(int channel, int note, int velocity) {
@@ -405,7 +405,7 @@ OperatorSynth::Frame OperatorSynth::frame(bool gate, bool hit, bool renderVco) {
             const auto lfo = v.lfo.getsample(), delay = v.lfo.getdelay();
             const auto bend = v.channel < 0 ? settings.rootNote - v.key : state.bends[v.channel];
             const auto pitchOffset = [&](int transpose) {
-                return roundToInt((settings.tune + bend + transpose) * q24 / 12.);
+                return roundToInt((settings.tune + settings.pitch.offset() + bend + transpose) * q24 / 12.);
             };
             if (v.sounding) {
                 v.note.setPitchOffset(pitchOffset(v.transpose));

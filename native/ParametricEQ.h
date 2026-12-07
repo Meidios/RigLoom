@@ -19,6 +19,7 @@ public:
     void setParameter(int slot,std::string_view key,double value);
     void frame(float& left,float& right);
     const Bands& settings() const {return target;}
+    void response(const Bands&,float* db,int count) const;
     juce::var plot(const Bands&); // Message thread, outside the audio lock.
 private:
     using Section=std::array<double,6>;

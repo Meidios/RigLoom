@@ -89,10 +89,10 @@ void EmbeddedEditor::start(const File& application, Colour colour) {
         "Could not start the embedded RigLoom editor.");
     impl->process=pi.hProcess; impl->pid=pi.dwProcessId; CloseHandle(pi.hThread);
 }
-void EmbeddedEditor::applyTheme(bool dark, Colour background) {
+void EmbeddedEditor::applyTheme(Colour background) {
     impl->background=RGB(background.getRed(),background.getGreen(),background.getBlue());
     if (IsWindow(impl->window)) InvalidateRect(impl->window,nullptr,FALSE);
-    if (IsWindow(impl->child)) PostMessageW(impl->child,WM_APP+73,dark,0);
+    if (IsWindow(impl->child)) PostMessageW(impl->child,WM_APP+73,0,0);
 }
 void EmbeddedEditor::clipToCards(const std::vector<juce::Rectangle<int>>& cards){
     RECT client{};

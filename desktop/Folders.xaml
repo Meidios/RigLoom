@@ -19,6 +19,7 @@
         <ControlTemplate.Triggers>
           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="Background" Value="{DynamicResource hoverFace}"/></Trigger>
           <Trigger Property="IsPressed" Value="True"><Setter TargetName="Face" Property="Background" Value="{DynamicResource pressedFace}"/><Setter TargetName="Face" Property="Effect" Value="{x:Null}"/></Trigger>
+          <MultiTrigger><MultiTrigger.Conditions><Condition Property="IsDefault" Value="True"/><Condition Property="Tag" Value="True"/></MultiTrigger.Conditions><Setter TargetName="Face" Property="Background" Value="{DynamicResource defaultButtonFace}"/></MultiTrigger>
           <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource muted}"/></Trigger>
           <Trigger Property="IsEnabled" Value="False"><Setter Property="Foreground" Value="{DynamicResource disabled}"/></Trigger>
         </ControlTemplate.Triggers>
@@ -62,7 +63,7 @@
           <StackPanel Orientation="Horizontal">
             <Grid Width="15" Height="15" VerticalAlignment="Center" Margin="0,0,5,0">
               <Ellipse Fill="{DynamicResource wellFace}" Stroke="{DynamicResource muted}"/>
-              <Ellipse x:Name="Dot" Fill="{DynamicResource link}" Margin="4" Visibility="Hidden"/>
+              <Ellipse x:Name="Dot" Fill="{DynamicResource themeMark}" Margin="4" Visibility="Hidden"/>
             </Grid>
             <ContentPresenter VerticalAlignment="{TemplateBinding VerticalContentAlignment}" RecognizesAccessKey="True"/>
           </StackPanel>
@@ -82,13 +83,13 @@
         </Border>
         <ControlTemplate.Triggers>
           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="Background" Value="{DynamicResource hoverFace}"/></Trigger>
-          <Trigger Property="IsSelected" Value="True"><Setter TargetName="Face" Property="Background" Value="{DynamicResource selectedFace}"/><Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource wellRim}"/></Trigger>
+          <Trigger Property="IsSelected" Value="True"><Setter TargetName="Face" Property="Background" Value="{DynamicResource selectedFace}"/><Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource wellRim}"/><Setter Property="Foreground" Value="{DynamicResource selectedInk}"/></Trigger>
           <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource muted}"/></Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="NavIcon" TargetType="Path">
-      <Setter Property="Stroke" Value="{DynamicResource ink}"/><Setter Property="StrokeThickness" Value="2"/>
+      <Setter Property="Stroke" Value="{Binding (TextElement.Foreground), RelativeSource={RelativeSource Self}}"/><Setter Property="StrokeThickness" Value="2"/>
       <Setter Property="StrokeStartLineCap" Value="Round"/><Setter Property="StrokeEndLineCap" Value="Round"/><Setter Property="StrokeLineJoin" Value="Round"/>
     </Style>
     <Style x:Key="Card" TargetType="ContentControl">
@@ -105,8 +106,9 @@
     <Style x:Key="Hint" TargetType="TextBlock">
       <Setter Property="Foreground" Value="{DynamicResource muted}"/><Setter Property="FontSize" Value="12"/><Setter Property="TextWrapping" Value="Wrap"/>
     </Style>
-    <Style x:Key="PageTitle" TargetType="TextBlock"><Setter Property="FontSize" Value="19"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="0,0,0,12"/><Setter Property="AutomationProperties.HeadingLevel" Value="Level1"/></Style>
-    <Style x:Key="SectionTitle" TargetType="TextBlock"><Setter Property="FontSize" Value="15"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="AutomationProperties.HeadingLevel" Value="Level2"/></Style>
+    <Style x:Key="HeadingPlate" TargetType="TextBlock"><Setter Property="Background" Value="{DynamicResource sectionFace}"/><Setter Property="Foreground" Value="{DynamicResource sectionInk}"/></Style>
+    <Style x:Key="PageTitle" TargetType="TextBlock" BasedOn="{StaticResource HeadingPlate}"><Setter Property="FontSize" Value="19"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="0,0,0,12"/><Setter Property="AutomationProperties.HeadingLevel" Value="Level1"/></Style>
+    <Style x:Key="SectionTitle" TargetType="TextBlock" BasedOn="{StaticResource HeadingPlate}"><Setter Property="FontSize" Value="15"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="AutomationProperties.HeadingLevel" Value="Level2"/></Style>
     <Style x:Key="Body" TargetType="TextBlock" BasedOn="{StaticResource Hint}"><Setter Property="FontSize" Value="13"/><Setter Property="LineHeight" Value="21"/><Setter Property="Margin" Value="0,5,0,0"/></Style>
    </ResourceDictionary>
   </Window.Resources>
@@ -152,14 +154,13 @@
         <ScrollViewer x:Name="GeneralPage" Visibility="{Binding IsSelected, ElementName=GeneralNav, Converter={StaticResource VisibilityFromBool}}"
             VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
           <StackPanel>
-            <TextBlock Text="General" FontSize="19" FontWeight="SemiBold" Margin="0,0,0,12"/>
+            <TextBlock Text="General" Style="{StaticResource PageTitle}"/>
             <ContentControl Style="{StaticResource Card}" Margin="0,0,0,14">
               <StackPanel>
                 <TextBlock Text="Theme" Style="{StaticResource SectionTitle}"/>
                 <WrapPanel Margin="0,6,0,0" AutomationProperties.Name="Theme">
-                  <RadioButton x:Name="DarkTheme" GroupName="Appearance" Content="Dark"/>
-                  <RadioButton x:Name="LightTheme" GroupName="Appearance" Content="Light" Margin="4,0,0,0"/>
-                  <RadioButton x:Name="SystemTheme" GroupName="Appearance" Content="Follow System" Margin="4,0,0,0"/>
+                  <RadioButton x:Name="NeumorphismTheme" GroupName="Appearance" Content="Neumorphism"/>
+                  <RadioButton x:Name="GraphicRealismTheme" GroupName="Appearance" Content="Graphic Realism" Margin="4,0,0,0"/>
                 </WrapPanel>
                 <CheckBox x:Name="GpuAcceleration" Content="GPU Acceleration" Margin="0,12,0,0"/>
                 <TextBlock Style="{StaticResource Body}" Text="Save and reopen the plugin window to apply this change."/>
@@ -192,7 +193,7 @@
         <ScrollViewer x:Name="FoldersPage" Visibility="{Binding IsSelected, ElementName=FoldersNav, Converter={StaticResource VisibilityFromBool}}"
             VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
           <StackPanel>
-            <TextBlock Text="Plugin Folders" FontSize="19" FontWeight="SemiBold" Margin="0,0,0,12"/>
+            <TextBlock Text="Plugin Folders" Style="{StaticResource PageTitle}"/>
             <ContentControl Style="{StaticResource Card}">
               <StackPanel>
                 <DockPanel>
@@ -387,7 +388,7 @@
     </Border>
     <DockPanel Grid.Row="1" Grid.ColumnSpan="3" Margin="0,10,0,0">
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-        <Button AutomationProperties.AutomationId="CancelSettings" Content="Cancel" IsCancel="True" Margin="0,0,6,0"/><Button AutomationProperties.AutomationId="SaveSettings" Content="Save" IsDefault="True" Click="Save"/>
+        <Button AutomationProperties.AutomationId="CancelSettings" Content="Cancel" IsCancel="True" Margin="0,0,6,0"/><Button AutomationProperties.AutomationId="SaveSettings" Content="Save" Tag="{DynamicResource graphiteChrome}" Background="{DynamicResource defaultButtonFace}" Foreground="{DynamicResource selectedInk}" IsDefault="True" Click="Save"/>
       </StackPanel>
       <TextBlock x:Name="SettingsError" TextWrapping="Wrap" VerticalAlignment="Center" Foreground="{DynamicResource danger}" Margin="4,0,10,0" AutomationProperties.LiveSetting="Polite"/>
     </DockPanel>

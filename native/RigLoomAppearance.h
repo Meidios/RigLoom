@@ -15,14 +15,15 @@ public:
         const auto now=juce::Time::getMillisecondCounterHiRes();
         if (now>=nextRead) {
             const auto text=file.loadFileAsString().trim();
-            mode=text=="light" || text=="system" ? text : "dark";
+            // Keep the original IDs for saved themes. Retired preferences use the default.
+            mode=isValid(text) ? text : "dark";
             nextRead=now+1000.;
         }
         return mode;
     }
 
     juce::Result save(const juce::String& choice) {
-        if (choice!="dark" && choice!="light" && choice!="system")
+        if (!isValid(choice))
             return juce::Result::fail("Invalid theme option.");
         if (file.getParentDirectory().createDirectory().failed() || !file.replaceWithText(choice))
             return juce::Result::fail("Could not save the theme setting.");
@@ -31,11 +32,10 @@ public:
         return juce::Result::ok();
     }
 
-    static bool usesDarkPalette(const juce::String& choice, bool systemDark) {
-        return choice=="system" ? systemDark : choice!="light";
-    }
-
 private:
+    static bool isValid(const juce::String& choice) {
+        return choice=="dark" || choice=="graphite";
+    }
     const juce::File gpuFile=rigLoomDataFolder().getChildFile("gpu.txt");
     const juce::File file=rigLoomDataFolder().getChildFile("appearance.txt");
     juce::String mode="dark";

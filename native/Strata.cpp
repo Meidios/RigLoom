@@ -204,7 +204,10 @@ class Strata final : public PatchModule {
 public:
     Strata(double rate,const var& node,const PatchModule* previous)
         : PatchModule(PatchModuleKind::strata,rate,node),
-          wave(node["strataWave"]), factory(factoryTables()) {
+          wave(node["strataWave"]), factory(factoryTables()), pitchReference(OscillatorPitch(oscillatorPitchReference(node,"strata")).reference) {
+        const OscillatorPitch pitch(oscillatorPitchReference(node,"strata"));
+        if(!node.hasProperty("pitchOctave"))set("pitchOctave",pitch.octave);
+        if(!node.hasProperty("pitchCents"))set("pitchCents",pitch.cents);
         const auto* old=static_cast<const Strata*>(previous);
         const bool tableUnchanged=old && old->wave["pcm"]==wave["pcm"] && old->wave["columns"]==wave["columns"]
             && old->wave["rows"]==wave["rows"] && old->wave["layers"]==wave["layers"];
@@ -238,7 +241,7 @@ public:
         if((sample++&7)==0) {
             smooth=glide==0?1.:1.-std::exp(-8.*1000./(glide*sampleRate));
             gain=(float)(Decibels::decibelsToGain(volume)*.64);
-            semitones=std::exp2(tune/12.);
+            semitones=std::exp2((tune+(12.*pitchOctave+pitchCents/100.-pitchReference))/12.);
             levelSteps=std::exp2((int)crush-1);
         }
         if(waypoint>=0 && pathSize) {
@@ -405,6 +408,9 @@ private:
     const double& sync=parameter("strataSync");const double& readRate=parameter("strataReadRate");const double& start=parameter("strataStart");
     const double& crush=parameter("strataCrush");const double& shuffle=parameter("strataShuffle");const double& fm=parameter("strataFM");
     const double& tune=parameter("strataTune");const double& root=parameter("strataRoot");const double& glide=parameter("strataGlide");
+    const double pitchReference;
+    const double& pitchOctave=parameter("pitchOctave");
+    const double& pitchCents=parameter("pitchCents");
     const double& volume=parameter("strataOutputDb");const double& width=parameter("strataWidth");
     const double& tableChoice=parameter("strataTable");const double& drone=parameter("strataDrone");
     const double& fixedGlide=parameter("strataTimedGlide");const double& gridPath=parameter("strataGridPath");

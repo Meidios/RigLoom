@@ -377,7 +377,8 @@ function createMap(box) {
     if(out==='midi')return !(state.patch.midiLinks??[]).some(r=>r.from===from&&r.to===to
       &&(!fromPort||!r.fromPort||r.fromPort===fromPort));
     if(out==='gate')return !hasGateConnection(modById(to),from,fromPort,toPort);
-    const fixed=into==='target'&&inputMapping(modById(to)?.kind);
+    const targetKind=modById(to)?.kind;
+    const fixed=into==='target'&&!sharesModulationInput(targetKind)&&inputMapping(targetKind);
     if(out==='value'&&fixed)return !(state.patch.modRoutes??[]).some(r=>r.from===from&&(r.fromPort??0)===fromPort&&r.to===to&&r.key===fixed.key);
     return true;
   }
@@ -402,13 +403,9 @@ function createMap(box) {
       const fromPort=Number(fromChannel??0);
       if(kind==='control')return chooseMappedParameter(fromChannel,to,x,y);
       if(kind==='value'&&targetKind!=='scope'){
-        const target=targetKind==='target'&&inputMapping(modById(to)?.kind);
-        if(target)return editInspector(model=>{
-          let routes=model.modRoutes??=[];
-          if(routes.some(r=>r.from===from&&r.to===to&&r.key===target.key&&(r.fromPort??0)===fromPort))return false;
-          if(target.key==='input'||target.key==='scanCv')routes=model.modRoutes=routes.filter(r=>r.to!==to || r.key!==target.key);
-          routes.push({from,to,...target,depth:1,...(fromPort?{fromPort}:{})});
-        });
+        const targetMod=modById(to)?.kind;
+        const target=targetKind==='target'&&!sharesModulationInput(targetMod)&&inputMapping(targetMod);
+        if(target)return editInspector(p=>addModulationRoute(p,{from,to,...target,fromPort}));
         return chooseMappedParameter(null,to,x,y,from,null,null,fromPort);
       }
       return connect(from,to,kind,targetKind,toChannel,fromPort);
@@ -538,7 +535,7 @@ function createMap(box) {
         const add=(side,signal,labels)=>{
           if(labels.length)node.append(port(id,side,signal,null,labels));
         };
-        if(spec.instrument||spec.midiEffect)add('input','midi',['MIDI']);
+        if(spec.instrument||spec.midiEffect||spec.midiInput)add('input','midi',['MIDI']);
         add('input','audio',spec.audioInputs);
         add('input','reset',spec.triggers);
         add('input','target',['Parameters']);
@@ -553,7 +550,7 @@ function createMap(box) {
           node.append(port(id,'input','midi'),trigger);
         }else if(modKinds[mod.kind].sampler)node.append(port(id,'input','midi'),port(id,'input','reset'));
         else if(mod.kind==='osc')node.append(port(id,'input','midi'));
-        else if(mod.kind!=='scanner')node.append(port(id,'input','audio'));
+        else node.append(port(id,'input','audio',null,mod.kind==='scanner'?scannerInputNames:[]));
         if(!modKinds[mod.kind].split&&!['macroOscillator','operatorFm'].includes(mod.kind))node.append(port(id,'output','audio'));
       }
       if(mod.kind==='midi'){
@@ -566,11 +563,13 @@ function createMap(box) {
         node.append(port(id,'output','value'),port(id,'input',inputMapping(mod.kind)?'target':modKinds[mod.kind].audioTap?'tap':'reset'));
       }
       node.classList.toggle('shaperNode',shaperIds.includes(mod.kind));
-      const fixed=inputMapping(mod.kind);
+      const fixed=inputMapping(mod.kind),shared=sharesModulationInput(mod.kind);
       if(mod.kind==='gain'||mod.kind==='scanner')node.append(port(id,'input','target'));
-      if(!spec)node.append(port(id,'input',fixed?'parameter':'target'));
-      if(fixed)node.querySelector('[data-port=target]').dataset.label=fixed.label;
+      if(!spec&&!shared)node.append(port(id,'input',fixed?'parameter':'target'));
+      if(shared)node.querySelector('[data-port=target]').setAttribute('aria-haspopup','dialog');
+      else if(fixed)node.querySelector('[data-port=target]').dataset.label=fixed.label;
       node.modPanel=createModPanel(mod,port);
+      node.loadDroppedAsset=node.modPanel.loadDroppedAsset;
       node.append(node.modPanel.element);
     }else{
       const plugin=state.chain.find(s=>s.id===id);
@@ -1106,7 +1105,7 @@ async function editPanelMappings(mappings,c,rev){
     const term=search.value.trim().toLowerCase(),options=[];
     for(const param of parameters){
       // Keep the existing key for range edits without offering it as a new target.
-      if(param.globalBypass){
+      if(param.globalBypass||param.legacy){
         if(preferred===param.key&&same(editing.target,nodes.value,param.key)){
           const current=new Option(param.name,param.key);
           current.hidden=true;options.push(current);

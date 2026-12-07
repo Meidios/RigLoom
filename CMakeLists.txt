@@ -98,6 +98,26 @@ string(REPLACE "${panel_constraint_anchor}" [=[auto aspectRatio = (float) constr
                             width = (float) next.getWidth();
                             height = (float) next.getHeight();
                         }]=] bridge_client "${bridge_client}")
+# When the host supplies positioned bounds, a left-edge resize keeps the right edge fixed.
+string(REPLACE "std::optional<ViewRect> lastReportedSize;"
+    "std::optional<ViewRect> lastReportedSize, lastHostBounds;" bridge_client "${bridge_client}")
+string(REPLACE "rect = roundToViewRect (convertFromHostBounds (*newSize));"
+    "lastHostBounds = *newSize;\n            rect = roundToViewRect (convertFromHostBounds (*newSize));" bridge_client "${bridge_client}")
+string(REPLACE "component = nullptr;\n                lastReportedSize.reset();"
+    "component = nullptr;\n                lastReportedSize.reset();\n                lastHostBounds.reset();" bridge_client "${bridge_client}")
+string(REPLACE [=[*rectToCheck = convertToHostBounds (clientBounds.withWidth (constrainedRect.getWidth())
+                                                                        .withHeight (constrainedRect.getHeight()));]=]
+    [=[auto adjusted = convertToHostBounds (clientBounds.withWidth (constrainedRect.getWidth())
+                                                                        .withHeight (constrainedRect.getHeight()));
+                        const auto previous = lastHostBounds.value_or (convertToHostBounds (component->getSizeToContainChild().toFloat()));
+                        const bool stretchingLeft = rectToCheck->left != previous.left && rectToCheck->right == previous.right;
+                        const auto adjustedWidth = adjusted.getWidth();
+                        if (stretchingLeft)
+                        {
+                            adjusted.right = rectToCheck->right;
+                            adjusted.left = adjusted.right - adjustedWidth;
+                        }
+                        *rectToCheck = adjusted;]=] bridge_client "${bridge_client}")
 set(compatible_client "${CMAKE_CURRENT_BINARY_DIR}/RigLoomVST3Client.cpp")
 # Live can expose the new host area synchronously inside resizeView. Size our child
 # first and honor the host's final onSize even inside the resizeView callback.
@@ -157,12 +177,27 @@ list(TRANSFORM cistern_scans PREPEND "third_party/cistern-spaces/")
 list(TRANSFORM cistern_scans APPEND ".bin")
 juce_add_binary_data(RigLoomRooms NAMESPACE RigLoomRoomData HEADER_NAME RigLoomRoomData.h SOURCES ${cistern_scans})
 
+set(texture_source "${CMAKE_CURRENT_SOURCE_DIR}/third_party/texture-dsp")
+file(GLOB texture_processors CONFIGURE_DEPENDS
+    "${texture_source}/clouds/dsp/*.cc" "${texture_source}/clouds/dsp/pvoc/*.cc"
+    "${texture_source}/supercell/dsp/*.cc" "${texture_source}/supercell/dsp/pvoc/*.cc")
+add_library(RigLoomTextureDSP STATIC ${texture_processors}
+    "${texture_source}/clouds/resources.cc" "${texture_source}/supercell/resources.cc"
+    "${texture_source}/stmlib/dsp/atan.cc" "${texture_source}/stmlib/dsp/units.cc"
+    "${texture_source}/stmlib/utils/random.cc")
+target_include_directories(RigLoomTextureDSP SYSTEM PUBLIC "${texture_source}")
+target_compile_definitions(RigLoomTextureDSP PRIVATE TEST _USE_MATH_DEFINES)
+target_compile_options(RigLoomTextureDSP PRIVATE /utf-8)
+set_source_files_properties(native/TextureEffects.cpp PROPERTIES COMPILE_DEFINITIONS TEST)
+
 foreach(target SnapshotEngine SnapshotRecall)
     target_sources(${target} PRIVATE native/OperatorSynth.cpp)
     target_sources(${target} PRIVATE native/ImageScanner.cpp)
     target_link_libraries(${target} PRIVATE windowscodecs)
     target_sources(${target} PRIVATE native/PatchModules.cpp native/HarmonicBand.cpp native/RoomGeometry.cpp
-        native/SpatialEcho.cpp native/StringVoice.cpp native/ControlSequencers.cpp native/Strata.cpp native/Arpeggiator.cpp)
+        native/SpatialEcho.cpp native/StringVoice.cpp native/ControlSequencers.cpp native/Strata.cpp native/Arpeggiator.cpp
+        native/TextureEffects.cpp native/Ametista.cpp native/SpectralCompressor.cpp
+        native/OttDynamics.cpp native/ClassicDynamics.cpp native/PassiveEq.cpp native/LookaheadLimiter.cpp)
     target_sources(${target} PRIVATE native/Routing.cpp native/AudioUtility.cpp native/MultimodeFilter.cpp native/PhaseDispersion.cpp native/StereoDelay.cpp native/StereoReverb.cpp native/ParametricEQ.cpp native/Saturator.cpp native/Sampler.cpp native/AnalogOscillator.cpp native/MacroOscillator.cpp native/Scanner.cpp native/AltWarper.cpp native/Modulation.cpp native/Analysis.cpp "${CMAKE_BINARY_DIR}/rigloom_ebur128.c")
     target_include_directories(${target} PRIVATE "${ebumeter_SOURCE_DIR}/ebur128" "${ebumeter_SOURCE_DIR}/ebur128/queue")
     target_compile_definitions(${target} PRIVATE _USE_MATH_DEFINES)
@@ -173,7 +208,7 @@ foreach(target SnapshotEngine SnapshotRecall)
         target_include_directories(${target} PRIVATE "${VST2_SDK}")
     endif()
     target_compile_options(${target} PRIVATE /utf-8 /bigobj)
-    target_link_libraries(${target} PRIVATE RigLoomPlaits RigLoomDX7 RigLoomRooms juce::juce_audio_utils juce::juce_dsp juce::juce_cryptography icu)
+    target_link_libraries(${target} PRIVATE RigLoomPlaits RigLoomDX7 RigLoomRooms RigLoomTextureDSP juce::juce_audio_utils juce::juce_dsp juce::juce_cryptography icu)
 endforeach()
 
 juce_add_binary_data(SnapshotTheme SOURCES desktop/ui/theme.json desktop/ui/icons/power.svg
@@ -187,7 +222,9 @@ set(panel_fonts Inter-Regular.ttf Inter-SemiBold.ttf NotoSansSC.ttf Inter-OFL.tx
 list(TRANSFORM panel_fonts PREPEND "${panel_fonts_dir}/")
 set(bridge_resources "$<TARGET_FILE_DIR:SnapshotRecall_VST3>/../Resources")
 set(embedded_notices "${CMAKE_CURRENT_SOURCE_DIR}/licenses/CHOC-QuickJS.txt" "${CMAKE_CURRENT_SOURCE_DIR}/licenses/Plaits-DSP-MIT.txt"
-    "${CMAKE_CURRENT_SOURCE_DIR}/licenses/MSFA-DX7-Apache-2.0.txt" "${CMAKE_CURRENT_SOURCE_DIR}/licenses/Cistern-Spaces-CC-BY-4.0.txt")
+    "${CMAKE_CURRENT_SOURCE_DIR}/licenses/MSFA-DX7-Apache-2.0.txt" "${CMAKE_CURRENT_SOURCE_DIR}/licenses/Cistern-Spaces-CC-BY-4.0.txt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/licenses/Texture-DSP-MIT.txt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/licenses/WetCompressor-MIT.txt")
 add_custom_target(SnapshotPanelResources
     COMMAND ${CMAKE_COMMAND} -E make_directory "${bridge_resources}/fonts"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${panel_fonts} "${bridge_resources}/fonts"
@@ -207,8 +244,9 @@ if(SNAPSHOT_BUILD_TESTS)
     enable_testing()
     add_executable(SnapshotModulationTests tests/OscillatorTests.cpp tests/MacroOscillatorTests.cpp tests/AltWarperTests.cpp tests/ScannerTests.cpp tests/SaturatorTests.cpp tests/EQTests.cpp tests/ReverbTests.cpp tests/PhaseDispersionTests.cpp tests/AnalysisPlotTests.cpp tests/PanelSnapshotTests.cpp tests/ModulationTests.cpp tests/NestedBridgeTests.cpp tests/PresetLibraryTests.cpp tests/CanvasEditorTests.cpp)
     target_sources(SnapshotModulationTests PRIVATE tests/OperatorSynthTests.cpp tests/PatchModulesTests.cpp)
+    target_sources(SnapshotModulationTests PRIVATE tests/ClassicEffectsTests.cpp)
     target_sources(SnapshotModulationTests PRIVATE tests/ImageScannerTests.cpp)
-    target_include_directories(SnapshotModulationTests PRIVATE native $<TARGET_PROPERTY:SnapshotRecall,INCLUDE_DIRECTORIES>)
+    target_include_directories(SnapshotModulationTests PRIVATE native "${vst3_sdk}" $<TARGET_PROPERTY:SnapshotRecall,INCLUDE_DIRECTORIES>)
     target_compile_definitions(SnapshotModulationTests PRIVATE $<TARGET_PROPERTY:SnapshotRecall,COMPILE_DEFINITIONS>)
     target_compile_options(SnapshotModulationTests PRIVATE /utf-8 /bigobj)
     target_link_libraries(SnapshotModulationTests PRIVATE SnapshotRecall)

@@ -7,6 +7,7 @@
 .presetTile{padding:0;min-width:0;border-color:var(--edge);background:var(--canvas);border-radius:7px;cursor:grab}
 .presetTile:hover{border-color:var(--link);background:var(--card)}
 .presetTile:active{cursor:grabbing}
+.graphitePresetCaption{display:none}
 .presetTile[data-preset=region]{grid-column:1/-1;padding:7px 12px}
 .textPreview{display:block;margin:9px 10px;text-align:left;color:var(--ink)}
 .labelPreview{font-size:16px;font-weight:600}
@@ -216,7 +217,7 @@ body.mirrorRuntime{display:block;overflow:hidden;background:var(--panel)}
 .presetTile .verticalMeter .analysisRow{font-size:10px}
 
 @media (forced-colors: none) {
-  [data-theme="dark"] :is(.presetTile,.widget) {
+  [data-theme="dark"]:where(:not([data-skin="graphite"])) :is(.presetTile,.widget) {
     --faceCap: url(#surfaceCap);
     --faceEdge: url(#surfaceEdge);
     --faceDialLip: var(--surfaceTop);
@@ -237,26 +238,26 @@ body.mirrorRuntime{display:block;overflow:hidden;background:var(--panel)}
     border-color: var(--link);
     box-shadow: inset 1px 1px 2px #ffffff20, 2px 3px 6px #0006;
   }
-  [data-theme="dark"] :is(.regionPreview,.panelRegion) {
+  [data-theme="dark"]:where(:not([data-skin="graphite"])) :is(.regionPreview,.panelRegion) {
     background: linear-gradient(140deg,var(--surfaceWell),var(--surfaceBottom));
     border-color: var(--surfaceShadow) var(--surfaceBottom) var(--surfaceHighlight) var(--surfaceShadow);
     box-shadow: inset 2px 2px 4px #1d1f20, inset -1px -1px 2px #414446;
   }
-  [data-theme="dark"] .panelRegion {
+  [data-theme="dark"]:where(:not([data-skin="graphite"])) .panelRegion {
     background: linear-gradient(140deg,color-mix(in srgb,var(--surfaceWell) 72%,transparent),
                                        color-mix(in srgb,var(--surfaceBottom) 72%,transparent));
   }
-  [data-theme="dark"] .panelRegion.hasColor {
+  [data-theme="dark"]:where(:not([data-skin="graphite"])) .panelRegion.hasColor {
     border-color: color-mix(in srgb,var(--controlAccent) 55%,var(--surfaceBase));
   }
   [data-theme="dark"] :is(.regionPreviewTitle,.panelRegion .widgetTitle) { border-bottom-color: #ffffff21; }
-  [data-theme="dark"] :is(.analysisRow,.analysisUnit) { color: var(--surfaceLabel); }
-  [data-theme="dark"] .analysisTrack {
+  [data-theme="dark"] :is(.analysisRow,.analysisUnit) { color: var(--surfaceLabel,var(--muted)); }
+  [data-theme="dark"]:where(:not([data-skin="graphite"])) .analysisTrack {
     background: var(--surfaceWell);
     box-shadow: inset 1px 1px 2px var(--surfaceShadow), 0 1px 0 #ffffff20;
     border-radius: 4px;
   }
-  [data-theme="dark"] .analysisTrack > span {
+  [data-theme="dark"]:where(:not([data-skin="graphite"])) .analysisTrack > span {
     background-image: linear-gradient(to bottom,#ffffff26,transparent 47%,#0002);
   }
 }

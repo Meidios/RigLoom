@@ -6,8 +6,8 @@
 
 namespace vstools {
 namespace {
-const StringArray kindIds{"adsr","ad","ar","segments","follower","spectrumFollower","lfo","curves","wavetable","sh","random","audioMixer","modMixer","gain","msSplit","lrSplit","bandSplit","utility","filter","phaseDispersion","delay","reverb","eq","saturator","scanner","altWarper","osc","macroOscillator","operatorFm","sampler","tinySampler","trigger","invert","textModulator","harmonicBand","crystal","loom","cistern","slide","paperTrace","wake","strata","imageScanner","midi","arpeggiator","chebyshev","distortion","hardClip","quantizer","wavefolder","transfer","curve"};
-const StringArray kindTitles{"ADSR","AD","AR","Segments","Follower","Spectrum Follower","LFO","Curves","Wavetable LFO","Sample & Hold LFO","Random","Audio Mixer","Modulation Mixer","VCA","MS Split","LR Split","Freq Band Split","Utility","Filter","Phase Dispersion","Delay","Reverb","EQ","Saturator","Scanner","Alt Warper","OSC","Macro Oscillator","Operator","Sampler","Tiny Sampler","Trigger","Invert","Text Modulator","Band","Crystal","Loom","Cistern","Slide","Trace","Wake","Strata","Image Scanner","MIDI","Arpeggiator","Chebyshev","Distortion","Hard Clip","Quantizer","Wavefolder","Transfer","Curve"};
+const StringArray kindIds{"adsr","ad","ar","segments","follower","spectrumFollower","lfo","curves","wavetable","sh","random","audioMixer","modMixer","gain","msSplit","lrSplit","bandSplit","utility","filter","phaseDispersion","delay","reverb","eq","saturator","scanner","altWarper","osc","macroOscillator","operatorFm","sampler","tinySampler","trigger","invert","textModulator","harmonicBand","crystal","loom","cistern","slide","paperTrace","wake","strata","imageScanner","midi","arpeggiator","clouds","typhoon","mesoTyphoon","ametista","spectralCompressor","ott","fet76","opto2a","gBus","el8","eqp1a","limiter","chebyshev","distortion","hardClip","quantizer","wavefolder","transfer","curve"};
+const StringArray kindTitles{"ADSR","AD","AR","Segments","Follower","Spectrum Follower","LFO","Curves","Wavetable LFO","Sample & Hold LFO","Random","Audio Mixer","Modulation Mixer","VCA","MS Split","LR Split","Freq Band Split","Utility","Filter","Phase Dispersion","Delay","Reverb","EQ","Saturator","Scanner","Alt Warper","OSC","Macro Oscillator","Operator","Sampler","Tiny Sampler","Trigger","Invert","Text Modulator","Band","Crystal","Loom","Cistern","Slide","Trace","Wake","Strata","Image Scanner","MIDI","Arpeggiator","Clouds","Typhoon","MesoTyphoon","Ametista","Spectral Compressor","OTT","FET 76","Opto 2A","G Bus Compressor","EL8 Dynamics","Passive EQP-1A","Limiter","Chebyshev","Distortion","Hard Clip","Quantizer","Wavefolder","Transfer","Curve"};
 double numberOr(const var& item,const char* key,double initial,double lo,double hi) {
     if (!item.hasProperty(key)) return initial;
     const auto& v=item[key];
@@ -122,6 +122,13 @@ void Modulation::completeDefinitions(var& model) {
         if(m["name"].toString().trim().isEmpty())definition->setProperty("name",kindTitles[kind]);
         if(!m.hasProperty("gates"))definition->setProperty("gates",Array<var>{});
         if(kind==midiSource && !m.hasProperty("ccs"))definition->setProperty("ccs",Array<var>{});
+        if(hasOscillatorPitch(kindIds[kind])){
+            const auto reference=oscillatorPitchReference(m,kindIds[kind]);
+            const OscillatorPitch pitch(reference);
+            if(!m.hasProperty("pitchReference"))definition->setProperty("pitchReference",reference);
+            if(!m.hasProperty("pitchOctave"))definition->setProperty("pitchOctave",pitch.octave);
+            if(!m.hasProperty("pitchCents"))definition->setProperty("pitchCents",pitch.cents);
+        }
         if(const auto* type=patchModuleType(m["kind"].toString())){
             for(const auto& spec:builtinControls)if(spec.supports(type->id) && !m.hasProperty(spec.key))
                 definition->setProperty(spec.key,spec.scale==BuiltinControl::toggle?var(spec.initial!=0.):var(spec.initial));
@@ -243,6 +250,14 @@ Modulation::Modulation(const Slots& slots,const var& model,double rate,SampleBan
             return v;
         };
         n.kind=(Kind)choice(m,"kind",kindIds);
+        OscillatorPitch pitch;
+        if(hasOscillatorPitch(kindIds[n.kind])){
+            const auto reference=numberOr(m,"pitchReference",oscillatorPitchReference(m,kindIds[n.kind]),-49,49);
+            pitch=OscillatorPitch(reference);
+            pitch.octave=readNumber("pitchOctave",pitch.octave,-OscillatorPitch::octaveLimit,OscillatorPitch::octaveLimit);
+            pitch.cents=readNumber("pitchCents",pitch.cents,-OscillatorPitch::centLimit,OscillatorPitch::centLimit);
+            require(pitch.octave==std::floor(pitch.octave),"Octave adjustment must be a whole number.");
+        }
         require(!m.hasProperty("bypass") || m["bypass"].isBool(),"Invalid module bypass state.");
         n.bypassed=(bool)m["bypass"];
         if(n.kind==midiSource){
@@ -271,11 +286,12 @@ Modulation::Modulation(const Slots& slots,const var& model,double rate,SampleBan
             const auto old=previous?previous->find(n.id):-1;
             n.module=makePatchModule(*type,rate,m,old>=0 && previous->nodes[old].kind==n.kind?previous->patchModule(old):nullptr);
             n.moduleSignals=std::make_unique<ModuleSignals>();
-            if(type->instrument || type->midiEffect)n.oscMidiPath=upstreamMidiLinks(model,n.id);
+            if(type->instrument || type->midiEffect || type->midiInput)n.oscMidiPath=upstreamMidiLinks(model,n.id);
         }
         if(n.kind==osc){
             require(list(m["gates"]).isEmpty(),"OSC takes MIDI input.");
             AnalogOscillator::Settings s;
+            s.pitch=pitch;
             s.wave=(AnalogOscillator::Wave)choice(m,"oscWave",AnalogOscillator::waveIds());
             s.coarseSemitones=readNumber("tune",s.coarseSemitones,-48,48);
             s.fineCents=readNumber("fineTune",s.fineCents,-100,100);
@@ -288,6 +304,7 @@ Modulation::Modulation(const Slots& slots,const var& model,double rate,SampleBan
         }
         if(n.kind==macroOscillator){
             MacroOscillator::Settings s;
+            s.pitch=pitch;
             const auto modelIndex=readNumber("macroModel",s.model,0,MacroOscillator::modelCount-1);
             const auto root=readNumber("rootNote",s.rootNote,0,120);
             require(modelIndex==std::floor(modelIndex) && root==std::floor(root),"Invalid macro oscillator model or root note.");
@@ -305,6 +322,7 @@ Modulation::Modulation(const Slots& slots,const var& model,double rate,SampleBan
         }
         if(n.kind==operatorFm){
             OperatorSynth::Settings s;
+            s.pitch=pitch;
             const auto integer=[&](const char* key,int initial,int minimum,int maximum){
                 const auto value=readNumber(key,initial,minimum,maximum);
                 require(value==std::floor(value), String("Invalid Operator parameter: ")+key);
@@ -353,7 +371,7 @@ Modulation::Modulation(const Slots& slots,const var& model,double rate,SampleBan
         n.wave=choice(m,"wave",{"sine","triangle","saw","square"});
         n.sync=choice(m,"phaseMode",{"free","timeline","reset"});
         if(n.kind==triggerClock){
-            hasTrigger=true;n.mode=choice(m,"mode",{"free","retrig","envelope"});
+            n.mode=choice(m,"mode",{"free","retrig","envelope"});
             n.triggerPulse=choice(m,"outputMode",{"gate","trigger"})==1;
         }else if(n.kind==spectrumFollower){
             n.mode=choice(m,"mode",{"level","share"});
@@ -551,7 +569,7 @@ Modulation::Modulation(const Slots& slots,const var& model,double rate,SampleBan
             require(seen.emplace(id,fromPort,toPort).second,"Duplicate gate source.");
             if(n.kind==textMod)require(source>=0 && nodes[source].kind==triggerClock,"Text Modulator requires a Trigger clock.");
             if(n.imageScanner)require(source>=0 && nodes[source].kind==triggerClock,"Connect a Trigger output to Image Scanner.");
-            if(n.kind==triggerClock)require(!id.startsWithChar('@') && find(id)<0,"A Trigger note source must be a panel button.");
+            if(n.kind==triggerClock)require(!id.startsWithChar('@') && find(id)<0,"A Trigger source must be a Panel button.");
             if(id=="@beat" || id=="@play"){
                 require(!n.module,"Use a Trigger output for this module.");
                 if(id=="@beat")n.clock=true;else n.play=true;
@@ -838,7 +856,7 @@ double Modulation::envelope(Node& n,bool gate,bool trigger) {
     }
     return y;
 }
-void Modulation::renderTrigger(Node& n,const ModClock& c,int sample,int offset,bool note,bool& gate,bool& hit){
+void Modulation::renderTrigger(Node& n,const ModClock& c,int sample,int offset,bool restart,bool& gate,bool& hit){
     auto& r=n.run;
     const double hz=n.inBeats?c.bpm/(60*beatLength(n.beats,c.beatsPerBar)):n.rate;
     n.clockIntervals[sample]=1./hz;
@@ -847,7 +865,7 @@ void Modulation::renderTrigger(Node& n,const ModClock& c,int sample,int offset,b
         const double elapsed=c.playing?offset/sampleRate:0.;
         position=n.inBeats?(c.beat+elapsed*c.bpm/60)/beatLength(n.beats,c.beatsPerBar):(c.seconds+elapsed)*hz;
     }else{
-        if(note){r.phase=0;r.stage=1;}
+        if(restart){r.phase=0;r.stage=1;}
         if(!r.stage){
             n.positions[sample]=std::numeric_limits<double>::quiet_NaN();gate=hit=false;return;
         }
@@ -859,7 +877,7 @@ void Modulation::renderTrigger(Node& n,const ModClock& c,int sample,int offset,b
     const auto cycle=(int64)std::floor(position+1.e-10);
     const bool running=n.mode!=0 || c.playing;
     const bool high=running && (n.mode==2?position<1.:position-cycle<.5);
-    hit=high && (!r.clockGate || cycle!=r.lastClockStep || (n.mode!=0 && note));
+    hit=high && (!r.clockGate || cycle!=r.lastClockStep || (n.mode!=0 && restart));
     r.clockGate=high;
     r.lastClockStep=cycle;
     gate=n.triggerPulse?hit:high;
@@ -1009,9 +1027,9 @@ void Modulation::renderNode(int index,int count,const float* left,const float* r
             else r.threshold=false;
             gate=r.threshold;hit=gate&&!r.gate;
         }else if(n.kind==triggerClock){
-            const bool note=(c.noteOns & (juce::uint32(1)<<i))!=0 || r.pending>0;
+            const bool restart=(i==0 && c.transportStarted) || r.pending>0;
             if(r.pending)--r.pending;
-            renderTrigger(n,c,i,offset+i,note,gate,hit);
+            renderTrigger(n,c,i,offset+i,restart,gate,hit);
             r.level=gate?1.:0.;
         }else{
             if(n.timingSource>=0){
@@ -1294,7 +1312,7 @@ MidiSource::Reading Modulation::takeMidiReading(int index){
     return result;
 }
 void Modulation::renderPatchModule(int index,AudioBuffer<float>& main,std::vector<AudioBuffer<float>>& extra,
-                                   int count,const MidiBuffer& midi,const ModClock& clock,MidiBuffer* output,bool restartMidi) {
+                                   int count,const MidiBuffer& midi,const ModClock& clock,MidiBuffer* output,bool restartMidi,const AudioBuffer<float>* sidechain) {
     auto& n=nodes[index];
     auto& signals=*n.moduleSignals;
     const auto& type=n.module->type;
@@ -1313,13 +1331,18 @@ void Modulation::renderPatchModule(int index,AudioBuffer<float>& main,std::vecto
     for(const auto& gate:n.gates)connected|=uint16_t(1u<<gate.toPort);
     const double traceStep=clock.bpm*(PanelTrace::buckets/4)/(60.*sampleRate);
     auto event=midi.begin();
+    const bool processLatency=n.module->latency()>0;
     for(int i=0;i<count;++i){
         ModuleFrame result;
-        if(!n.bypassed){
-            applyBuiltinTargets(index,i);
+        if(!n.bypassed || processLatency){
+            if(!n.bypassed)applyBuiltinTargets(index,i);
             while(event!=midi.end() && (*event).samplePosition<=i)n.module->midi(*event++);
             ModuleInput input;
             if(left){input.left=left[i];input.right=right[i];}
+            if(sidechain && sidechain->getNumChannels()){
+                input.sideLeft=sidechain->getSample(0,i);input.sideRight=sidechain->getSample(1,i);input.hasSidechain=true;
+            }
+            input.bypassed=n.bypassed;
             input.bpm=clock.bpm;input.playing=clock.playing;input.connected=connected;
             for(auto& gate:n.gates){
                 if(sourceGate(gate,i,false))input.gates|=uint16_t(1u<<gate.toPort);
@@ -1458,7 +1481,7 @@ void Modulation::install(Modulation* old,const var& model,bool restoring) {
             }
             if(i>=0 && n.module && old->nodes[i].kind==n.kind && !restoring && n.oscMidiPath==old->nodes[i].oscMidiPath
                 && (n.kind==paperTrace || (sampleRate==old->sampleRate
-                    && (n.bypassed==old->nodes[i].bypassed || n.module->type.midiOutputs.size()))))
+                    && (n.kind==limiter || n.bypassed==old->nodes[i].bypassed || n.module->type.midiOutputs.size()))))
                 n.module->inherit(*old->nodes[i].module);
             if(i>=0 && n.scanner && old->nodes[i].scanner && !restoring && sampleRate==old->sampleRate)
                 n.scanner->inherit(*old->nodes[i].scanner);

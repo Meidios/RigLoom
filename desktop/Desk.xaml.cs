@@ -22,6 +22,7 @@ public partial class Desk : Window {
     string suggestedName = "Untitled Snapshot";
     readonly SemaphoreSlim gate = new(1, 1);
     readonly JsonNode themes;
+    string palette = "dark";
     string? project;
     string projectRevision = "";
     string? exportedState, exportedName;
@@ -33,7 +34,7 @@ public partial class Desk : Window {
     CancellationTokenSource? categoryScan;
     Folders? settingsWindow;
     string scanMessage = "";
-    bool dirty, dark, ready, closing;
+    bool dirty, ready, closing;
     bool gpuEnabled;
     TaskCompletionSource? presetBrowserClosed;
     internal void PresetBrowserClosed() => presetBrowserClosed?.TrySetResult();
@@ -44,6 +45,7 @@ public partial class Desk : Window {
         engine = new Engine(host);
         themes = JsonNode.Parse(File.ReadAllText(Path.Combine(ui, "theme.json")))!;
         InitializeComponent();
+        Web.PreviewKeyDown += InterceptPluginSearch;
         // WPF file pickers require an initialized owner. Keep this dialog owner hidden.
         ShowInTaskbar = false; ShowActivated = false;
         var owner = new WindowInteropHelper(this) { Owner = host.Owner };
@@ -57,7 +59,7 @@ public partial class Desk : Window {
         var appearance = engine.Call(new { cmd = "appearance" })!;
         gpuEnabled=(bool?)appearance["gpu"]??true;
         if(!gpuEnabled)System.Windows.Media.RenderOptions.ProcessRenderMode=System.Windows.Interop.RenderMode.SoftwareOnly;
-        ApplyTheme((bool)appearance["dark"]!);
+        ApplyTheme(appearance);
         // WebView2 reads this before its first compositor surface exists.
         Environment.SetEnvironmentVariable("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", Web.DefaultBackgroundColor.ToArgb().ToString("X8"));
         return Layout;
@@ -78,10 +80,17 @@ public partial class Desk : Window {
         try { Directory.Delete(tempDir, true); } catch (IOException) { }
     }
     [DllImport("dwmapi")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
-    internal void ApplyTheme(bool useDark) {
+    internal void RefreshTheme() {
         if (closing) return;
-        dark = useDark;
-        var colors = themes[dark ? "dark" : "light"]!.AsObject();
+        try { ApplyTheme(engine.Call(new { cmd = "appearance" })!); }
+        catch (IOException) { /* The native editor may be closing. */ }
+    }
+    void ApplyTheme(JsonNode appearance) {
+        if (closing) return;
+        palette = (string)appearance["palette"]!;
+        var colors = themes[palette]!.AsObject();
+        var useRelief = colors.ContainsKey("surfaceBase") && !SystemParameters.HighContrast;
+        var graphite = palette == "graphite" && !SystemParameters.HighContrast;
         foreach (var (key, val) in colors) {
             var hex = (string)val!;
             if (hex.Length == 9) hex = "#" + hex[7..] + hex[1..7]; // CSS RGBA to WPF ARGB.
@@ -90,7 +99,7 @@ public partial class Desk : Window {
         // Settings and its popups resolve these brushes again on each theme change.
         Brush Material(string flat, string top, string bottom, string? middle = null) {
             Color Tone(string key) => ((SolidColorBrush)Resources[key]).Color;
-            if (!dark || SystemParameters.HighContrast) return (Brush)Resources[flat];
+            if (!useRelief) return (Brush)Resources[flat];
             var fill = new LinearGradientBrush(Tone(top), Tone(bottom), new Point(0, 0), new Point(1, 1));
             if (middle != null) fill.GradientStops.Add(new GradientStop(Tone(middle), .46));
             fill.Freeze();
@@ -104,8 +113,15 @@ public partial class Desk : Window {
         Resources["wellRim"] = Material("edge", "surfaceShadow", "border");
         Resources["hoverFace"] = Material("hover", "hover", "surfaceBase");
         Resources["pressedFace"] = Material("pressed", "surfaceShadow", "surfaceWell");
-        Resources["selectedFace"] = Material("edge", "surfaceWell", "panel");
-        if (dark && !SystemParameters.HighContrast) {
+        Resources["selectedFace"] = graphite ? Resources["buttonActive"] : Material("edge", "surfaceWell", "panel");
+        Resources["selectedInk"] = Resources[graphite ? "canvas" : "ink"];
+        Resources["sectionFace"] = graphite ? Resources["sectionPlate"] : Brushes.Transparent;
+        Resources["sectionInk"] = Resources[graphite ? "canvas" : "ink"];
+        Resources["defaultButtonFace"] = Resources[graphite ? "buttonActive" : "raisedFace"];
+        Resources["graphiteChrome"] = graphite;
+        Resources["themeMark"] = Resources[graphite ? "buttonActive" : "link"];
+        Resources["checkMarkFace"] = Resources[graphite ? "buttonActive" : "accent"];
+        if (useRelief) {
             var lift = new DropShadowEffect { Color = ((SolidColorBrush)Resources["surfaceShadow"]).Color,
                 Opacity = .85, BlurRadius = 5, ShadowDepth = 3, Direction = 315 };
             lift.Freeze();
@@ -115,21 +131,26 @@ public partial class Desk : Window {
         Web.DefaultBackgroundColor = System.Drawing.Color.FromArgb(255, background.R, background.G, background.B);
         host.SetBackground(background);
         Layout.Background = (SolidColorBrush)Resources["bg"];
-        int value = dark ? 1 : 0;
-        ApplyCaption(this, value);
-        if (settingsWindow != null) ApplyCaption(settingsWindow, value);
+        ApplyCaption(this);
+        if (settingsWindow != null) ApplyCaption(settingsWindow);
         if (ready) SendTheme();
     }
-    void SendTheme() => Send(new { theme = themes[dark ? "dark" : "light"], dark, toolbar = themes["toolbar"] });
-    internal void ApplyCaption(Window window) => ApplyCaption(window, dark ? 1 : 0);
-    void ApplyCaption(Window window, int value) {
+    void SendTheme() => Send(new { theme = themes[palette], palette, toolbar = themes["toolbar"] });
+    internal void ApplyCaption(Window window) {
         var hwnd = new WindowInteropHelper(window).Handle;
         if (hwnd == IntPtr.Zero) return;
+        int value = 1;
         if (DwmSetWindowAttribute(hwnd, 20, ref value, 4) != 0)
             DwmSetWindowAttribute(hwnd, 19, ref value, 4);
-        var color = ((SolidColorBrush)Resources["chrome"]).Color;
+        bool silverCaption = window is Folders && palette == "graphite" && !SystemParameters.HighContrast;
+        var color = ((SolidColorBrush)Resources[silverCaption ? "sectionPlate" : "chrome"]).Color;
         int caption = color.R | (color.G << 8) | (color.B << 16);
         DwmSetWindowAttribute(hwnd, 35, ref caption, 4);
+        if (window is Folders) {
+            var ink = ((SolidColorBrush)Resources["canvas"]).Color;
+            int text = silverCaption ? ink.R | (ink.G << 8) | (ink.B << 16) : -1;
+            DwmSetWindowAttribute(hwnd, 36, ref text, 4);
+        }
     }
     Task? loadingLibrary;
     bool bootComplete, activationRequested, navigated, mirrorRuntime;
@@ -170,7 +191,7 @@ public partial class Desk : Window {
             core.WebMessageReceived += Receive;
             var boot = engine.Call(new { cmd = "editorBoot" })!;
             mirrorRuntime=(bool?)boot["sharingan"]==true;
-            ApplyTheme((bool)boot["dark"]!);
+            ApplyTheme(boot);
             bootComplete = true;
             if (activationRequested || (bool)boot["active"]!) ActivateWorkspace();
         } catch (Exception ex) { if (!closing) EndFailedView(ex.Message); }
@@ -197,7 +218,8 @@ public partial class Desk : Window {
         await gate.WaitAsync();
         try {
             if (closing) return;
-            var data = await Execute(cmd, req);
+            var file = cmd == "importDroppedSample" ? args.AdditionalObjects.SingleOrDefault() as CoreWebView2File : null;
+            var data = await Execute(cmd, req, file);
             Send(new { id, data });
         } catch (Exception ex) {
             if (cmd is "inspect" or "add" or "open" or "editor") {
@@ -281,7 +303,7 @@ public partial class Desk : Window {
         catch (Exception ex) { if (!closing) libraryStore.LogError("update", ex.Message); }
     }
 
-    async Task<object?> Execute(string cmd, JsonObject req) {
+    async Task<object?> Execute(string cmd, JsonObject req, CoreWebView2File? droppedFile) {
         switch (cmd) {
             case "ready": {
                 JsonNode? routingReview = null;
@@ -308,6 +330,14 @@ public partial class Desk : Window {
             case "chooseSample": {
                 var dialog = new OpenFileDialog { Title = "Load Sample", Filter = "Audio (*.wav, *.aif, *.aiff, *.flac, *.ogg)|*.wav;*.aif;*.aiff;*.flac;*.ogg" };
                 return dialog.ShowDialog(this) == true ? engine.Call(new { cmd = "importSample", path = dialog.FileName }) : null;
+            }
+            case "importDroppedSample": {
+                if (droppedFile?.Path is not { Length: > 0 } path || !Path.IsPathFullyQualified(path))
+                    throw new InvalidDataException("The drag source did not provide an audio file.");
+                var sample = engine.Call(new { cmd = "importSample", path })!;
+                // Virtual drag sources can expose a temporary path with a different basename.
+                if (Path.GetFileName((string?)req["filename"]) is { Length: > 0 } name) sample["name"] = name;
+                return sample;
             }
             case "scan": StartScan(ScanMode.Incremental); return null;
             case "inspect": {
@@ -460,13 +490,13 @@ public partial class Desk : Window {
             var preferences=engine.Call(new {cmd="appearance"})!;
             string themeMode = (string)preferences["mode"]!;
             var dialog = new Folders(libraryStore, StartScan, updates, editorLifetime.Token,
-                themeMode, mode => ApplyTheme((bool)engine.Call(new { cmd = "setAppearance", mode })!));
+                themeMode, mode => ApplyTheme(engine.Call(new { cmd = "setAppearance", mode })!));
             bool previousGpu=(bool?)preferences["gpu"]??true;
             dialog.GpuAcceleration.IsChecked=previousGpu;
             new WindowInteropHelper(dialog).Owner = host.Owner;
             settingsWindow = dialog;
             dialog.Resources.MergedDictionaries.Add(Resources);
-            dialog.SourceInitialized += (_, _) => ApplyCaption(dialog, dark ? 1 : 0);
+            dialog.SourceInitialized += (_, _) => ApplyCaption(dialog);
             settingsWindow.SetScanStatus(scanMessage, categoryScan != null);
             void PreviewOpacity(object sender, RoutedPropertyChangedEventArgs<double> e) =>
                 Send(new { routingOpacity = dialog.SelectedOpacity });

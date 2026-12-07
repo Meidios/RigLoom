@@ -125,7 +125,7 @@ void MacroOscillator::setParameter(std::string_view key,double value){
     else if(key=="outputDb"){
         settings.outputDb=value;
         core->gain.setTargetValue(Decibels::decibelsToGain((float)value,-60.f));
-    }
+    }else settings.pitch.set(key,value);
 }
 
 void MacroOscillator::resumeNote(){
@@ -181,7 +181,7 @@ void MacroOscillator::renderBlock(bool externalGate,bool triggerPatched,bool lev
     r.hasPlayed|=hit || !usesTrigger || held;
 
     const double pitch=r.lastKey<0?settings.rootNote:(r.lastKey%128)+r.bends[(size_t)r.lastKey/128];
-    r.note=jlimit(-119.,120.,pitch+settings.tune);
+    r.note=jlimit(-119.,120.,pitch+settings.tune+settings.pitch.offset());
     plaits::Patch p{};
     p.engine=baseModel;
     p.note=(float)r.note;
@@ -246,7 +246,7 @@ MacroOscillator::Reading MacroOscillator::reading(bool rendered) const {
     const auto& r=*core;
     const int liveModel=r.voice->active_engine();
     const bool sounding=rendered && r.hasPlayed && (r.peaks.out>1.e-5f || r.peaks.aux>1.e-5f);
-    const double pitch=sounding?r.note:jlimit(-119.,120.,settings.rootNote+settings.tune);
+    const double pitch=sounding?r.note:jlimit(-119.,120.,settings.rootNote+settings.tune+settings.pitch.offset());
     return {rendered && liveModel>=0?liveModel:baseModel,roundToInt(pitch),440.*std::exp2((pitch-69.)/12.),
             rendered?r.peaks:Frame{},sounding};
 }

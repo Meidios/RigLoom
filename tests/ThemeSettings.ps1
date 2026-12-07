@@ -11,12 +11,17 @@ try {
     $labels = @{
         GeneralNav = 'General'; FoldersNav = 'Plugin Folders'; PresetsNav = 'Presets'; GuideNav = 'User Guide';
         UpdateNav = 'Updates'; FeedbackNav = 'Feedback'; AboutNav = 'About';
-        DarkTheme = 'Dark'; LightTheme = 'Light'; SystemTheme = 'Follow System';
+        NeumorphismTheme = 'Neumorphism'; GraphicRealismTheme = 'Graphic Realism';
         PortOpacity = 'Port Opacity'; CableOpacity = 'Cable Opacity';
         SaveSettings = 'Save'; CancelSettings = 'Cancel'
     }
     foreach ($id in $labels.Keys) {
         if ((FindControl $id).Current.Name -cne $labels[$id]) { throw "Unexpected Settings label for $id." }
+    }
+    $radioButton = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [Windows.Automation.ControlType]::RadioButton)
+    if ($dialog.FindAll([Windows.Automation.TreeScope]::Descendants, $radioButton).Count -ne 2) {
+        throw 'Settings should offer exactly two themes.'
     }
     if ((FindControl 'EnglishLanguage') -or (FindControl 'ChineseLanguage')) {
         throw 'Settings should offer no language selector.'

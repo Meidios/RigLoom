@@ -221,8 +221,8 @@ void checkBrowser(PresetLibrary& library, const File& root) {
     rateThree.onClick();
     browser.setSize(1000, 680);
     writePreview(browser, "preset-new-dark.png");
-    art.theme = theme["light"];
-    browser.applyTheme(); writePreview(browser, "preset-new-light.png");
+    art.theme = theme["graphite"];
+    browser.applyTheme(); writePreview(browser, "preset-new-graphite.png");
     art.theme = theme["dark"];
     browser.applyTheme();
     save.onClick();
@@ -369,8 +369,8 @@ void checkBrowser(PresetLibrary& library, const File& root) {
 
     browser.setSize(406, 222); writePreview(browser, "preset-compact.png");
     browser.setSize(672, 400); writePreview(browser, "preset-dark.png");
-    art.theme = theme["light"];
-    browser.applyTheme(); writePreview(browser, "preset-light.png");
+    art.theme = theme["graphite"];
+    browser.applyTheme(); writePreview(browser, "preset-graphite.png");
     check(created.deleteFile(), "Remove temporary preset");
 }
 }
