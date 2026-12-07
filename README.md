@@ -240,8 +240,8 @@ Windows 默认启用 GPU 加速。DAW 应用面板使用 Direct2D，编辑模式
 | Segments | 拖断点修改时间和幅度，双击曲线新增断点。也可用数值编辑断点及至下一点的弯曲度。可选单次、保持、循环、往返，并指定释放段。 |
 | Follower | 默认监听主输入，也可把效果器音频输出接到监听端。调制端取两个声道中较高的峰值并平滑，Gate 端按开启门限、门限回差及关门保持时间开合。 |
 | LFO、Curves、Wavetable LFO | 周期可用 Hz 或拍值，相位可自由运行、锁定时间线或在触发时复位。基础波形可选正弦、三角、锯齿、方波。Curves 可画一个周期，Wavetable LFO 的「Position」也能受应用面板或其他组件控制。 |
-| Audio Mixer | 每条接入的立体声音频线生成一路输入推子。顶部的 Output 横向推子调节混合后的总输出，可接效果器、其他 Audio Mixer、Follower、Analyzer 或 OUT。各推子均为 −60 至 +12 dB，默认 0.0 dB，最低位置静音。 |
-| Modulation Mixer | 每路输入以 −100% 至 +100% 调节权重。信号相加后限幅至 −1 至 +1，再由 Output 横向推子调节总深度。默认 100.0%，0.0% 停止输出，负值反转极性。可送至插件参数、其他调制器的参数、VCA 的 Amplitude CV，或其他 Modulation Mixer。 |
+| Audio Mixer | 每条接入的立体声音频线生成一路输入推子。推子右侧的 S 可同时独奏多轨，M 静音优先，切换时保留推子值。顶部的 Output 横向推子调节混合后的总输出，可接效果器、其他 Audio Mixer、Follower、Analyzer 或 OUT。各推子均为 −60 至 +12 dB，默认 0.0 dB，最低位置静音。 |
+| Modulation Mixer | 每条输入的 S 和 M 与 Audio Mixer 相同，只影响当前混音器，开关状态随快照保存。每路输入以 −100% 至 +100% 调节权重。信号相加后限幅至 −1 至 +1，再由 Output 横向推子调节总深度。默认 100.0%，0.0% 停止输出，负值反转极性。可送至插件参数、其他调制器的参数、VCA 的 Amplitude CV，或其他 Modulation Mixer。 |
 | Invert | 反转一路调制信号的极性。例如输入 +0.6 时输出 −0.6，输入 −0.6 时输出 +0.6。Bypass 直通输入，断开输入后输出为 0。 |
 | Random | 逐次产生随机调制值。未接线时可用 Hz、Beats 或 Bars 定时，Bars 的 Rate 表示每次换值间隔的小节数。接入 Trigger 或 Follower 的 Gate 后，每次触发换一个值。Smoothing 控制两次取值之间的过渡，Correlation 从反向变化过渡到独立取样，再到保持上一次的值。Amount 调整输出幅度，Polarity 切换单极与双极。 |
 | VCA | Gain 旋钮设置增益，范围 −60 至 +24 dB，可由 Controller 映射。将包络或 LFO 接到 Amplitude CV 即可控制振幅，0 为静音，1 为设定增益。多路 CV 按各自的 Depth 相加后限制在 0–1。未接 CV 时直接使用 Gain。 |

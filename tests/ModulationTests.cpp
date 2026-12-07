@@ -764,6 +764,27 @@ void mixers(){
     for(auto v:r.audio(113,.5f,37))closeTo(v,expected,"parallel audio and modulation mixes");
     closeTo(r.value("sum"),.25,"signed mixer inputs");closeTo(r.value("tap"),expected,"audio mixer tap");
     expect(!(bool)r.plan.exportConnections(r.slots)["blocked"],"mixer reaches output");
+    auto switched=p.clone();
+    auto checkMix=[&](double audio,double modulation){
+        auto slot=std::make_shared<Slot>();slot->id="fx";slot->fx=std::make_unique<Gain>();
+        Render mix(switched,48000,{slot});
+        mix.audio(64,.5f);
+        closeTo(mix.value("sum"),modulation,"Modulation Mixer solo and mute");
+        closeTo(mix.value("tap"),audio,"Audio Mixer solo and mute");
+    };
+    const double direct=.5*Decibels::decibelsToGain(-6.);
+    switched["links"][0].getDynamicObject()->setProperty("solo",true);
+    switched["modRoutes"][0].getDynamicObject()->setProperty("solo",true);
+    checkMix(direct,.75);
+    switched["links"][2].getDynamicObject()->setProperty("solo",true);
+    switched["modRoutes"][1].getDynamicObject()->setProperty("solo",true);
+    checkMix(expected,.25);
+    switched["links"][2].getDynamicObject()->setProperty("mute",true);
+    switched["modRoutes"][0].getDynamicObject()->setProperty("mute",true);
+    checkMix(direct,-.5);
+    switched["links"][0].getDynamicObject()->setProperty("mute",true);
+    switched["modRoutes"][1].getDynamicObject()->setProperty("mute",true);
+    checkMix(0,0);
     p["links"][0].getDynamicObject()->setProperty("gainDb",-60.);
     r.plan.modulation.restoreRemoved(RoutePlan({fx},patch(Array<var>{}),512,48000).modulation);
     Render muted(p,48000,{fx});closeTo(muted.audio(1,.5f).front(),.5*(.35+.125),"mute mixer channel");
@@ -780,6 +801,12 @@ void mixers(){
     restored.process(ramp,nullptr);closeTo(ramp.getSample(0,0),Decibels::decibelsToGain(-9.),"mixer fader starts at previous gain");
     closeTo(ramp.getSample(0,299),0,"mixer mute after ramp");
     for(int i=0;i<300;++i)closeTo(ramp.getSample(1,i),-.5*ramp.getSample(0,i),"coherent stereo fader");
+    standalone["links"][0].getDynamicObject()->setProperty("mute",true);
+    c.editPatch(standalone);auto saved=c.snapshot("mute");
+    expect(saved->getIntAttribute("version")==47,"switched mixer snapshot version");
+    Chain recalled;recalled.restore(*saved);
+    expect((bool)recalled.patch()["links"][0]["mute"],"mixer mute restored");
+    closeTo(recalled.patch()["links"][0]["gainDb"],-9,"mute preserves the fader");
 }
 void audioUtilities(){
     auto model=patch(parse(R"([{"kind":"gain","id":"g"},{"kind":"lrSplit","id":"s"},{"kind":"audioMixer","id":"bus"},

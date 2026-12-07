@@ -397,7 +397,10 @@
     border:1px solid var(--border);background:linear-gradient(to right,transparent 40%,var(--controlAccent) 40% 60%,transparent 60%),
       linear-gradient(135deg,var(--surfaceHighlight,var(--card)),var(--pressed));box-shadow:0 1px 2px var(--edge)}
 }
-.mixerChannel{grid-template-columns:minmax(0,1fr) 45px 18px;gap:0 5px;margin:3px 0 6px}
+.mixerChannel{grid-template-columns:minmax(0,1fr) 45px 18px repeat(2,26px);gap:2px 4px;margin:3px 0 6px}
+.modPanel .mixerSwitch{width:26px;height:26px;min-width:0;min-height:0;padding:0;font-size:12px;font-weight:700;--switchColor:var(--warning)}
+.mixerSwitch[data-switch=mute]{--switchColor:var(--danger)}
+.modPanel .mixerSwitch[aria-pressed=true]{background:var(--switchColor);color:var(--canvas);box-shadow:var(--inset-edge,none)}
 .mixerChannel>span{grid-column:1/-1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mixerOutput{border-bottom:1px solid var(--edge)}
 .mixerEmpty{display:block;padding:5px 0 6px}

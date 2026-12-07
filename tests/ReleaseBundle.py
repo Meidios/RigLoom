@@ -73,6 +73,49 @@ def check_controller(page):
     print("PASS Controller connection, replacement, independent and reversed ranges, Bipolar and recall")
 
 
+def check_mixer_inputs(page):
+    page.evaluate("""async()=>{
+        await commit(p=>{
+            p.mods=['audioMixer','modMixer','gain','lfo','random'].map((kind,i)=>{
+                p.positions[kind]={x:1800+300*(i%2),y:1000+300*Math.floor(i/2)};
+                return {...modDefaults(kind),id:kind};
+            });
+            p.links=[{from:'IN',to:'audioMixer',gainDb:-9},{from:'IN',to:'gain'},
+                     {from:'gain',to:'audioMixer'},{from:'audioMixer',to:'OUT'}];
+            p.modRoutes=[{from:'lfo',to:'modMixer',key:'mix',depth:-.35},
+                         {from:'random',to:'modMixer',key:'mix',depth:.6}];
+        });
+        canvasViews.map.scale=1;mapRenderer.viewport.fit({x:1780,y:980},true);await waitForCanvasPaint();
+    }""")
+    for kind in ('audioMixer','modMixer'):
+        panel=page.locator(f'[data-node="{kind}"]')
+        assert panel.locator('.mixerOutput button').count()==0
+        rows=panel.locator('.mixerChannel')
+        assert rows.count()==2
+        for index,action in enumerate(('solo','mute')):
+            row=rows.nth(index)
+            assert row.evaluate("""row=>{
+                const [track,field,unit,s,m]=[...row.children].slice(1).map(el=>el.getBoundingClientRect());
+                return track.width>70 && track.right<=field.left && unit.right<=s.left &&
+                    s.right<m.left && m.right<=row.getBoundingClientRect().right+1 && s.top===m.top;
+            }""")
+            button=row.locator(f'[data-switch="{action}"]')
+            assert button.get_attribute('aria-pressed')=='false'
+            button.dispatch_event("click")
+            page.evaluate("edits")
+            assert button.get_attribute('aria-pressed')=='true'
+    page.evaluate("""async()=>{
+        const xml=await request('snapshot',{name:'Mixer switches'});
+        await request('restore',{xml});state.patch=await request('patch');renderPatch();
+        for(const [routes,target] of [[state.patch.links,'audioMixer'],[state.patch.modRoutes,'modMixer']]){
+            const [a,b]=routes.filter(r=>r.to===target);
+            if(!a.solo||a.mute||!b.mute||b.solo||(a.gainDb??a.depth)!==(target==='audioMixer'?-9:-.35))
+                throw Error('Mixer switches or fader changed during recall');
+        }
+    }""")
+    print("PASS mixer input switches, layout, fader values and snapshot recall")
+
+
 def check_editor(browser, ui, command):
     page=browser.new_page(viewport={"width":1550,"height":1000})
     errors=[]
@@ -116,6 +159,8 @@ def check_editor(browser, ui, command):
             await edits;state.patch=await request('editPatch',{patch});
             resetGraph();resetSurfaceCanvas();view='map';renderPatch();await paintInspector();
         }""",initial)
+    reset()
+    check_mixer_inputs(page)
     reset()
     check_controller(page)
     reset()

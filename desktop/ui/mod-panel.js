@@ -1159,9 +1159,27 @@ function createMixerChannels(host,id,audio){
           if(!route||value(route)===v)return false;
           if(audio)route.gainDb=v;else route.depth=v/100;
         },{field:input});
-        row=createLevelFader(audio,read,write);row.root.classList.add('mixerChannel');host.append(row.root);rows.set(key,row);
+        row=createLevelFader(audio,read,write);row.root.classList.add('mixerChannel');
+        row.switches=['solo','mute'].map(key=>{
+          const button=el('button',key==='solo'?'S':'M','mixerSwitch');
+          button.type='button';button.dataset.switch=key;
+          button.onclick=act(()=>editInspector(p=>{
+            const route=inputs(p).find(matches);
+            if(!route)return false;
+            if(route[key])delete route[key];else route[key]=true;
+          }));
+          row.root.append(button);
+          return {button,key};
+        });
+        host.append(row.root);rows.set(key,row);
       }
-      row.update(audio?audioOutputName(r.from,r.fromPort):nodeName(r.from));
+      const label=audio?audioOutputName(r.from,r.fromPort):sourcePortLabel(r.from,r.fromPort);
+      row.update(label);
+      for(const {button,key} of row.switches){
+        button.title=(key==='solo'?'Solo ':'Mute ')+label;
+        button.setAttribute('aria-label',button.title);
+        button.setAttribute('aria-pressed',String(!!r[key]));
+      }
     }
     for(const [key,row] of rows)if(!active.has(key)){row.root.remove();rows.delete(key);}
   };

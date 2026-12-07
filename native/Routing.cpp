@@ -1,4 +1,5 @@
 #include "Chain.h"
+#include "MixerInputs.h"
 #include "PanelTargets.h"
 #include "VectorPad.h"
 #include <map>
@@ -144,6 +145,7 @@ RoutePlan::RoutePlan(const Slots& slots, const var& model, int block,double rate
     std::vector<std::vector<float>> inputGains(nodeCount);
     std::vector<bool> tapped(nodeCount), vcoConnected(nodeCount);
     require(links.isArray() && links.size() <= 16*nodeCount*nodeCount, "Invalid audio connections.");
+    const MixerInputs mixerInputs(*links.getArray());
     for (const auto& link : *links.getArray()) {
         auto from = link["from"].toString(), to = link["to"].toString();
         int src = from == "IN" ? -1 : audioNodeIndex(slots,model,from);
@@ -173,6 +175,8 @@ RoutePlan::RoutePlan(const Slots& slots, const var& model, int block,double rate
             require(dst>out && model["mods"][dst-out-1]["kind"].toString()=="audioMixer" && number(db) && (double)db>=-60 && (double)db<=12,"Invalid mixer input gain.");
             if(!modulation.bypassed(dst-out-1))gain=Decibels::decibelsToGain((float)(double)db,-60.f);
         }
+        if(dst>out && model["mods"][dst-out-1]["kind"]==var("audioMixer")
+           && !modulation.bypassed(dst-out-1) && !mixerInputs.audible(link))gain=0;
         inputGains[dst].push_back(gain);
         linkIndices[dst].push_back((int)audioInputs.size());audioInputs.emplace_back();
     }

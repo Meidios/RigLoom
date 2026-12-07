@@ -1,4 +1,5 @@
 #include "Chain.h"
+#include "MixerInputs.h"
 #include "TextPattern.h"
 #include <map>
 #include <set>
@@ -570,6 +571,7 @@ Modulation::Modulation(const Slots& slots,const var& model,double rate,SampleBan
             require(found,"Gate source unavailable.");
         }
     }
+    const MixerInputs mixerInputs(routes);
     for(const auto& r:routes){
         int src=find(r["from"].toString());auto dest=r["to"].toString(),key=r["key"].toString();
         const auto* module=src>=0?patchModule(src):nullptr;
@@ -587,7 +589,8 @@ Modulation::Modulation(const Slots& slots,const var& model,double rate,SampleBan
         if(destMod>=0 && ((nodes[destMod].kind==modMixer && key=="mix") || (nodes[destMod].kind==gain && key=="amplitude"))){
             auto& inputs=nodes[destMod].mixInputs;
             require(std::none_of(inputs.begin(),inputs.end(),matches),"Duplicate modulation input.");
-            inputs.push_back({src,numberOr(r,"depth",1,-1,1),port});continue;
+            const double depth=numberOr(r,"depth",1,-1,1);
+            inputs.push_back({src,key=="mix" && !mixerInputs.audible(r)?0.:depth,port});continue;
         }
         int ti=0;while(ti<(int)targets.size() && (targets[ti].node!=dest || targets[ti].key!=key))++ti;
         if(ti==(int)targets.size()){
