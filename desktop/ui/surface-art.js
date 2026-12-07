@@ -21,12 +21,13 @@ function surfacePaint(c={},t=webPanelTheme){
   const ring={fill:'none',...line(shade,3)};
   const dial=c.type==='knob'||(c.type==='button'&&c.buttonMode!=='trigger');
   const capBody={fill:finish('Cap','url(#surfaceCap)','url(#'+(dial?'dialFinish':'faderFinish')+')'),
-    stroke:finish('Edge','url(#surfaceEdge)',t.muted),'stroke-width':1.1};
+    stroke:c.type==='knob'?finish('DialEdge',t.surfaceBottom,t.muted):finish('Edge','url(#surfaceEdge)',t.muted),'stroke-width':1.1};
   const styles={
     scaleTick:line(label,.9),
     zeroTick:line(accent,1.8),capMark:line(accent,1.8),dialMark:line(accent,2.8),
     faderBed:line(shade,7),faderSlot:line(finish('Slot',t.surfaceWell,t.bg),4.5),faderFill:line(accent,3),
-    capBody,capBevel:{...line(finish('Bevel',t.surfaceHighlight,t.muted),.8),opacity:.6},dialRim:well,padWell:well,switchWell:well,
+    capBody,capBevel:{...line(finish('Bevel',t.surfaceHighlight,t.muted),.8),opacity:.6},padWell:well,switchWell:well,
+    dialRim:{...well,fill:finish('Shade',t.surfaceShadow,t.bg),stroke:finish('DialLip',t.surfaceTop,t.border)},
     dialBed:ring,dialFill:{...ring,stroke:accent},modBand:{fill:'none',...line(t.modRange,3.2)},
     modDot:{fill:accent,stroke:outline,'stroke-width':1.15},padLamp:{fill:t.muted},switchLamp:{fill:t.muted},
     traceAxis:{fill:'none',stroke:t.edge,'stroke-width':1},traceFill:{fill:t.selection,stroke:'none'},
@@ -160,7 +161,8 @@ function drawKnob(svg,c){
   facePart(svg,'path',{d:arc(angle(0),angle(1)),class:'dialBed'});
   const fill=facePart(svg,'path',{class:'dialFill'});
   facePart(svg,'circle',{cx,cy,r:18.3,class:'dialRim'});
-  raisedCap(svg,'circle',{cx,cy,r:15.6});
+  // Keep the gap concentric. Only the cap fill carries directional light.
+  facePart(svg,'circle',{cx,cy,r:15.6,class:'capBody'});
   const mark=faceLine(svg,cx,cy-7,cx,cy-14,'dialMark');
   function paint(t){
     const a=angle(t);

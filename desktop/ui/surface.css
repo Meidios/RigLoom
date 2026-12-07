@@ -198,6 +198,8 @@ body.mirrorRuntime{display:block;overflow:hidden;background:var(--panel)}
   [data-theme="dark"] :is(.presetTile,.widget) {
     --faceCap: url(#surfaceCap);
     --faceEdge: url(#surfaceEdge);
+    --faceDialLip: var(--surfaceTop);
+    --faceDialEdge: var(--surfaceBottom);
     --faceLip: url(#surfaceLip);
     --faceWell: url(#surfaceInset);
     --faceShade: var(--surfaceShadow);
