@@ -27,3 +27,10 @@
 .presetTile .vectorAnchor{width:5px;height:5px;box-shadow:0 0 0 1px var(--canvas)}
 .presetTile .vectorPuck{width:7px;height:7px;box-shadow:0 0 0 1px var(--canvas)}
 .vectorPresetName{font-size:11px;line-height:16px;color:var(--ink)}
+
+.vectorFields .field[data-readout]{position:relative}
+.vectorFields .field[data-readout]:not(:focus-within) input{color:transparent}
+.vectorFields .field[data-readout]:not(:focus-within)::after{
+  content:attr(data-readout);position:absolute;inset-inline:13px 0;text-align:center;
+  color:var(--ink);pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}

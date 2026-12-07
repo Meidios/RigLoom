@@ -289,8 +289,9 @@ function createSurfaceCanvas(box){
     if(readout)bindParameterReset(readout,()=>setLive(model,panelDefaultValue(model),display));
     function display(v){
       model.value=v;
-      if(readout)readout.textContent=button?(v===model.max?'On':'Off'):scaleText(v,model)+'%';
       face.display(v);
+      if(readout)readout.textContent=button?(v===model.max?'On':'Off'):entry.mappedText||scaleText(v,model)+'%';
+      if(entry.mappedText)face.element.querySelector('.faceInput').setAttribute('aria-valuetext',entry.mappedText);
       const input=$('editValue');
       if((controlId===model.id||(controlId===groupId&&selectedChannelId===model.id))&&input&&document.activeElement!==input)showCurrent(input,v,model);
     }
@@ -350,6 +351,7 @@ function createSurfaceCanvas(box){
       entry.vector=makeVectorFace(model,change);card.append(entry.vector.element);
       const fields=vectorFields(card,()=>model,change);
       entry.display=x=>{entry.vector.display(x,model.y);fields(x,model.y);};
+      entry.showUnits=fields.showUnits;
       card.addEventListener('focusin',()=>{if(controlId!==c.id)choosePanelItems([c.id],c.id);});
     }else addPerformanceFace(entry);
     title.onfocus=()=>{if(!panelSelection.has(c.id))choosePanelItems([c.id],c.id);};
@@ -409,13 +411,18 @@ function createSurfaceCanvas(box){
         entry.source=c.source;entry.port=c.sourcePort;if(c.source)analysisEntries.push(entry);
       }
       if(entry.vector){
+        const targets=JSON.stringify(c.maps.map(m=>[m.output,m.node,m.key]));
+        if(entry.targets!==targets){entry.targets=targets;entry.showUnits();}
         vectorEntries.push(entry);entry.vector.grid.setAttribute('aria-label',c.name+' XY pad');
       }
       if(entry.component)componentEntries.push(entry);
       for(const part of entry.channels??(entry.face?[entry]:[])){
         const channel=part.model;
+        if(entry.channels)Object.assign(channel,panelItem(state.patch,channel.id));
+        const mapping=channel.type!=='button'&&channel.maps;
+        const target=mapping?.length===1?JSON.stringify([mapping[0].node,mapping[0].key]):null;
+        if(target!==part.target){part.target=target;part.mappedText='';}
         if(entry.channels){
-          Object.assign(channel,panelItem(state.patch,channel.id));
           part.caption.textContent=channelCaption(c,channel);
           part.card.style.setProperty('--controlAccent',channel.color||'var(--link)');
           part.display(channel.value);
@@ -453,13 +460,17 @@ function createSurfaceCanvas(box){
     }
     if(revision===liveControlRevision)for(const entry of scalarEntries){
       const c=entry.model,value=readings['@positions']?.[c.id];
+      const text=entry.target&&readings['@readouts']?.[c.id]?.x||'';
+      if(entry.mappedText!==text){entry.mappedText=text;entry.display(c.value);}
       if(!Number.isFinite(value)||value===c.value)continue;
       updateLocalControl(state.patch,panelItem(state.patch,c.id),value,mapRenderer);
       c.value=value;entry.display(value);if(controlId===c.id)refreshInspectorValues?.();
     }
     for(const entry of vectorEntries){
       const c=entry.model,v=readings?.[c.id];
-      if(!v||revision!==liveControlRevision||pendingVectorWrites.has(c.id)||(c.value===v.x&&c.y===v.y))continue;
+      if(!v||revision!==liveControlRevision||pendingVectorWrites.has(c.id))continue;
+      entry.showUnits(readings['@readouts']?.[c.id]);
+      if(c.value===v.x&&c.y===v.y)continue;
       const item=panelItem(state.patch,c.id);
       updateLocalControl(state.patch,item,v.x,mapRenderer,v.y);
       c.value=v.x;c.y=v.y;entry.display(v.x);if(controlId===c.id)refreshInspectorValues?.();
@@ -480,6 +491,6 @@ function createSurfaceCanvas(box){
     showMirrors(status){for(const e of cards.values())e.mirror?.activity(status);},
     updateMirrorSource(id){for(const e of cards.values())if(e.mirror&&e.model.source===id)e.mirror.update();},
     get hasMirrors(){return !!state.patch.mirrors?.some(m=>modById(m.source));},openKeyboardMenu,cancelDrag:()=>cancelGesture?.(),
-    get isDragging(){return !!cancelGesture;},get hasMeters(){return meterEntries.length>0||analysisEntries.length>0||vectorEntries.length>0||componentEntries.length>0;},
+    get isDragging(){return !!cancelGesture;},get hasMeters(){return scalarEntries.some(entry=>entry.target)||meterEntries.length>0||analysisEntries.length>0||vectorEntries.length>0||componentEntries.length>0;},
     destroy(){viewport.destroy();cancelGesture?.();for(const e of cards.values())removeCard(e);}};
 }

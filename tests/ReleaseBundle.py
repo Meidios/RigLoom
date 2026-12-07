@@ -41,17 +41,27 @@ def check_controller(page):
     def move(value):
         page.evaluate("v=>setLive(state.patch.controls[0],v,()=>panelRenderer.update())", value)
 
+    def readout(expected):
+        page.wait_for_function("""text=>{
+            const card=document.querySelector('.widget[data-control="'+state.patch.controls[0].id+'"]');
+            return card?.querySelector('output')?.textContent===text &&
+                card.querySelector('.faceInput').getAttribute('aria-valuetext')===text;
+        }""",arg=expected,timeout=3000)
     assert values() == [3456.7,.37,6,1]
+    readout("3.5 kHz")
     recall()
+    readout("3.5 kHz")
     assert values() == [3456.7,.37,6,1]
     assert page.locator("#editValue").count() == 0
     move(50)
     assert math.isclose(values()[0],20*1000**.5)
+    readout("632.5 Hz")
     page.get_by_role("button", name="Add Target", exact=True).press("Enter")
     target=page.get_by_label("Target Parameter", exact=True)
     for key in ("resonance","inputGainDb","resonance"):
         target.select_option(key)
         assert values()[1:] == [.37,6,2]
+    readout("50.0%")
     def field(label, row):
         return page.get_by_label(label+" (%)",exact=True).nth(row)
     for label,row,value in [("Min",0,20),("Min",1,5),("Max",1,45),
@@ -70,7 +80,32 @@ def check_controller(page):
     assert float(field("Min",0).input_value()) == -60
     move(0)
     assert math.isclose(values()[0],20*1000**.6)
-    print("PASS Controller connection, replacement, independent and reversed ranges, Bipolar and recall")
+    readout("0.0%")
+    page.evaluate("""async()=>{await commit(p=>{p.controls[0].maps.pop();});}""")
+    readout("1.3 kHz")
+    page.evaluate("""async()=>{
+        await commit(p=>{
+            const add=(key,x)=>appendSurfacePreset(p,surfacePresets.find(c=>c.key===key),{x,y:400});
+            const group=panelItem(p,add('slider-2',200)),xy=panelItem(p,add('vector-xy',600));
+            const map=(key,output=0)=>({node:'filter',key,low:0,high:1,output});
+            const [a,b]=group.members.map(id=>panelItem(p,id));
+            a.maps=[map('inputGainDb')];b.maps=[map('cutoffHz'),map('resonance')];
+            xy.maps=[map('cutoffHz'),map('inputGainDb',1)];
+        });
+    }""")
+    page.wait_for_function("""()=>{
+        const bank=[...document.querySelectorAll('.channelCell output')].map(e=>e.textContent);
+        const axes=[...document.querySelectorAll('.widget .vectorFields .field')].map(e=>e.dataset.readout);
+        return bank[0]==='6 dB'&&bank[1]==='0.0%'&&axes[0]==='1.3 kHz'&&axes[1]==='6 dB';
+    }""",timeout=3000)
+    page.evaluate("""async()=>{await commit(p=>{
+        p.controls.find(c=>c.type==='vector').maps.push({node:'filter',key:'resonance',low:0,high:1,output:0});
+    });}""")
+    page.wait_for_function("""()=>{
+        const axes=[...document.querySelectorAll('.widget .vectorFields .field')].map(e=>e.dataset.readout);
+        return axes[0]==='0.0%'&&axes[1]==='6 dB';
+    }""",timeout=3000)
+    print("PASS Controller units, groups, XY axes, connection, ranges, Bipolar and recall")
 
 
 def check_mixer_inputs(page):
@@ -282,7 +317,7 @@ def check_editor(browser, ui, command):
     page.route("**/*",serve)
     page.goto("http://localhost/index.html")
     page.evaluate("""async()=>{
-        request=(cmd,args={})=>['editPatch','patch','controlValue','parameters','restore','snapshot','graphStatus'].includes(cmd)
+        request=(cmd,args={})=>['editPatch','patch','controlValue','parameters','restore','snapshot','graphStatus','panelMeters'].includes(cmd)
             ?engine({cmd,...args}):Promise.resolve(null);
         const theme=await (await fetch('theme.json')).json();
         receive({data:{theme:theme.dark,dark:true,toolbar:theme.toolbar}});
@@ -346,7 +381,7 @@ def run(bundle, probe):
         session=dll.studio_open()
         assert session
         def command(data):
-            assert data["cmd"] in {"editPatch","patch","controlValue","parameters","restore","snapshot","graphStatus"}
+            assert data["cmd"] in {"editPatch","patch","controlValue","parameters","restore","snapshot","graphStatus","panelMeters"}
             response=json.loads(dll.studio_command(session,json.dumps(data,ensure_ascii=False).encode()))
             if not response["ok"]:
                 raise RuntimeError(response["error"])

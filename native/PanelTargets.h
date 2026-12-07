@@ -73,7 +73,7 @@ inline String builtinPanelText(const var& node,const BuiltinControl& spec,double
         if(spec.scale==BuiltinControl::arpIntervalDivision)return panelUnitText(-arpBeatValue((int)value,true),"Bars");
         return panelUnitText(spec.scale==BuiltinControl::arpRateDivision?8.:value,"beats");
     }
-    if(patchModuleType(kind)){
+    if(patchModuleType(kind) || spec.unit[0]){
         if(spec.names[0]!='\0'){
             const auto choices=StringArray::fromTokens(String::fromUTF8(spec.names),"|","");
             return choices[jlimit(0,choices.size()-1,roundToInt(value-spec.low))];

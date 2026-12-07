@@ -1117,6 +1117,7 @@ public:
         for(int i=0;i<2;++i){
             auto& field=fields[i];field.setFont(art.fonts->font(12));field.setJustificationType(Justification::centred);
             field.setColour(Label::textColourId,art.colour("ink"));field.setColour(Label::backgroundColourId,Colours::transparentBlack);
+            field.setLookAndFeel(&art);
             field.setEditable(false,true);field.setTitle(name+(i?" Y":" X"));
             field.onTextChange=[this,i]{
                 const auto text=fields[i].getText().trim();auto v=panelTenth(text.getDoubleValue());
@@ -1130,7 +1131,11 @@ public:
         }
         refresh();
     }
-    ~SurfaceVector() override {endGesture();}
+    ~SurfaceVector() override {for(auto& field:fields)field.setLookAndFeel(nullptr);endGesture();}
+    void updateMeter(const var& readings){
+        const auto& text=readings["@readouts"][Identifier(id)];
+        for(int i=0;i<2;++i)art.setReadout(fields[i],text[i?"y":"x"].toString());
+    }
     void syncAutomation(){
         if(gesturing)return;
         auto* a=processor.parameterFor(id,1);auto* b=processor.parameterFor(id,2);
@@ -1149,7 +1154,6 @@ public:
     }
     void paint(Graphics& g) override {
         art.surfaceCard(g,getLocalBounds().toFloat());
-        for(auto& field:fields)art.readoutBackground(g,field.getBounds().toFloat());
         if(art.theme.hasProperty("surfaceBase"))art.well(g,grid,4.f);
         else {g.setColour(art.colour("canvas"));g.fillRoundedRectangle(grid,4.f);}
         const auto inner=plot();
@@ -1321,7 +1325,10 @@ public:
             updateButtonText();button.repaint();
         }
     }
-    void updateMeter(const var& readings) { if (face.setMeter(readings[Identifier(id)])) slider.repaint(); }
+    void updateMeter(const var& readings) {
+        if(slider.getParentComponent())art.setReadout(slider,readings["@readouts"][Identifier(id)]["x"].toString());
+        if(face.setMeter(readings[Identifier(id)]))slider.repaint();
+    }
     void paint(Graphics& g) override { if(!grouped)art.surfaceCard(g,getLocalBounds().toFloat()); }
     void resized() override {
         auto body=grouped?getLocalBounds():getLocalBounds().reduced(9,6);
@@ -2822,15 +2829,7 @@ private:
             }
         }
         if(snapshotPanel.isVisible())snapshotPanel.sync();
-        if(metered && panel.isVisible()){
-            const auto readings=hasPanelComponents?processor.panelReadings(true):processor.chain.panelMeters();
-            for(const auto& w:widgets){
-                if(auto* c=dynamic_cast<SurfaceControl*>(w.get()))c->updateMeter(readings);
-                else if(auto* group=dynamic_cast<SurfaceControlGroup*>(w.get()))group->updateMeter(readings);
-                else if(auto* a=dynamic_cast<SurfaceAnalyzer*>(w.get()))a->update(readings);
-                else if(auto* item=dynamic_cast<SurfacePanelWidget*>(w.get()))item->update(readings);
-            }
-        }
+        if(metered && panel.isVisible())updatePanelReadings();
         if(viewport.isVisible()){
             auto data=processor.chain.graphStatus(false);
             for(const auto& w:widgets)if(auto* m=dynamic_cast<ModReadout*>(w.get()))m->update(data["levels"],(bool)data["rendered"]);
@@ -2873,6 +2872,16 @@ private:
             setConstrainer(freeWindowBounds);
             if(isPreferredPage() && fittedGeneration!=viewGeneration)fitCurrentGeneration();
             else setSize(jmax(size.x,freeWindowBounds->getMinimumWidth()),jmax(size.y,freeWindowBounds->getMinimumHeight()));
+        }
+    }
+    void updatePanelReadings(){
+        const auto readings=hasPanelComponents?processor.panelReadings(true):processor.chain.panelMeters();
+        for(const auto& w:widgets){
+            if(auto* c=dynamic_cast<SurfaceControl*>(w.get()))c->updateMeter(readings);
+            else if(auto* group=dynamic_cast<SurfaceControlGroup*>(w.get()))group->updateMeter(readings);
+            else if(auto* v=dynamic_cast<SurfaceVector*>(w.get()))v->updateMeter(readings);
+            else if(auto* a=dynamic_cast<SurfaceAnalyzer*>(w.get()))a->update(readings);
+            else if(auto* item=dynamic_cast<SurfacePanelWidget*>(w.get()))item->update(readings);
         }
     }
     void rebuildContent() {
@@ -2930,10 +2939,9 @@ private:
             if(const auto* texts=model["texts"].getArray())for(const auto& item:*texts)
                 addItem(std::make_unique<SurfaceText>(artwork,item,itemColour(item,"ink")),item["bounds"]);
             if(const auto* components=model["panelWidgets"].getArray();components && !components->isEmpty()){
-                const auto readings=processor.panelReadings(true);
                 for(const auto& m:*components){
                     auto item=std::make_unique<SurfacePanelWidget>(processor,artwork,m,itemColour(m,m["kind"].toString()=="modulationScope"?"wireMod":"link"));
-                    item->update(readings);addItem(std::move(item),m["bounds"]);
+                    addItem(std::move(item),m["bounds"]);
                 }
             }
             if(const auto* mirrors=model["mirrors"].getArray())for(const auto& m:*mirrors){
@@ -2950,6 +2958,9 @@ private:
             }
         }
         metered=!displayMods && processor.chain.hasPanelMeters();
+        if(!displayMods)for(const auto& c:*model["controls"].getArray())
+            if(c["type"]!=var("button") && (c["maps"].size()==1 || (c["vectorMode"]==var("xy") && c["maps"].size()>0))){metered=true;break;}
+        if(metered)updatePanelReadings();
         if (openingProject) presets.setToggleState(processor.editorView.presetBrowserOpen.value_or(emptyProject),dontSendNotification);
         updatePageVisibility();
         presetBrowser.setCurrentFile(processor.sourceFile);

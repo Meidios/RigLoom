@@ -1565,9 +1565,43 @@ var Chain::panelMeters(){
     const ScopedLock edit(editLock);
     auto readings=plan->modulation.panelMeters(lock);
     plan->analysis.appendReadings(readings,lock);
-    for(const auto& c:*layout["controls"].getArray())if(c["type"].toString()=="vector"){
-        readings.getDynamicObject()->setProperty(c["id"].toString(),object({{"x",c["value"]},{"y",c["y"]}}));
+    // Read actual bases, including untouched targets at connection time. Never
+    // infer a parameter from the knob position or write it during a UI poll.
+    auto labels=object({});
+    for(const auto& c:*layout["controls"].getArray()){
+        const auto id=c["id"].toString();
+        const bool vector=c["type"]==var("vector");
+        if(vector)readings.getDynamicObject()->setProperty(id,object({{"x",c["value"]},{"y",c["y"]}}));
+        if(c["type"]==var("button") || (vector && c["vectorMode"]!=var("xy")))continue;
+        const auto& maps=*c["maps"].getArray();
+        if(maps.isEmpty() || (!vector && maps.size()!=1))continue;
+        auto axes=object({});
+        for(int axis=0;axis<(vector?2:1);++axis){
+            const var* only=nullptr;
+            for(const auto& mapping:maps){
+                if(vector && (int)mapping["output"]!=axis)continue;
+                if(only){
+                    axes.getDynamicObject()->setProperty(axis?"y":"x",String((double)c[axis?"y":"value"],1)+"%");
+                    only=nullptr;
+                    break;
+                }
+                only=&mapping;
+            }
+            if(!only)continue;
+            const auto target=panelTarget(slots,layout,*only);
+            String text;
+            if(target.hosted){
+                double base;
+                {const ScopedLock guard(lock);base=plan->modulation.baseOf(target.hosted);}
+                text=pluginPanelText(*target.hosted,base);
+            }else if(target.binding.spec){
+                text=builtinPanelText(target.definition,*target.binding.spec,builtinPanelBase(target.definition,target.binding));
+            }
+            if(text.isNotEmpty())axes.getDynamicObject()->setProperty(axis?"y":"x",text);
+        }
+        labels.getDynamicObject()->setProperty(id,axes);
     }
+    readings.getDynamicObject()->setProperty("@readouts",labels);
     if(auto* widgets=layout["panelWidgets"].getArray())for(const auto& item:*widgets){
         const auto kind=item["kind"].toString();var reading;
         if(kind=="modulationScope")reading=plan->modulation.panelTrace(item["source"].toString(),(int)item["sourcePort"],lock);

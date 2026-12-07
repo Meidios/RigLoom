@@ -74,7 +74,15 @@ function vectorFields(parent,read,change){
       v=>{const c=read();change(i?c.value:v,i?v:c.y);},0);
     return input;
   });
-  return (x,y)=>inputs.forEach((input,i)=>{
+  const display=(x,y)=>inputs.forEach((input,i)=>{
     if(document.activeElement!==input)input.value=currentText(i?y:x);
   });
+  // The numeric editor always operates in X/Y coordinates, even for a nonlinear target.
+  display.showUnits=axes=>inputs.forEach((input,i)=>{
+    const text=axes?.[i?'y':'x']||'',field=input.parentElement;
+    if((field.dataset.readout||'')===text)return;
+    if(text){field.dataset.readout=text;input.setAttribute('aria-valuetext',text);}
+    else{delete field.dataset.readout;input.removeAttribute('aria-valuetext');}
+  });
+  return display;
 }

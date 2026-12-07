@@ -177,6 +177,14 @@ public:
         label->setBorderSize(BorderSize<int>(0));
         return label;
     }
+    // Keep the underlying editable value in controller coordinates.
+    static void setReadout(Component& component,const String& text){
+        auto& props=component.getProperties();
+        if(props["mappedText"].toString()==text)return;
+        props.set("mappedText",text);
+        component.setDescription(text);
+        component.repaint();
+    }
     void drawLabel(Graphics& g, Label& label) override {
         // The background follows the label, including visibility and channel layout.
         const auto area=label.getLocalBounds().toFloat();
@@ -185,7 +193,9 @@ public:
         if (label.isBeingEdited()) { LookAndFeel_V4::drawLabel(g,label); return; }
         g.setColour(label.findColour(Label::textColourId));
         g.setFont(label.getFont());
-        g.drawText(fonts->tabular(label.getText()),label.getLocalBounds(),label.getJustificationType());
+        auto* slider=dynamic_cast<Slider*>(label.getParentComponent());
+        const auto mapped=(slider?slider->getProperties():label.getProperties())["mappedText"].toString();
+        g.drawText(fonts->tabular(mapped.isEmpty()?label.getText():mapped),label.getLocalBounds(),label.getJustificationType());
     }
     SharedResourcePointer<PanelFonts> fonts;
     var theme;
