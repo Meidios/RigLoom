@@ -53,7 +53,7 @@ public:
     bool isBoolean() const override {return button.load();}
     juce::String getLabel() const override {
         const juce::ScopedLock lock(metadata);
-        return id.isNotEmpty() && choices.isEmpty()?"%":"";
+        return id.isNotEmpty() && choices.isEmpty() && !toggle?"%":"";
     }
     juce::String getName(int length) const override {
         const juce::ScopedLock lock(metadata);
@@ -62,11 +62,15 @@ public:
     }
     juce::String getText(float v,int length) const override {
         const juce::ScopedLock lock(metadata);
-        auto s=choices.isEmpty()?panelValueText(actual(v)):choices[juce::jlimit(0,choices.size()-1,juce::roundToInt(actual(v)))];
+        auto s=toggle?juce::String(v>=.5f?"On":"Off"):choices.isEmpty()?panelValueText(actual(v)):choices[juce::jlimit(0,choices.size()-1,juce::roundToInt(actual(v)))];
         return length>0?s.substring(0,length):s;
     }
     float getValueForText(const juce::String& text) const override {
         const juce::ScopedLock lock(metadata);
+        if(toggle){
+            if(text.trim().equalsIgnoreCase("On"))return 1.f;
+            if(text.trim().equalsIgnoreCase("Off"))return 0.f;
+        }
         if(const int choice=choices.indexOf(text.trim(),true);choice>=0)return normal(choice);
         return normal(panelTenth(text.getDoubleValue()));
     }
@@ -83,6 +87,7 @@ public:
         low=id.isEmpty()?0.0:static_cast<double>(c["min"]);
         high=id.isEmpty()?1.0:static_cast<double>(c["max"]);
         button=c["type"].toString()=="button";
+        toggle=button.load() && c["buttonMode"].toString()!="trigger";
         choices.clear();if(auto* list=c["choices"].getArray())for(const auto& option:*list)choices.add(option.toString());
         steps=button.load()?2:choices.size();
         applied=id.isEmpty()?0.f:normal(c[axis==2?"y":"value"]);
@@ -96,6 +101,7 @@ private:
     std::atomic<bool>& pending;
     juce::String fallback,title;
     juce::CriticalSection metadata;
+    bool toggle=false;
     double low=0,high=1;
     struct Values {float host,live;};
     static_assert(std::atomic<Values>::is_always_lock_free);

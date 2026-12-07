@@ -710,8 +710,8 @@ function createMap(box) {
     nodes.get(mod.id)?.modPanel?.update(mod);
   }};
 }
-function showCurrent(input,value) {
-  input.value=currentText(value);
+function showCurrent(input,value,model) {
+  if(input)input.value=model.type==='button'?(value===model.max?'on':'off'):currentText(value);
 }
 function updateLocalControl(patch,c,value,graph,y){
   c.value=value;if(c.type==='vector')c.y=y;
@@ -771,7 +771,7 @@ async function editSurface(box,rev) {
     for(const item of [...(state.patch.mods??[]),...state.chain])source.append(new Option(nodeName(item.id,' - '),item.id));
     source.value=mirror.source;
     source.onchange=act(()=>commit(p=>{const item=panelItem(p,mirror.id);if(item)item.source=source.value;}));
-    panelNameField(form,mirror);
+    panelVisibilityField(form,mirror);
     panelItemLayout(box,mirror,'mirrors');return;
   }
   const text=state.patch?.texts?.find(item=>item.id===controlId);
@@ -806,7 +806,7 @@ async function editSurface(box,rev) {
       }
       g.name=value;
     },{field:groupName}),()=>panelItem(state.patch,bank.id).name,'Enter a name.');
-    panelNameField(header,bank);
+    panelVisibilityField(header,bank);
     channelSelect=selectField(header,'Channel');
     for(const id of bank.members)channelSelect.add(new Option(channelCaption(bank,panelItem(state.patch,id)),id));
     if(!bank.members.includes(selectedChannelId))selectedChannelId=bank.members[0];
@@ -815,7 +815,8 @@ async function editSurface(box,rev) {
   const c=region??analyzer??state.patch?.controls.find(v=>v.id===(bank?selectedChannelId:controlId));if(!c){box.append(empty('settings-2','No item selected','Click a Panel item or a region title to edit it.'));return;}
   const form=el('div','','configCard');box.append(form);form.append(el('h3',bank?'Channel Parameters':region?'Region':analyzer?analyzerTypes[c.kind].name:c.type==='vector'?'Vector-'+c.vectorMode.toUpperCase():names[c.type]));
   const name=inputField(form,'Name','text',c.name);
-  if(!region&&!bank)panelNameField(form,c);
+  if(!region&&!bank)panelVisibilityField(form,c);
+  if(c.type==='button'&&c.buttonMode!=='trigger')panelVisibilityField(form,c,'showValue');
   const model=()=>panelItem(state.patch,c.id);
   let auto;
   liveField(name,()=>name.value.trim()||null,value=>{
@@ -912,19 +913,34 @@ function controlValueFields(form,c,model,isBipolar){
   const group=el('div','','pair');form.append(group);
   const endpoints=c.type!=='button'?['Minimum','Maximum']:c.buttonMode==='trigger'?['Released Value','Pressed Value']:['Off Value','On Value'];
   const min=inputField(group,endpoints[0]+' (%)','number',currentText(c.min)),max=inputField(group,endpoints[1]+' (%)','number',currentText(c.max));
-  const current=inputField(form,'Current Value (%)','number','');current.id='editValue';
-  current.readOnly=c.buttonMode==='trigger';
-  showCurrent(current,c.value);
+  const button=c.type==='button';
+  const current=!button?inputField(form,'Current Value (%)','number','')
+    :c.buttonMode==='trigger'?null:selectField(form,'Current Value');
+  if(current){
+    current.id='editValue';
+    if(button){
+      current.add(new Option('Off','off'));current.add(new Option('On','on'));
+      current.onchange=act(()=>{
+        const on=current.value==='on';
+        return editInspector(p=>{
+          const item=panelItem(p,c.id);
+          item.value=on?item.max:item.min;
+        },{control:c.id,field:current});
+      });
+      bindOptionReset(current,'off');
+    }
+    showCurrent(current,c.value,c);
+  }
   const range={min:c.min,max:c.max};
   const floor=()=>isBipolar(model()??c)?-100:0;
   function syncLimits(){
     min.min=floor();min.max=(Math.ceil(range.max*10)-1)/10;
     max.min=(Math.floor(range.min*10)+1)/10;max.max=100;
-    current.min=range.min;current.max=range.max;
+    if(!button){current.min=range.min;current.max=range.max;}
   }
   function refresh(item){
     range.min=item.min;range.max=item.max;syncLimits();
-    min.value=currentText(item.min);max.value=currentText(item.max);showCurrent(current,item.value);
+    min.value=currentText(item.min);max.value=currentText(item.max);showCurrent(current,item.value,item);
   }
   syncLimits();
   for(const [field,key] of [[min,'min'],[max,'max']]){
@@ -948,16 +964,15 @@ function controlValueFields(form,c,model,isBipolar){
       value:range[key],step:1,min:Number(field.min),max:Number(field.max)
     })});
   }
-  if(!current.readOnly)liveField(current,()=>{
+  if(!button)liveField(current,()=>{
     const v=current.valueAsNumber,lo=range.min,hi=range.max;
-    if(c.type==='button')return v===lo||v===hi?v:null;
     return Number.isFinite(v)?bounded(roundTenth(v),lo,hi):null;
   },value=>editInspector(p=>{
     const item=panelItem(p,c.id);
     if(item.value===value)return false;
     item.value=value;
-  },{control:c.id,field:current}),()=>currentText(model().value),c.type==='button'?'Enter the Off or On value.':'Enter a value within the control range.',{
-    defaultValue:()=>panelDefaultValue(model()),range:()=>({...range,value:model().value,step:c.type==='button'?range.max-range.min:0})
+  },{control:c.id,field:current}),()=>currentText(model().value),'Enter a value within the control range.',{
+    defaultValue:()=>panelDefaultValue(model()),range:()=>({...range,value:model().value,step:0})
   });
   return refresh;
 }

@@ -947,6 +947,7 @@ bool Chain::prepareLayout(const Slots& nodes, var& model, bool restoring) {
             auto axis = c["orientation"].toString();
             require(type!="button" && (axis=="horizontal" || axis=="vertical"), "Invalid control orientation.");
         }
+        if(c.hasProperty("showValue"))require(type=="button" && c["showValue"].isBool(),"Invalid button value visibility.");
         if (c.hasProperty("buttonMode")) {
             auto mode = c["buttonMode"].toString();
             require(type=="button" && (mode=="toggle" || mode=="trigger"), "Invalid button mode.");

@@ -220,6 +220,47 @@ def check_parameter_picker(page):
     print("PASS built-in and plug-in parameter location, 2400 rows, disabled mappings, confirmation and cancellation")
 
 
+def check_button_readouts(page):
+    page.evaluate("""async()=>{
+        await activateView('panel');
+        const patch=await request('patch');
+        const add=(key,x)=>appendSurfacePreset(patch,surfacePresets.find(p=>p.key===key),{x,y:96});
+        const toggle=add('button-toggle',80),trigger=add('button-trigger',260),bank=add('button-2',440);
+        Object.assign(patch.controls[0],{min:12,max:83,value:12});
+        state.patch=await request('editPatch',{patch});
+        const select=async id=>{setPanelSelection([id],id);renderPatch();await paintInspector();};
+        const card=id=>document.querySelector('.widget[data-control="'+id+'"]');
+        const show=()=>[...document.querySelectorAll('#params .autoName')].find(l=>l.textContent==='Show Value')?.querySelector('input');
+        const check=(ok,msg)=>{if(!ok)throw Error(msg);};
+        await select(toggle);
+        check(show().checked&&card(toggle).querySelector('output').textContent==='Off','Default toggle readout');
+        const current=$('editValue');
+        current.value='on';current.dispatchEvent(new Event('change'));await edits;
+        check(card(toggle).querySelector('output').textContent==='On'&&panelItem(state.patch,toggle).value===83,'On uses custom endpoint');
+        show().click();await edits;
+        check(!card(toggle).querySelector('output')&&panelItem(state.patch,toggle).value===83,'Hiding preserves state');
+        await select(trigger);
+        check(!show()&&!$('editValue')&&!card(trigger).querySelector('output'),'Trigger omits readout and current value');
+        const face=card(trigger).querySelector('.faceInput');
+        for(const [type,expected] of [['keydown',100],['keyup',0]]){
+            face.dispatchEvent(new KeyboardEvent(type,{key:'Enter',bubbles:true,cancelable:true}));
+            check(panelItem(state.patch,trigger).value===expected,'Momentary trigger action');
+        }
+        await select(bank);
+        show().click();await edits;
+        check(card(bank).querySelectorAll('output').length===1,'Group visibility is per button');
+        const xml=await request('snapshot',{name:'Button labels'});
+        await request('restore',{xml});state.patch=await request('patch');await select(toggle);
+        check(!show().checked&&!card(toggle).querySelector('output')&&$('editValue').value==='on','Recall hidden toggle');
+        show().click();await edits;
+        check(card(toggle).querySelector('output').textContent==='On','Restore the state label');
+        card(toggle).querySelector('.faceInput').click();
+        check(card(toggle).querySelector('output').textContent==='Off'&&$('editValue').value==='off','Live Off label');
+        await activateView('map');
+    }""")
+    print("PASS toggle Off/On, per-button visibility, trigger press/release and snapshot recall")
+
+
 def check_editor(browser, ui, command):
     page=browser.new_page(viewport={"width":1550,"height":1000})
     errors=[]
@@ -263,6 +304,8 @@ def check_editor(browser, ui, command):
             await edits;state.patch=await request('editPatch',{patch});
             resetGraph();resetSurfaceCanvas();view='map';renderPatch();await paintInspector();
         }""",initial)
+    reset()
+    check_button_readouts(page)
     reset()
     check_parameter_picker(page)
     reset()

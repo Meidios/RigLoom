@@ -50,23 +50,24 @@ function panelTextField(item){
   return field;
 }
 
-function panelNameField(parent,item){
+function panelVisibilityField(parent,item,key='showName'){
+  const showValue=key==='showValue',shown=c=>c?.[key]??showValue;
   const label=el('label','','autoName'),check=el('input');
-  check.type='checkbox';check.checked=item.showName===true;
-  label.append(check,el('span','Show Name'));parent.append(label);
+  check.type='checkbox';check.checked=shown(item);
+  label.append(check,el('span',showValue?'Show Value':'Show Name'));parent.append(label);
   check.onchange=act(async()=>{
     const checked=check.checked;
     try{
       await editInspector(p=>{
         const current=panelItem(p,item.id);
-        if(!current||(current.showName===true)===checked)return false;
-        current.showName=checked;
+        if(!current||shown(current)===checked)return false;
+        current[key]=checked;
       },{field:check});
     }finally{
-      if(check.isConnected&&state.patch)check.checked=panelItem(state.patch,item.id)?.showName===true;
+      if(check.isConnected&&state.patch)check.checked=shown(panelItem(state.patch,item.id));
     }
   });
-  bindParameterReset(check,()=>{if(check.checked){check.checked=false;return check.onchange();}});
+  bindParameterReset(check,()=>{if(check.checked!==showValue){check.checked=showValue;return check.onchange();}});
 }
 
 function panelColorField(parent,item){

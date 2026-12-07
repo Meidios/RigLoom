@@ -282,18 +282,22 @@ function createSurfaceCanvas(box){
     window.addEventListener('keydown',key=>{if(key.key==='Escape'){key.preventDefault();cancelGesture?.();}},{signal:listeners.signal});
   }
   function addPerformanceFace(entry,groupId){
-    const {card,model}=entry,readout=el('output');
+    const {card,model}=entry,button=model.type==='button';
+    const readout=button&&(model.buttonMode==='trigger'||model.showValue===false)?null:el('output');
+    card.classList.toggle('valueHidden',!readout);
     const face=makeSurfaceFace(model,v=>setLive(model,v,display));
-    bindParameterReset(readout,()=>setLive(model,panelDefaultValue(model),display));
+    if(readout)bindParameterReset(readout,()=>setLive(model,panelDefaultValue(model),display));
     function display(v){
-      model.value=v;readout.textContent=scaleText(v,model)+'%';
+      model.value=v;
+      if(readout)readout.textContent=button?(v===model.max?'On':'Off'):scaleText(v,model)+'%';
       face.display(v);
       const input=$('editValue');
-      if((controlId===model.id||(controlId===groupId&&selectedChannelId===model.id))&&input&&document.activeElement!==input)showCurrent(input,v);
+      if((controlId===model.id||(controlId===groupId&&selectedChannelId===model.id))&&input&&document.activeElement!==input)showCurrent(input,v,model);
     }
     entry.face=face;entry.display=display;
     face.element.addEventListener('focusin',()=>groupId?selectPanelChannel(groupId,model.id):choosePanelItems([model.id],model.id));
-    card.append(face.element,readout);
+    card.append(face.element);
+    if(readout)card.append(readout);
   }
   function editText(id){
     const entry=cards.get(id);
@@ -373,7 +377,7 @@ function createSurfaceCanvas(box){
     hint.hidden=items.length>0;
     if([...panelSelection].some(id=>!ids.has(id)))setPanelSelection([...panelSelection].filter(id=>ids.has(id)));
     for(const [id,entry] of cards)if(!ids.has(id)){removeCard(entry);cards.delete(id);drafts.delete(id);}
-    const faceSignature=c=>[c.id,c.type,c.kind,c.min,c.max,c.orientation,c.buttonMode,c.vectorMode,c.kind==='sharingan'?c.source:null];
+    const faceSignature=c=>[c.id,c.type,c.kind,c.min,c.max,c.orientation,c.buttonMode,c.showValue,c.vectorMode,c.kind==='sharingan'?c.source:null];
     items.forEach((c,i)=>{
       const region=i<regions.length,signature=region?'region':JSON.stringify(c.members?c.members.map(id=>faceSignature(panelItem(state.patch,id))):faceSignature(c));
       let entry=cards.get(c.id);

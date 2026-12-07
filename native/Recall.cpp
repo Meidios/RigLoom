@@ -1260,9 +1260,13 @@ public:
             button.setTitle(name);
             displayedDown=value==high;
             button.paintFace=[this](Graphics& g) { face.paint(g,button.getLocalBounds(),displayedDown?1.:0.); };
-            art.styleLabel(output,13,readout); output.setJustificationType(Justification::centred);
-            output.setLookAndFeel(&art);
-            output.setText(text(value),dontSendNotification); addAndMakeVisible(output);
+            if(!button.momentary && (bool)model.getProperty("showValue",true)){
+                art.styleLabel(output,13,readout);output.setJustificationType(Justification::centred);
+                output.setLookAndFeel(&art);
+                output.addMouseListener(this,false);
+                addAndMakeVisible(output);
+                updateButtonText();
+            }
             if (button.momentary) {
                 button.onStateChange=[this] {
                     if (held==button.isDown()) return;
@@ -1270,7 +1274,6 @@ public:
                 };
             } else button.onClick=[this] { changeButton(button.getToggleState()); };
             button.resetParameter=[this]{resetButton();};
-            output.addMouseListener(this,false);
             addAndMakeVisible(button);
         } else {
             const auto axis=model["orientation"].toString(); const bool vertical=axis=="vertical";
@@ -1310,7 +1313,7 @@ public:
         else if(displayedDown!=(v==high)){
             displayedDown=v==high;
             if(!button.momentary)button.setToggleState(displayedDown,dontSendNotification);
-            output.setText(text(v),dontSendNotification);button.repaint();
+            updateButtonText();button.repaint();
         }
     }
     void updateMeter(const var& readings) { if (face.setMeter(readings[Identifier(id)])) slider.repaint(); }
@@ -1320,7 +1323,9 @@ public:
         if(label.isVisible()){
             label.setBounds(body.removeFromTop(grouped?16:22).reduced(3,0));body.removeFromTop(1);
         }
-        slider.setBounds(body); output.setBounds(body.removeFromBottom(16)); body.removeFromBottom(1); button.setBounds(body);
+        slider.setBounds(body);
+        if(output.isVisible()){output.setBounds(body.removeFromBottom(16));body.removeFromBottom(1);}
+        button.setBounds(body);
     }
 private:
     void resetButton(){
@@ -1341,10 +1346,13 @@ private:
         if(resettingReadout){resettingReadout=false;slider.hideTextBox(true);}
     }
     String text(double v) const { return (low<0 && high>0 && panelTenth(v)>0.?"+":"")+panelValueText(v)+"%"; }
+    void updateButtonText(){
+        if(output.isVisible())output.setText(displayedDown?"On":"Off",dontSendNotification);
+    }
     void changeButton(bool down) {
         displayedDown=down;
         const double v=down?high:low; processor.changeControl(id,v,generation,gesturing);
-        output.setText(text(v),dontSendNotification); button.repaint();
+        updateButtonText();button.repaint();
     }
     Recall& processor; PanelArtwork& art; ControlArtwork face;
     PanelParameter* parameter=nullptr;

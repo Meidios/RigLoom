@@ -2131,7 +2131,32 @@ void vectorControlPads(){
     }
 }
 
+void checkButtonReadouts(){
+    Chain chain;
+    auto controls=parse(R"([{"id":"t","name":"Visible Toggle","type":"button","min":12,"max":83,"value":83,"maps":[]},
+        {"id":"h","name":"Hidden Toggle","type":"button","buttonMode":"toggle","showValue":false,"min":0,"max":100,"value":0,"maps":[]},
+        {"id":"g","name":"Trigger","type":"button","buttonMode":"trigger","min":0,"max":100,"value":0,"maps":[]}])");
+    chain.editPatch(patch(Array<var>{},controls));
+    const auto xml=chain.snapshot("Button readouts")->toString();
+    std::unique_ptr<AudioProcessor> processor(createPluginFilter());
+    processor->setStateInformation(xml.toRawUTF8(),(int)xml.getNumBytesAsUTF8());
+    std::unique_ptr<AudioProcessorEditor> editor(processor->createEditor());
+    for(const auto& model:*controls.getArray()){
+        auto* button=dynamic_cast<Button*>(findNamedComponent(*editor,model["name"].toString()));
+        expect(button!=nullptr,"Restored button");
+        Label* readout=nullptr;
+        for(auto* child:button->getParentComponent()->getChildren())
+            if(auto* label=dynamic_cast<Label*>(child);label && label->isVisible())readout=label;
+        if(model["id"].toString()=="t"){
+            expect(readout && readout->getText()=="On","Legacy toggle shows On at its custom high endpoint");
+            button->setToggleState(false,sendNotificationSync);
+            expect(readout->getText()=="Off","Toggle updates to Off");
+        }else expect(!readout,"Hidden toggle and trigger omit the value row");
+    }
+}
+
 void recallHostAutomation() {
+    checkButtonReadouts();
     Chain studio;
     auto controls = parse(R"([{"id":"g","name":"Gate","type":"button","min":-7,"max":-2,"value":-2,"maps":[]},
                               {"id":"d","name":"Drive","type":"knob","orientation":"horizontal","min":-50,"max":50,"value":12,
@@ -2146,6 +2171,8 @@ void recallHostAutomation() {
     expect(parameters[0] == bridge->getBypassParameter(), "existing bypass parameter");
     expect(parameters[1]->getName(32) == "Drive" && parameters[2]->getName(32) == "Gate", "restore slot identities");
     expect(parameters[2]->isBoolean() && parameters[2]->getNumSteps() == 2, "host button metadata");
+    expect(parameters[2]->getText(0,24)=="Off" && parameters[2]->getText(1,24)=="On" &&
+           parameters[2]->getLabel().isEmpty() && parameters[2]->getValueForText("On")==1.f,"Toggle host state labels");
     {
         std::unique_ptr<AudioProcessorEditor> editor(bridge->createEditor());
         auto* knob=findPanelKnob(*editor);

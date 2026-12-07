@@ -40,6 +40,7 @@
 .panelCanvas{position:relative;isolation:isolate;overflow:auto;overflow-anchor:none;overscroll-behavior:contain;background:var(--canvas)}
 .surfaceGrid>.empty{position:absolute;inset:0;pointer-events:none}
 .widget{--widget-title-height:22px;position:absolute;display:grid;grid-template-rows:var(--widget-title-height) minmax(0,1fr) 16px;gap:1px;padding:5px 8px;text-align:center;user-select:none}
+.widget.valueHidden{grid-template-rows:var(--widget-title-height) minmax(0,1fr)}
 .widget.nameHidden{--widget-title-height:12px}
 .widget.nameHidden>.widgetTitle{position:relative}
 .widget.nameHidden>.widgetTitle::after{
@@ -241,5 +242,6 @@ body.mirrorRuntime{display:block;overflow:hidden;background:var(--panel)}
 .channelPreview{width:100%;height:100%;overflow:hidden}
 .presetTile:has(.channelPreview){display:grid;height:80px;grid-template-rows:minmax(0,1fr) auto;gap:2px;padding:3px 5px}
 .channelPreview .controlFace{width:100%;height:100%;min-height:0;aspect-ratio:auto}
+.channelCell.valueHidden{grid-template-rows:minmax(0,16px) minmax(0,1fr)}
 .channelCell{display:grid;grid-template-rows:minmax(0,16px) minmax(0,1fr) minmax(0,16px);min-width:0;min-height:0;overflow:hidden}
 .channelCaption{font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

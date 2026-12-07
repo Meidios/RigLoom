@@ -167,6 +167,8 @@ RigLoom 界面使用英文。旧插件索引里的内置分类会在打开编辑
 
 ## 节点与应用面板
 
+Toggle Button 默认在按钮下方显示 Off 或 On，可在右侧取消勾选 **Show Value** 隐藏。Trigger Button 没有状态读数。两种按钮的映射端点仍可在右侧设置。
+
 Panel 的 Fader、Knob 和 Button 在 **Parameter Mapping** 每行直接编辑 Min 和 Max，允许反向范围。在 **Edit Target** 中可分别设置 Start 和 End。连接或更换目标时保留目标当前值，操作控制器后才写入。支持 Bipolar 和旧快照。
 
 Windows 默认启用 GPU 加速。DAW 应用面板使用 Direct2D，编辑模式使用 WebView2 合成。可在 **Settings → General** 切换 **GPU Acceleration**，保存后重新打开插件窗口生效。

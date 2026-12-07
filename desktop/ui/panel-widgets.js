@@ -173,7 +173,7 @@ async function showPanelWidgetSettings(box,widget){
   form.append(el('h3',config.title));box.append(form);
   const name=inputField(form,'Name','text',widget.name);
   liveField(name,()=>name.value.trim()||null,value=>editInspector(p=>{item(p).name=value;},{field:name}),()=>item(state.patch).name,'Enter a name.');
-  panelNameField(form,widget);
+  panelVisibilityField(form,widget);
   if(widget.kind==='modulationScope'){
     const source=selectField(form,'Modulation Source');source.append(new Option('Choose a component',JSON.stringify(['',0])));
     for(const mod of (state.patch.mods??[]).filter(isModulationScopeSource)){
