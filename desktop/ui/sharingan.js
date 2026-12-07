@@ -8,8 +8,6 @@ function createSharingan(card,mirror){
   const initial=source(),body=el('div','','sharinganBody');
   card.classList.add('sharingan');card.append(body);
   let panel,fx,face;
-  const bypass=initial?bypassButton(initial.id,initial.bypass):null;
-  if(bypass)card.append(bypass);
   if(initial&&modById(mirror.source)){
     panel=createModPanel(initial,()=>el('span','','mirrorJack'),true);
     body.dataset.modKind=initial.kind;body.append(panel.element);
@@ -24,7 +22,7 @@ function createSharingan(card,mirror){
     disconnect(){panel?.disconnect?.();},
     update(){
       const model=source();if(panel&&model)panel.update(model);
-      if(bypass){bypass.setAttribute('aria-pressed',String(!!model?.bypass));card.classList.toggle('bypassed',!!model?.bypass);}
+      card.classList.toggle('bypassed',!!model?.bypass);
       if(fx){
         const size=nodeEditorSizes.get(mirror.source);
         const scale=mirrorPluginScale(fx,size);
@@ -42,9 +40,7 @@ function createSharingan(card,mirror){
     activity(status){
       const model=source(),reading=status.levels?.[mirror.source];
       const off=status.bypassed?.[mirror.source];
-      if(bypass&&off!==undefined){
-        bypass.setAttribute('aria-pressed',String(off));card.classList.toggle('bypassed',off);
-      }
+      if(off!==undefined)card.classList.toggle('bypassed',off);
       if(model&&reading)panel?.showActivity?.(model,reading,status.rendered,performance.now(),status.ports?.[mirror.source]);
     }
   };

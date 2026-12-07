@@ -3039,6 +3039,7 @@ def check_sharingan(page, plugin):
     if plugin:
         assert cards.count() == 2
         wait_until(lambda: page.evaluate("nodeEditorSizes.get('fx')?.hasFrame && editorFrames.has('fx')"))
+        wait_until(lambda: page.evaluate("!!mirrorPluginItems(1)[0]?.bounds"))
         assert page.evaluate("mirrorPluginItems(1).length") == 1
         x = page.evaluate("mirrorPluginItems(1)[0].bounds[0]")
         cards.nth(1).locator(".mirrorPlugin").evaluate("slot => slot.click()")
@@ -3051,12 +3052,9 @@ def check_sharingan(page, plugin):
         rate.press("Tab")
         page.evaluate("()=>edits")
         assert page.evaluate("async()=>(await request('patch')).mods[0].rate") == 2.73
-    bypass = cards.first.locator("button.bypass")
-    for value in ("true", "false"):
-        bypass.evaluate("b=>b.click()")
-        wait_until(lambda: bypass.get_attribute("aria-pressed") == value)
-        if plugin:
-            assert cards.nth(1).locator("button.bypass").get_attribute("aria-pressed") == value
+    assert page.locator(".mirrorStage .sharingan > .bypass").count() == 0
+    assert cards.locator(".widgetTitle").evaluate_all(
+        "titles=>titles.length>0&&titles.every(t=>getComputedStyle(t).paddingRight===getComputedStyle(t).paddingLeft)")
 
 
 def host_space_counts(work):
@@ -3525,10 +3523,10 @@ def main(host, bundle, check_picker, check_theme, history_only=False, mirror_mod
                     assert page.url.endswith('?sharingan')
                     check_sharingan(page, fixture is not None)
                     if transport_only:
-                        bypass=page.locator(".mirrorStage .sharingan button.bypass").first
-                        before=bypass.get_attribute("aria-pressed")
-                        expect_host_space(page, work, bypass)
-                        assert bypass.get_attribute("aria-pressed") == before
+                        dial=page.locator(".mirrorStage .sharingan .modDial .faceInput").first
+                        before=dial.get_attribute("aria-valuenow")
+                        expect_host_space(page, work, dial)
+                        assert dial.get_attribute("aria-valuenow") == before
                     (work/'verified').touch()
                     wait_until(lambda: (work/'passed').exists())
                     print('PASS: Sharingan ' + ('third-party editor' if fixture else 'LFO, live waveform and project recall'))

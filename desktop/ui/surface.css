@@ -143,10 +143,7 @@
 .analysisPlot{container-type:inline-size}
 .plotFrequency{white-space:nowrap}
 .widget.sharingan{display:flex;flex-direction:column;align-items:stretch;overflow:hidden}
-.sharingan>.widgetTitle{flex:none;min-height:22px;padding-right:24px}
-.sharingan>.bypass{position:absolute;top:4px;right:8px;width:22px;height:22px;min-height:22px;padding:0;border-radius:5px;background:var(--accent);border-color:var(--link);color:#10161a}
-.sharingan>.bypass i{width:14px;height:14px}
-.sharingan>.bypass[aria-pressed=true]{background:var(--danger);border-color:var(--danger);color:var(--onDanger)}
+.sharingan>.widgetTitle{flex:none;min-height:22px}
 .sharingan.bypassed .modPanel{filter:grayscale(1)}
 .sharinganBody{position:relative;min-height:0;flex:1;overflow:auto;--modControlHeight:32px}
 .sharinganBody .mirrorJack{display:none}

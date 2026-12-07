@@ -14,6 +14,29 @@ from playwright.sync_api import sync_playwright
 from LibraryWindows import verify_shelf
 
 
+def check_mirror_header(page):
+    page.evaluate("""async()=>{
+        const patch=await request('patch');
+        patch.mods=[{...modDefaults('lfo'),id:'source',name:'LFO'}];
+        patch.mirrors=[{kind:'sharingan',id:'mirror',source:'source',showName:true,
+            bounds:{x:100,y:100,width:320,height:288}}];
+        state.patch=await request('editPatch',{patch});
+        renderPatch();
+        if(!document.querySelector('.patchNode[data-node="source"] > .bypass'))throw Error('Routing power missing');
+        await activateView('panel');await waitForCanvasPaint();
+        const card=document.querySelector('.widget.sharingan[data-control="mirror"]');
+        if(!card?.querySelector('.modPanel')||card.querySelector(':scope > .bypass'))throw Error('Mirror header');
+        const title=card.querySelector('.widgetTitle'),style=getComputedStyle(title);
+        if(title.textContent!=='LFO'||style.paddingLeft!==style.paddingRight)throw Error('Mirror title');
+        for(const off of [true,false]){
+            panelRenderer.showMirrors({levels:{},bypassed:{source:off}});
+            if(card.classList.contains('bypassed')!==off)throw Error('Mirror power feedback');
+        }
+        await activateView('map');
+    }""")
+    print("PASS Sharingan header, bypass feedback and Routing switch")
+
+
 def check_power(page):
     page.evaluate("""async()=>{
         const p=await request('patch');
@@ -381,6 +404,8 @@ def check_editor(browser, ui, command):
     check_parameter_reset(page)
     reset()
     check_mixer_inputs(page)
+    reset()
+    check_mirror_header(page)
     reset()
     check_power(page)
     reset()
