@@ -61,9 +61,16 @@ def check(page, work):
     def change(key, value):
         field = node.locator(f'[data-param="{key}"]')
         field.evaluate("""(el,v)=>{if(el.tagName==='BUTTON')el.click();
-            else{el.value=String(v);el.dispatchEvent(new Event('change',{bubbles:true}));}}""", 100*value if key=="arpGate" else value)
+            else{el.value=String(v);el.dispatchEvent(new Event('change',{bubbles:true}));}}""",
+            100*value if key in ("arpGate", "arpSwing") else value)
         page.evaluate("edits")
         assert page.evaluate("([id,key])=>modById(id)[key]", [ident, key]) == value, key
+
+    def capture_node(name):
+        if output:
+            box = node.bounding_box()
+            page.screenshot(path=str(output / f"arpeggiator-{name}.png"), animations="disabled",
+                            clip={"x":box["x"]-19,"y":box["y"]-15,"width":box["width"]+38,"height":box["height"]+30})
 
     assert node.locator('[data-param=arpStyle] option').count() == 18
     for name, expected in (("Previous Style", 1), ("Next Style", 2)):
@@ -81,7 +88,36 @@ def check(page, work):
     change("arpHold", True)
     change("arpOffset", 1)
     change("arpOffset", 0)
+    dial = node.locator('.arpTiming [role=slider]')
+    swing = node.locator('input[data-param=arpSwing]')
+    precise = page.locator('#params input[data-param=arpSwing]')
+
+    def check_swing(visible, percent):
+        assert dial.count() == 1 and dial.is_visible() == visible
+        for field in (swing, precise):
+            assert field.count() == 1 and field.is_visible() == visible
+            assert float(field.input_value()) == percent
+        assert float(dial.get_attribute("aria-valuenow")) == percent
+
+    check_swing(False, 60)
+    capture_node("straight")
+    change("arpGroove", 1)
+    check_swing(True, 60)
+    dial.evaluate("""b=>b.dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true,cancelable:true}))""")
+    page.evaluate("edits")
+    check_swing(True, 100)
+    change("arpSwing", .375)
+    change("arpGroove", 0)
+    check_swing(False, 37.5)
+    page.evaluate("()=>replayHistory('undo')")
+    check_swing(True, 37.5)
+    page.evaluate("()=>replayHistory('redo')")
+    check_swing(False, 37.5)
+    change("arpGroove", 3)
+    check_swing(True, 37.5)
     change("arpGroove", 2)
+    change("arpSwing", .625)
+    check_swing(True, 62.5)
     change("arpRetrigger", 2)
     change("arpInterval", 6)
     change("arpVelocity", True)
@@ -126,17 +162,14 @@ def check(page, work):
             return row.every((r,i)=>!i||r.left>row[i-1].right)&&
                 [...n.querySelectorAll('.field,.modValue,.modNumber,.modDial')].every(f=>f.scrollWidth<=f.clientWidth+2);
         }""")
-        if output:
-            box = node.bounding_box()
-            page.screenshot(path=str(output / f"arpeggiator-{theme}.png"), animations="disabled",
-                            clip={"x":box["x"]-19,"y":box["y"]-15,"width":box["width"]+38,"height":box["height"]+30})
+        capture_node(theme)
     page.evaluate("""async()=>{const p=(await (await fetch('./theme.json')).json()).dark;
         for(const [key,v] of Object.entries(p))document.body.style.setProperty('--'+key,v);
         document.body.dataset.theme='dark';document.body.style.colorScheme='dark';
         camera.scale=.55;mapRenderer.viewport.fit({x:-24,y:-155},true);mapRenderer.redraw()}""")
     if output:
         page.screenshot(path=str(output / "arpeggiator-routing.png"), animations="disabled")
-    page.evaluate("""()=>{
+    connect = """()=>{
         const start=document.querySelector('[data-mod-kind=midi] .port[data-channel="2"]');
         const end=document.querySelector('[data-mod-kind=arpeggiator] .port[data-port=target]');
         const send=(type,el)=>{
@@ -147,13 +180,15 @@ def check(page, work):
         const capture=start.setPointerCapture;
         try {start.setPointerCapture=()=>{};send('pointerdown',start);send('pointermove',end);send('pointerup',end);}
         finally {start.setPointerCapture=capture;}
-    }""")
-    page.locator('.parameterChoices [data-key="arpGate"]').evaluate('b=>b.click()')
-    page.evaluate("edits")
-    assert page.evaluate("state.patch.modRoutes.some(r=>r.fromPort===2&&r.key==='arpGate')")
+    }"""
+    for key in ("arpGate", "arpSwing"):
+        page.evaluate(connect)
+        page.locator(f'.parameterChoices [data-key="{key}"]').evaluate('b=>b.click()')
+        page.evaluate("edits")
+        assert page.evaluate("key=>state.patch.modRoutes.some(r=>r.fromPort===2&&r.key===key)", key)
     for key in (edge["from"], ident):
         page.evaluate("async id=>{selectNodes([id],id);await renderParams()}",key)
-        assert page.locator("#params .modBinding").count() == 1
+        assert page.locator("#params .modBinding").count() == 2
     (work / "arpeggio-monitor").unlink()
     page.evaluate("()=>$('save').click()")
     portable = work / "portable.vspst"
@@ -172,11 +207,12 @@ def check(page, work):
     wait_until(lambda: not marker.exists() and page.evaluate("!$('open').disabled"))
     for key in ("links","mods","midiLinks","modRoutes"):
         assert page.evaluate("key=>state.patch[key]", key) == saved[key], key
+    assert swing.is_visible() and float(swing.input_value()) == 62.5
     assert node.locator('.active .arpNote').count() == 0
     check_port_geometry(page)
     assert not errors, errors
     assert digest == hashlib.sha256(index.read_bytes()).digest() and not index.with_name("library-scan.lock").exists()
-    print("PASS: Arpeggiator insertion, controls, live chord, 12 theme/zoom combinations, mapping and v45 recall.")
+    print("PASS: Arpeggiator insertion, Swing visibility and undo/redo, controls, live chord, 12 theme/zoom combinations, mappings and v45 recall.")
 
 
 if __name__ == "__main__":

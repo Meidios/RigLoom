@@ -6,6 +6,8 @@ RigLoom 是用于 Windows x64 的音频与 MIDI 节点图 VST3。可以在 DAW �
 
 Windows x64 用户可从 [GitHub Releases](https://github.com/Meidios/RigLoom/releases/latest) 下载安装包，运行向导并选择 DAW 使用的 VST3 目录。
 
+安装器会把工厂预设复制到安装发起用户的「文档」目录下的 `RigLoom\Presets\Factory`。在默认预设库中打开 **Presets** 即可浏览，也可以用 **Open File** 从 Factory 目录打开单个预设。已有同名文件会保留，卸载后仍可使用保存在个人目录中的预设。
+
 1. 将完整的 `dist/RigLoom.vst3` 文件夹放入宿主使用的 VST3 目录。在音频轨插入 **RigLoom**，或在乐器轨插入 **RigLoom Instrument**。编辑界面需要 .NET 8 Desktop Runtime x64 和 Microsoft Edge WebView2 Runtime。请保留 VST3 文件夹中的 `Contents/Resources/Editor`。点击 **Edit** 即可在插件窗口内搭建效果链。
 2. 首次建库时，点击插件库右上角的刷新按钮进行增量扫描。以后启动时直接读取上次完成扫描的索引。展开分类或搜索名称即可添加效果器，包含多个效果器的模块会弹出类别选择。
 3. 在「Routing」中拖动节点标题调整位置。从右侧输出端拖到左侧输入端即可连线，也可依次点击两个端口。同一输出可分支，同一输入可接收多路。点击连线后可断开。选中效果器后可编辑参数、打开厂商界面或点击 **Bypass**。按钮为蓝色时效果器正常处理音频，红色时音频跳过该效果器。
@@ -42,11 +44,12 @@ Windows x64 用户可从 [GitHub Releases](https://github.com/Meidios/RigLoom/re
 
 - 用 **Style** 或左右按钮切换 18 种音序。图中实心音符标记当前步。**Play Order** 按弹奏顺序排列，**Chord Trigger** 一起触发整个和弦。**Random Other** 先用完本轮的音再重新排列，**Random Once** 保持同一组随机顺序，直至输入音符改变。
 - 打开 **Hold** 后松开所有琴键会保留和弦，下一组按键会替换它。按住至少一个琴键时，可以继续加音，或再次按下已锁定的音将它移除。**Offset** 改变音序起点。
-- **Sync** 开启时，**Rate** 使用宿主速度下的音符时值，关闭时使用毫秒或秒。**Groove** 可选直拍或按八分、十六分、三十二分音符分组的 Swing，长短拍比例为 60% 和 40%。**Gate** 控制单音长度，超过 100% 时相邻音可重叠。
+- **Sync** 开启时，**Rate** 使用宿主速度下的音符时值，关闭时使用毫秒或秒。**Gate** 控制单音长度，超过 100% 时相邻音可重叠。
+- 在 **Groove** 中选择 **Swing 8**、**Swing 16** 或 **Swing 32**，分别按八分、十六分或三十二分音符分组。用 **Swing** 旋钮、百分比输入框或调制映射调节强度。0% 为直拍。默认值 60% 保留旧预设的律动，每组前后两段分别占 60% 和 40%。调到 100% 时，前后两段按三连音的 2 比 1 划分。选择 **Straight** 会隐藏旋钮和输入框，保留上次设定。
 - **Steps** 是原音序之后的移调次数。**Chromatic** 下 **Distance** 使用半音，其他音阶按 **Root** 和 **Scale** 使用音级。**Repeats** 限制包含各次移调的完整音序重复次数，**Infinite** 持续循环。
 - **Retrigger** 选择新按键或节拍触发，**Beat** 模式用 **Interval** 设定间隔。启用 **Velocity** 后，力度在 **Decay** 时间内从原始力度渐变到 **Target**，打开 **Retrig** 可让力度变化跟随音序重新开始。
 
-音序排列参考 [Ableton 的音序图示](https://www.ableton.com/en/live-manual/11/live-midi-effect-reference/#arpeggiator)，演奏参数参考 [Live 12 的 Arpeggiator 说明](https://www.ableton.com/en/live-manual/12/live-midi-effect-reference/#arpeggiator)。RigLoom 使用自身的音阶库和固定 Swing 比例。
+音序排列参考 [Ableton 的音序图示](https://www.ableton.com/en/live-manual/11/live-midi-effect-reference/#arpeggiator)，演奏参数参考 [Live 12 的 Arpeggiator 说明](https://www.ableton.com/en/live-manual/12/live-midi-effect-reference/#arpeggiator)。RigLoom 使用自身的音阶库和独立的 Swing 强度参数。
 
 ### Signal Function Set 组件接线
 

@@ -30,6 +30,7 @@ function createPatchModulePanel({initial,element,scope,options,knobs,save,curren
   const arp=kind==='arpeggiator'?arpeggiatorView(element,scope,options,knobs,save,current):null;
   if(arp)settings.classList.add('arpSettings');
   const visible=(key,m)=>{
+    if(key==='arpSwing')return m.arpGroove!==0;
     if(key==='arpRate'||key==='arpTime')return !!m.arpSync===(key==='arpRate');
     if(key==='arpDistance'||key==='arpDegrees')return (m.arpScale===11)===(key==='arpDistance');
     if(kind==='crystal'&&key==='crystalSize')return !m.crystalMode;
@@ -110,6 +111,9 @@ function arpeggiatorView(element,scope,options,knobs,save,current){
     if(key==='arpStyle'){
       nameCount=names.length;parent.append(cycle(-1));add(parent,false);
       parent.lastElementChild.firstChild.remove();parent.append(cycle(1));
+    }else if(key==='arpSwing'){
+      add(right,true);
+      timing.after(right.lastElementChild);
     }else if(key==='arpRate'){
       const wrap=el('div','','modDial arpRate'),model={type:'knob',name:'Rate',min:0,max,step:1,fineStep:1,value:initial};
       const face=makeSurfaceFace(model,v=>act(()=>save(key,bounded(Math.round(v),0,max),input))(),'map');

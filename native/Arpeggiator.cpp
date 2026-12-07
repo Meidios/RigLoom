@@ -54,10 +54,10 @@ int transpose(int note,int root,int scale,int amount){
     }
     return note;
 }
-// Warp paired subdivisions to a 60:40 swing without changing the length of the pair.
-double swung(double beat,double grid){
+// 0% is straight, 60% retains the original 60:40 groove, 100% puts the offbeat on the last triplet.
+double swingDelay(double beat,double grid,double amount){
     const double inPair=std::fmod(beat,2*grid);
-    return beat+.2*jmin(inPair,2*grid-inPair);
+    return amount*jmin(inPair,2*grid-inPair)/3.;
 }
 
 class Arpeggiator final : public PatchModule {
@@ -71,13 +71,14 @@ class Arpeggiator final : public PatchModule {
         std::array<bool,16> sustain{};
         int keyCount=0,voiceCount=0,style=-1,highlight=-1,lastVelocity=0;
         int64 now=0,nextOff=INT64_MAX,velocityStart=0,step=0;
-        double phase=1,stretch=1,patternBeat=0,localBeat=0,previousBeat=0;
+        double phase=1,stretch=1,patternBeat=0,delay=0,localBeat=0,previousBeat=0;
         bool dirty=true,wasPlaying=false,wasBypassed=false,held=false,flush=false;
         juce::Random rng{0x41c64e6d};
     };
     std::unique_ptr<State> state=std::make_unique<State>();
     const double &style=parameter("arpStyle"),&hold=parameter("arpHold"),&offset=parameter("arpOffset"),
-        &groove=parameter("arpGroove"),&sync=parameter("arpSync"),&rate=parameter("arpRate"),&timeMs=parameter("arpTime"),
+        &groove=parameter("arpGroove"),&swing=parameter("arpSwing"),&sync=parameter("arpSync"),
+        &rate=parameter("arpRate"),&timeMs=parameter("arpTime"),
         &distance=parameter("arpDistance"),&degrees=parameter("arpDegrees"),&steps=parameter("arpSteps"),
         &gate=parameter("arpGate"),&retrigger=parameter("arpRetrigger"),&interval=parameter("arpInterval"),
         &repeats=parameter("arpRepeats"),&velocity=parameter("arpVelocity"),&decay=parameter("arpDecay"),
@@ -151,17 +152,18 @@ public:
                 || (clock.playing && !s.wasPlaying));
             if(empty || (hit && retrigger==1) || boundary)start(empty);
             const double beats=sync?divisions[(int)rate]:timeMs*clock.bpm/60000.;
-            if(s.phase>=1.-1.e-9){
-                s.phase-=1.;
-                s.stretch=1.;
-                if(groove){
-                    const double grid=1./(1<<(int)groove);
-                    s.stretch=(swung(s.patternBeat+beats,grid)-swung(s.patternBeat,grid))/beats;
-                }
+            if(s.phase>=s.stretch-1.e-9){
+                s.phase-=s.stretch;
+                // Subtract the delay actually used for this onset. Changing Swing mid-pair
+                // must not displace the next downbeat, even when the rate is finer than the grid.
+                const double next=groove?swingDelay(s.patternBeat+beats,1./(1<<(int)groove),swing):0.;
+                const double change=jlimit(-beats/3.,beats/3.,next-s.delay);
+                s.stretch=1.+change/beats;
+                s.delay+=change;
                 tick(out,at,beats/increment);
                 s.patternBeat+=beats;
             }
-            s.phase+=increment/(beats*s.stretch);
+            s.phase+=increment/beats;
         }else if(!bypass){
             if(s.voiceCount)release(out,at,0);
             s.highlight=-1;
@@ -228,7 +230,7 @@ private:
     }
     void start(bool first){
         auto& s=*state;
-        s.phase=1;s.step=0;s.patternBeat=0;s.highlight=-1;
+        s.phase=s.stretch=1;s.step=0;s.patternBeat=s.delay=0;s.highlight=-1;
         if(first || velocityRetrigger)s.velocityStart=s.now;
     }
     void tick(MidiBuffer& out,int at,double samples){

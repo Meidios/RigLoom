@@ -534,6 +534,9 @@
   & .arpPattern,& .arpTiming{display:grid;gap:6px;min-width:0}
   & .arpPattern{grid-template-rows:auto minmax(60px,1fr) auto auto}
   & .arpTiming{align-content:space-between;border-left:1px solid var(--edge);padding-left:9px}
+  & .arpTiming>.modDial{grid-template-columns:1fr 42px 1fr;grid-template-rows:auto;align-items:center;max-width:none}
+  & .arpTiming>.modDial .modCaption{justify-self:start}
+  & .arpTiming>.modDial .modValue{justify-self:end}
   & .arpFields,& .arpVelocity,& .arpKey,& .modOptions{display:grid;gap:6px;align-items:end;min-width:0}
   & .arpFields{grid-template-columns:84px minmax(0,1fr)}
   & .arpFields:first-child [data-param=arpOffset]{text-align:center}

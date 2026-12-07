@@ -37,3 +37,62 @@ en.SelectDirLabel3=Choose the VST3 directory used by your DAW. Setup places RigL
 [Files]
 Source: "..\dist\RigLoom.vst3\*"; DestDir: "{app}\RigLoom.vst3"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\licenses\*"; DestDir: "{app}\RigLoom.vst3\Contents\Resources\licenses"; Flags: ignoreversion
+Source: "..\dist\Factory\*.vspst"; DestDir: "{app}\RigLoom.vst3\Contents\Resources\Factory"; Flags: ignoreversion recursesubdirs
+
+[Code]
+var
+  FactoryPresetCopyFailed: Boolean;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Command, Source: String;
+  ResultCode: Integer;
+begin
+  if CurStep <> ssPostInstall then
+    Exit;
+
+  { Resolve Documents and write the presets as the user who started Setup. }
+  Source := ExpandConstant('{app}\RigLoom.vst3\Contents\Resources\Factory');
+  Command :=
+    '$ErrorActionPreference = ''Stop''; ' +
+    '$source = [IO.Directory]::GetCurrentDirectory(); ' +
+    '$documents = [Environment]::GetFolderPath(''MyDocuments'', ''DoNotVerify''); ' +
+    'if (-not [IO.Path]::IsPathRooted($documents)) { throw ''Documents is unavailable.'' }; ' +
+    '$factory = [IO.Path]::Combine($documents, ''RigLoom'', ''Presets'', ''Factory''); ' +
+    'foreach ($file in [IO.Directory]::EnumerateFiles($source, ''*.vspst'', ''AllDirectories'')) { ' +
+      '$target = [IO.Path]::Combine($factory, $file.Substring($source.Length + 1)); ' +
+      'if ([IO.File]::Exists($target)) { continue }; ' +
+      '[void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target)); ' +
+      '$temp = $target + ''.'' + [Guid]::NewGuid().ToString(''N'') + ''.tmp''; ' +
+      'try { ' +
+        '[IO.File]::Copy($file, $temp); ' +
+        'try { [IO.File]::Move($temp, $target) } ' +
+        'catch [IO.IOException] { if (-not [IO.File]::Exists($target)) { throw } } ' +
+      '} finally { [IO.File]::Delete($temp) } ' +
+    '}';
+  FactoryPresetCopyFailed := True;
+  if ExecAsOriginalUser(
+       ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+       '-NoLogo -NoProfile -NonInteractive -Command "' + Command + '"',
+       Source, SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  begin
+    FactoryPresetCopyFailed := ResultCode <> 0;
+    Log('Factory preset copy exited with code ' + IntToStr(ResultCode) + '.');
+  end
+  else
+    Log('Could not start the factory preset copy (Windows error ' + IntToStr(ResultCode) + ').');
+
+  if FactoryPresetCopyFailed and not WizardSilent then
+    SuppressibleMsgBox(
+      'Setup could not copy the factory presets to your Documents folder.' + #13#10#13#10 +
+      'The packaged copies are in:' + #13#10 + Source,
+      mbError, MB_OK, IDOK);
+end;
+
+function GetCustomSetupExitCode: Integer;
+begin
+  if FactoryPresetCopyFailed then
+    Result := 10
+  else
+    Result := 0;
+end;

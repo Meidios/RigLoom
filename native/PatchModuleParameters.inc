@@ -3,6 +3,7 @@
     {"|arpeggiator|","arpHold","Hold",0,1,BuiltinControl::toggle,0,"",true},
     {"|arpeggiator|","arpOffset","Offset",-48,48,BuiltinControl::integer,0,"",true},
     {"|arpeggiator|","arpGroove","Groove",0,3,BuiltinControl::integer,0,"",true,"Straight|Swing 8|Swing 16|Swing 32"},
+    {"|arpeggiator|","arpSwing","Swing",0,1,BuiltinControl::linear,.6,"%",true},
     {"|arpeggiator|","arpSync","Sync",0,1,BuiltinControl::toggle,1,"",true},
     {"|arpeggiator|","arpRate","Rate",0,20,BuiltinControl::integer,7,"",true,"1/128|1/64T|1/64|1/32T|1/32|1/16T|1/32D|1/16|1/8T|1/16D|1/8|1/4T|1/8D|1/4|1/2T|1/4D|1/2|1/1T|1/2D|1/1|2/1"},
     {"|arpeggiator|","arpTime","Free Rate",10,4000,BuiltinControl::logarithmic,125,"ms",true},

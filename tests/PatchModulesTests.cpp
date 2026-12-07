@@ -512,9 +512,42 @@ void verifyArpeggiator(const File& bundle) {
     require(fade.size()==8 && fade[2][3]==48 && fade[3][0]==710 && fade[3][3]==96 && fade[6][3]==48,
         "Velocity restarts at Note retrigger and reaches silence.");
     configure(object({{"arpSync",true},{"arpRate",7},{"arpGroove",2},{"arpGate",.03}}));
+    auto legacy=arp.snapshot("Fixed Swing");
+    auto* body=legacy->getChildByName("Patch");
+    auto oldPatch=JSON::parse(body->getAllSubText());
+    oldPatch["mods"][1].getDynamicObject()->removeProperty("arpSwing");
+    body->deleteAllChildElements();body->addTextElement(JSON::toString(oldPatch,true));
+    arp.restore(*legacy);
+    require((double)arp.patch()["mods"][1]["arpSwing"]==.6,"Older snapshots retain the original Swing amount.");
     auto groove=capture(12100,37,notes,run);
     require(groove.size()==5 && groove[1][0]==180 && groove[2][0]==7200 && groove[4][0]==12000,
         "Swing 16 preserves quarter-note time and three percent gate.");
+    for(int mode=1;mode<=3;++mode){
+        const int grid=24000>>mode;
+        for(double amount:{0.,.3,.6,1.}){
+            configure(object({{"arpSync",true},{"arpRate",13-3*mode},{"arpGroove",mode},{"arpSwing",amount}}));
+            const auto events=capture(2*grid+1,113,notes,run);
+            require(events.size()==5 && events[0][0]==0 && events[2][0]==grid+roundToInt(grid*amount/3.)
+                && events[4][0]==2*grid,"Swing moves the offbeat and preserves the pair length.");
+        }
+    }
+    configure(object({{"arpTime",125.},{"arpGroove",0},{"arpSwing",1.}}));
+    auto straight=capture(6001,71,notes,run);
+    require(straight.size()==3 && straight[2][0]==6000,"Straight ignores the stored Swing amount.");
+    configure(object({{"arpTime",125.},{"arpGroove",2},{"arpSwing",.75}}));
+    auto freeSwing=capture(7501,71,notes,run);
+    require(freeSwing.size()==3 && freeSwing[2][0]==7500,"Free timing uses the same Swing amount.");
+    configure(object({{"arpSync",true},{"arpRate",7},{"arpGroove",2},{"arpSwing",0.}}));
+    auto mapped=arp.patch().clone();
+    mapped.getDynamicObject()->setProperty("modRoutes",Array<var>{
+        object({{"from","keys"},{"fromPort",2},{"to","arp"},{"key","arpSwing"},{"depth",1.}})});
+    arp.editPatch(mapped);
+    MidiBuffer motion=notes;
+    motion.addEvent(MidiMessage::controllerEvent(3,1,127),0);
+    motion.addEvent(MidiMessage::controllerEvent(3,1,0),4000);
+    auto live=capture(24001,97,motion,run);
+    require(live.size()==9 && live[2][0]==8000 && live[4][0]==12000 && live[6][0]==18000 && live[8][0]==24000,
+        "Modwheel can change Swing mid-pair without shifting subsequent downbeats.");
     configure(object({{"arpRetrigger",2},{"arpInterval",0},{"arpRepeats",1}}));
     BlockPlayHead head;head.position.setIsPlaying(true);head.position.setBpm(100.);
     head.position.setPpqPosition(0.);
