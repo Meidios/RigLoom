@@ -143,8 +143,18 @@ function showCanvasMenu(e,box,items,title=null) {
 }
 function initGraphCommands() {
   const box=$('chain');
-  document.addEventListener('pointerdown',e=>{if(!graphMenu?.contains(e.target))closeGraphMenu();},true);
-  window.addEventListener('blur',()=>{closeGraphMenu();clearWireSource();updateWireHint();});
+  document.addEventListener('pointerdown',e=>{
+    if(!graphMenu||graphMenu.contains(e.target))return;
+    if(graphMenu.parameterWatch&&e.target.closest('.nodeEditorSlot')&&
+       e.target.closest('.patchNode')?.dataset.node===graphMenu.dataset.node)return;
+    if(!graphMenu.pickControl?.(e))closeGraphMenu();
+  },true);
+  document.addEventListener('click',e=>graphMenu?.pickControl?.(e),true);
+  window.addEventListener('blur',()=>{
+    // Native plug-in editors receive focus outside the WebView.
+    if(!graphMenu?.parameterWatch)closeGraphMenu();
+    clearWireSource();updateWireHint();
+  });
   document.addEventListener('keydown',e=>{
     if(e.defaultPrevented||e.isComposing)return;
     if(view!=='map'||document.querySelector('dialog[open]'))return;

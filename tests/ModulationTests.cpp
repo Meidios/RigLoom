@@ -19,6 +19,7 @@ void testHostedWindowSize(const File& module);
 std::unique_ptr<AudioPluginInstance> loadBouncePlugin(const File&,const String&);
 std::unique_ptr<AudioPluginInstance> loadBouncePlugin(const File&,const String&,bool instrument);
 void dispatchEditorTestFrame();
+void testParameterPicking(const std::shared_ptr<Slot>&);
 void verifyNativeEffectCard(AudioProcessor&,const String&);
 namespace {
 void expect(bool yes,const String& message) {if(!yes)throw std::runtime_error(message.toStdString());}
@@ -759,6 +760,7 @@ void mixers(){
     p.getDynamicObject()->setProperty("modRoutes",parse(R"([{"from":"osc","to":"sum","key":"mix","depth":0.75},
         {"from":"env","to":"sum","key":"mix","depth":-1},{"from":"sum","to":"fx","key":"id:gain","depth":0.5}])"));
     auto fx=std::make_shared<Slot>();fx->id="fx";fx->fx=std::make_unique<Gain>();
+    testParameterPicking(fx);
     Render r(p,48000,{fx});
     const double expected=.5*(Decibels::decibelsToGain(-6.)+.35+.125);
     for(auto v:r.audio(113,.5f,37))closeTo(v,expected,"parallel audio and modulation mixes");

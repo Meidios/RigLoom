@@ -2,6 +2,7 @@
 
 function createFilterPlot(host,current,write){
   host.classList.add('filterGraph');
+  host.mappingKey=()=> 'cutoffHz';
   const svg=document.createElementNS(svgNS,'svg');
   faceAttrs(svg,{viewBox:'0 0 270 90',role:'slider',tabindex:0,'aria-label':'Cutoff','aria-valuemin':20,'aria-valuemax':20000});
   host.title='Drag horizontally for Cutoff and vertically for Resonance. Use the arrow keys to fine-tune.';host.append(svg);

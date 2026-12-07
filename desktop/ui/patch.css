@@ -140,6 +140,9 @@
 .parameterChoices button{width:100%;text-align:left;min-height:26px;padding:3px 7px;gap:8px;justify-content:space-between}
 .parameterChoices button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.parameterChoices small,.parameterChoices p{font-size:11px;color:var(--muted)}
 .parameterChoices p{padding:5px}
+.parameterHint{color:var(--muted);font-size:11px;padding:0 3px}
+[data-theme] .graphMenu.parameterMenu .parameterChoices button.locatedParameter{background:var(--accent);color:#10161a;font-weight:600;opacity:1}
+.parameterChoices button.locatedParameter small{color:inherit}
 @media (max-width:495px){
   #nodePanels{width:30px;height:30px;min-height:30px;padding:0}
   #nodePanels>i{display:block}

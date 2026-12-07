@@ -1,5 +1,6 @@
 #include "Chain.h"
 #include "MixerInputs.h"
+#include "HostedParameterEdit.h"
 #include "PanelTargets.h"
 #include "VectorPad.h"
 #include <map>
@@ -1181,7 +1182,7 @@ static void applyControlValue(const Slots& nodes,var& model,var& c,double value,
         }else{
             auto* p=parameter(*nodes[i],key);require(p!=nullptr,"Mapped parameter is unavailable.");
             if(!modulation || !modulation->setBase(p,base)){
-                p->beginChangeGesture();p->setValueNotifyingHost((float)base);p->endChangeGesture();
+                writeHostedParameter(*p,(float)base);
             }
             if(!modulation)if(auto* bases=model["modBases"].getArray())
                 for(auto& v:*bases)if(v["node"].toString()==node && v["key"].toString()==key)v.getDynamicObject()->setProperty("value",base);
@@ -1670,6 +1671,6 @@ double Chain::previewTempo() const {const ScopedLock guard(lock);return plan->mo
 double Chain::parameterBase(AudioProcessorParameter* p){const ScopedLock guard(lock);return plan->modulation.baseOf(p);}
 void Chain::changeParameter(AudioProcessorParameter* p,double value){
     const ScopedLock guard(lock);
-    if(!plan->modulation.setBase(p,value)){p->beginChangeGesture();p->setValueNotifyingHost((float)value);p->endChangeGesture();}
+    if(!plan->modulation.setBase(p,value))writeHostedParameter(*p,(float)value);
 }
 }

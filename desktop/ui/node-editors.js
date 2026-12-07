@@ -370,6 +370,7 @@ async function syncCanvasEditors(poll){
         canvasQueued=true;
       }));
     }
+    if(result.parameterTouch)followParameterGesture(result.parameterTouch);
     if(result.dirty)modified();
     for(const id of result.changed??[]){
       const entry=frameCapture.get(id);
@@ -398,6 +399,7 @@ async function syncCanvasEditors(poll){
     }
     if(resized){mapRenderer?.update();panelRenderer?.update();runtimeMirrors?.update();scheduleCanvasEditors();updateEditorAction($('inspectorEditor'));}
     const id=result.activated;
+    if(id&&graphMenu?.parameterWatch&&graphMenu.dataset.node!==id)closeGraphMenu();
     if(id && (!mirrors||view==='map') && mapRenderer && nodePanelExpanded(id) && state.chain.some(n=>n.id===id) && (view!=='map'||nodeSelection.size!==1||!nodeSelection.has(id))){
       selectNodes([id],id);
       if(view!=='map')await activateView('map');else await renderParams();

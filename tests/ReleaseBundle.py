@@ -160,6 +160,64 @@ def check_parameter_reset(page):
     print("PASS double-click and Ctrl reset, factory defaults, number editing and both fader orientations")
 
 
+def check_parameter_picker(page):
+    page.evaluate("""async()=>{
+        const patch=await request('patch');
+        patch.mods=[{...modDefaults('filter'),id:'filter',cutoffHz:3456.7,resonance:.37},
+                    {...modDefaults('lfo'),id:'lfo'}];
+        const id=appendSurfacePreset(patch,surfacePresets.find(c=>c.key==='knob-vertical-uni'),{x:80,y:96});
+        state.patch=await request('editPatch',{patch});
+        renderPatch();await paintInspector();
+        const assert=(ok,msg)=>{if(!ok)throw Error(msg);};
+        const dial=document.querySelector('[data-node="filter"] [data-param="cutoffHz"]').closest('.modDial').querySelector('.faceInput');
+        const tap=()=>dial.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,cancelable:true,button:0,isPrimary:true}));
+        await chooseMappedParameter(id,'filter',300,300);
+        assert(!tap()&&document.activeElement.dataset.key==='cutoffHz','Locate clicked built-in dial');
+        assert(!state.patch.controls[0].maps.length&&modById('filter').cutoffHz===3456.7,'Locating should not bind or change the dial');
+        document.activeElement.click();await edits;
+        assert(state.patch.controls[0].maps[0].key==='cutoffHz','Explicit confirmation');
+        await chooseMappedParameter(id,'filter',300,300);tap();
+        assert(graphMenu.querySelector('.locatedParameter:disabled'),'Mapped row remains unavailable');
+        closeGraphMenu();
+        await chooseMappedParameter(null,'filter',300,300,'lfo');tap();
+        assert(document.activeElement.dataset.key==='cutoffHz','Modulation picker');
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+        assert(!graphMenu&&!state.patch.modRoutes?.length,'Escape cancels the mapping');
+
+        const previous=request,chain=state.chain;
+        let token;
+        try{
+            state.chain=[{id:'qa-plugin',name:'QA plug-in'}];
+            request=async(cmd,args)=>{
+                if(cmd!=='parameters')return previous(cmd,args);
+                token=args.parameterWatch;
+                return Array.from({length:2400},(_,i)=>({key:'id:'+i,name:'Gain '+(i%10)}));
+            };
+            await chooseMappedParameter(id,'qa-plugin',300,300);
+            const menu=graphMenu,search=menu.querySelector('input'),list=menu.querySelector('.parameterChoices');
+            assert(token&&list.querySelectorAll('[data-key]').length===80,'Initial page');
+            search.value='not found';search.dispatchEvent(new Event('input'));
+            window.dispatchEvent(new Event('blur'));
+            followParameterGesture({node:'unrelated',token,key:'id:2105'});
+            followParameterGesture({node:'qa-plugin',token:'previous',key:'id:2105'});
+            assert(graphMenu===menu&&!list.querySelector('.locatedParameter'),'Ignore other plug-ins and stale gestures');
+            const mockRequest=request;
+            request=async(cmd,args)=>cmd==='canvasEditorStatus'
+                ?{parameterTouch:{node:'qa-plugin',token,key:'id:2105'},sizes:{},floating:[],changed:[]}
+                :mockRequest(cmd,args);
+            await syncCanvasEditors(true);
+            const hit=list.querySelector('.locatedParameter'),r=hit.getBoundingClientRect(),box=list.getBoundingClientRect();
+            assert(hit.dataset.key==='id:2105'&&document.activeElement===hit&&r.top>=box.top&&r.bottom<=box.bottom&&
+                list.querySelectorAll('[data-key]').length<=80&&!search.value,'Reveal deep item by stable key');
+            followParameterGesture({node:'qa-plugin',token,key:'id:4'});
+            assert(document.activeElement.dataset.key==='id:4','Jump back to earlier parameters');
+            document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0}));
+            assert(!graphMenu,'Outside click dismisses picker');
+        }finally{request=previous;state.chain=chain;closeGraphMenu();}
+    }""")
+    print("PASS built-in and plug-in parameter location, 2400 rows, disabled mappings, confirmation and cancellation")
+
+
 def check_editor(browser, ui, command):
     page=browser.new_page(viewport={"width":1550,"height":1000})
     errors=[]
@@ -203,6 +261,8 @@ def check_editor(browser, ui, command):
             await edits;state.patch=await request('editPatch',{patch});
             resetGraph();resetSurfaceCanvas();view='map';renderPatch();await paintInspector();
         }""",initial)
+    reset()
+    check_parameter_picker(page)
     reset()
     check_parameter_reset(page)
     reset()

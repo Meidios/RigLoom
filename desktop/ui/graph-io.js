@@ -167,6 +167,10 @@ function showIoWire(box,edge){
   }
   card.append(action('Edit in Panel',()=>editIoItem(edge.controlId??edge.channel)),action('Disconnect',disconnect));
 }
+let parameterMenuSerial=0;
+function followParameterGesture({node,key,token}){
+  if(token&&graphMenu?.parameterWatch===token&&graphMenu.dataset.node===node)graphMenu.revealParameter(key);
+}
 async function chooseMappedParameter(channel,node,x,y,modSource=null,existing=null,parameterButton=null,fromPort=0){
   clearWireSource();updateWireHint();closeGraphMenu();
   const port=modSource?null:controlOutput(channel);
@@ -174,17 +178,63 @@ async function chooseMappedParameter(channel,node,x,y,modSource=null,existing=nu
   if(!c||!targetForControl(node))return;
   const session=state,menu=el('div','','graphMenu parameterMenu');graphMenu=menu;
   if(modSource)menu.dataset.modSource=modSource;else menu.dataset.channel=channel;
-  menu.dataset.node=node;
+  menu.dataset.node=node;menu.tabIndex=-1;
+  const plugin=!modById(node);
+  if(plugin)menu.parameterWatch=String(++parameterMenuSerial);
   menu.setAttribute('role','dialog');menu.setAttribute('aria-label','Select a Mapping Target');
   const title=el('strong',existing?nodeName(node,' - '):(modSource?sourcePortLabel(modSource,fromPort):port?.name??c.name)+' → '+nodeName(node)),search=el('input','','parameterSearch'),list=el('div','','parameterChoices');
   title.title=title.textContent;search.type='search';search.placeholder='Search parameters';search.setAttribute('aria-label','Search parameters');
-  list.append(el('p','Loading parameters…','meta'));menu.append(title,search,list);document.body.append(menu);
+  list.append(el('p','Loading parameters…','meta'));menu.append(title,search);
+  const hint=el('small',plugin?'Click or move a plug-in control to locate it.':'Click a control on the node to locate it.','parameterHint');
+  menu.append(hint);
+  if(plugin&&(!nodePanelExpanded(node)||floatingEditors.has(node)||nodeEditorSizes.get(node)?.error))
+    menu.append(action('Open Plugin Editor',()=>openFloatingEditor(node)));
+  menu.append(list);document.body.append(menu);
   function place(){
-    menu.style.left=bounded(x,4,innerWidth-menu.offsetWidth-4)+'px';
-    menu.style.top=bounded(y,4,innerHeight-menu.offsetHeight-4)+'px';scheduleCanvasEditors();
+    const target=$('chain').querySelector('.patchNode[data-node="'+CSS.escape(node)+'"]')?.getBoundingClientRect();
+    const w=menu.offsetWidth,h=menu.offsetHeight;
+    let left=bounded(x,4,innerWidth-w-4),top=bounded(y,4,innerHeight-h-4);
+    if(target&&left<target.right&&left+w>target.left&&top<target.bottom&&top+h>target.top){
+      if(target.right+w+12<=innerWidth)left=target.right+8;
+      else if(target.left>=w+12)left=target.left-w-8;
+      else if(target.bottom+h+12<=innerHeight)top=target.bottom+8;
+      else if(target.top>=h+12)top=target.top-h-8;
+    }
+    menu.style.left=left+'px';menu.style.top=top+'px';scheduleCanvasEditors();
   }
   const valid=()=>menu===graphMenu&&session===state;
-  let all=[],limit=80;
+  let all=[],start=0,limit=80,pendingKey,loaded=false;
+  const normalHint=hint.textContent;
+  const matchesQuery=p=>(p.name+' '+p.key).toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase());
+  menu.revealParameter=key=>{
+    if(!valid())return;
+    if(!loaded){pendingKey=key;return;}
+    const index=all.findIndex(p=>p.key===key);
+    const previous=list.querySelector('.locatedParameter');
+    if(previous?.dataset.key===key&&(previous.disabled||previous===document.activeElement))return;
+    previous?.classList.remove('locatedParameter');
+    if(index<0){hint.textContent='This control is not available for mapping.';return;}
+    hint.textContent=normalHint;
+    if(!matchesQuery(all[index]))search.value='';
+    const row=search.value.trim()?all.filter(matchesQuery).findIndex(p=>p.key===key):index;
+    if(row<start||row>=limit){start=Math.max(0,row-40);limit=start+80;}
+    fill();
+    const button=list.querySelector('button[data-key="'+CSS.escape(key)+'"]');
+    button.classList.add('locatedParameter');
+    if(!button.disabled)button.focus({preventScroll:true});
+    else{hint.textContent='This parameter is already mapped.';menu.focus({preventScroll:true});}
+    list.scrollTop=button.getBoundingClientRect().top-list.getBoundingClientRect().top+list.scrollTop
+      -(list.clientHeight-button.offsetHeight)/2;
+  };
+  if(!plugin)menu.pickControl=e=>{
+    if(e.button!==0||e.target.closest('.patchNode')?.dataset.node!==node||!e.target.closest('.modPanel'))return false;
+    const control=e.composedPath().find(el=>el.mappingKey);
+    const key=control?.mappingKey()??e.target.closest('[data-param]')?.dataset.param;
+    if(!key)return false;
+    e.preventDefault();e.stopImmediatePropagation();
+    if(e.type==='pointerdown'||!e.detail)menu.revealParameter(key);
+    return true;
+  };
   const samePort=r=>r.from===modSource&&r.to===node&&(r.fromPort??0)===fromPort;
   const used=new Set(modSource?(state.patch.modRoutes??[]).filter(samePort).map(r=>r.key)
     :c.maps.filter(m=>m.node===node).map(m=>m.key));
@@ -219,21 +269,28 @@ async function chooseMappedParameter(channel,node,x,y,modSource=null,existing=nu
     });
   }
   function fill(){
-    const query=search.value.trim().toLocaleLowerCase(),matches=all.filter(p=>(p.name+' '+p.key).toLocaleLowerCase().includes(query));
+    const query=search.value.trim(),matches=all.filter(matchesQuery);
     list.replaceChildren();
-    for(const p of matches.slice(0,limit)){
+    if(start)list.append(action('Show Previous Parameters',()=>{
+      start=Math.max(0,start-80);fill();list.querySelector('button[data-key]')?.focus();
+    }));
+    for(const p of matches.slice(start,limit)){
       const b=action('',()=>bind(p));b.dataset.key=p.key;b.disabled=used.has(p.key);
       b.append(el('span',p.name||p.key));b.title=p.name+' · '+p.key;
       if(b.disabled)b.append(el('small','Mapped'));
       list.append(b);
     }
     if(matches.length>limit)list.append(action('Show More Parameters',()=>{
-      const at=limit;limit+=80;fill();list.children[at]?.focus();
+      const at=limit-start;limit+=80;fill();list.querySelectorAll('button[data-key]')[at]?.focus();
     }));
     if(!matches.length)list.append(el('p',query?'No matching parameters':'This node has no mappable parameters','meta'));
     place();
   }
-  search.oninput=()=>{limit=80;list.scrollTop=0;fill();};
+  search.oninput=()=>{hint.textContent=normalHint;start=0;limit=80;list.scrollTop=0;fill();};
+  list.onfocusin=e=>{
+    const previous=list.querySelector('.locatedParameter');
+    if(previous&&e.target!==previous)previous.classList.remove('locatedParameter');
+  };
   menu.onkeydown=e=>{
     if(e.isComposing)return;
     if(e.key==='Escape'){e.preventDefault();e.stopPropagation();dismiss();return;}
@@ -243,8 +300,16 @@ async function chooseMappedParameter(channel,node,x,y,modSource=null,existing=nu
       e.preventDefault();buttons[e.key==='ArrowDown'?Math.min(i+1,buttons.length-1):Math.max(0,i-1)]?.focus();
     }else if(e.key==='Enter'&&e.target===search){e.preventDefault();buttons[0]?.click();}
   };
-  menu.onfocusout=e=>{if(e.relatedTarget && !menu.contains(e.relatedTarget) && valid())closeGraphMenu();};
+  menu.onfocusout=e=>{
+    if(e.relatedTarget&&!menu.contains(e.relatedTarget)&&valid()&&
+       !(plugin&&e.relatedTarget.closest?.('.patchNode')?.dataset.node===node))closeGraphMenu();
+  };
   place();search.focus({preventScroll:true});
-  try{all=await destinationParameters(node,!!modSource);if(modSource)all=all.filter(p=>p.automatable!==false);if(valid())fill();}
+  try{
+    all=await destinationParameters(node,!!modSource,menu.parameterWatch);
+    if(modSource)all=all.filter(p=>p.automatable!==false);
+    loaded=true;
+    if(valid()){fill();if(pendingKey)menu.revealParameter(pendingKey);}
+  }
   catch(error){if(valid()){list.replaceChildren(el('p',error.message,'meta'));place();}}
 }

@@ -448,13 +448,13 @@ function builtinParameters(mod){
     return items?items.map((_,i)=>({...spec,key:spec.key+(i+1),name:spec.name+' '+(i+1),element:i})):spec;
   });
 }
-function destinationParameters(id,modulation=false){
+function destinationParameters(id,modulation=false,parameterWatch){
   const mod=modById(id);
   if(mod){
     const params=builtinParameters(mod);
     return Promise.resolve(modulation&&!acceptsParameterModulation(mod.kind)?[]:params);
   }
-  return request('parameters',{index:state.chain.findIndex(s=>s.id===id)});
+  return request('parameters',{index:state.chain.findIndex(s=>s.id===id),parameterWatch});
 }
 function existingModEditor(parent,id){
   const card=el('div','','configCard');card.dataset.mapping='';parent.append(card);

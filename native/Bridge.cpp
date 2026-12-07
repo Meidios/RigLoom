@@ -321,6 +321,8 @@ public:
                 result.getDynamicObject()->setProperty("patchModules",patchModuleCatalog());
                 return result;
             }
+            if(request.hasProperty("parameterWatch"))
+                canvasEditors.watchParameter(chain.at(index).id,request["parameterWatch"].toString());
             Array<var> values;
             auto& params = chain.at(index).fx->getParameters();
             for (int i = 0; i < params.size(); ++i) {

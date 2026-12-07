@@ -55,6 +55,7 @@ function createBandSplitPanel(toolbar,body,id,port){
   function createCrossover(i){
     const label='Crossover '+(i+1);
     const handle=el('button','','bandHandle'),caption=el('span','','bandHz'),field=el('input');
+    handle.mappingKey=field.mappingKey=()=> 'cut'+(i+1);
     handle.type='button';handle.setAttribute('role','slider');handle.setAttribute('aria-label',label);
     handle.setAttribute('aria-orientation','horizontal');handle.append(caption);plot.append(handle);
     field.type='number';field.step='any';field.dataset.cut=i;field.setAttribute('aria-label',label+' (Hz)');

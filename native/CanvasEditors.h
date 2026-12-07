@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Chain.h"
+#include "HostedParameterEdit.h"
 #include "EditorTransportKeys.h"
 #include <windows.h>
 #include <commctrl.h>
@@ -16,14 +17,34 @@ public:
     explicit EditorState(std::shared_ptr<Slot> s) : slot(std::move(s)), processor(*slot->fx) {processor.addListener(this);}
     ~EditorState() override {processor.removeListener(this);}
     bool takeChange(){return changed.exchange(false);}
+    String takeParameterGesture(){
+        const auto index=gesture.exchange(-1);
+        return isPositiveAndBelow(index,processor.getParameters().size())?Chain::parameterKey(*slot,index):String{};
+    }
 private:
-    void audioProcessorParameterChanged(AudioProcessor*,int,float) override {changed=true;}
+    // A begin gesture identifies the control even if its value has not moved.
+    // Value callbacks alone also arrive from automation and modulation.
+    void audioProcessorParameterChangeGestureBegin(AudioProcessor*,int index) override {
+        if(!writingHostedParameter)gesture.store(index);
+    }
+    void audioProcessorParameterChanged(AudioProcessor*,int index,float) override {
+        changed=true;
+        // Some editors only send values. Accept those only during a local pointer edit.
+        if(writingHostedParameter || GetCurrentThreadId()!=editorThread || !inputWindow
+           || gesture.load()>=0 || !(GetKeyState(VK_LBUTTON)&0x8000))return;
+        auto hwnd=GetCapture();
+        if(!hwnd)hwnd=GetFocus();
+        if(hwnd && (hwnd==inputWindow || IsChild(inputWindow,hwnd)))gesture.store(index);
+    }
     void audioProcessorChanged(AudioProcessor*,const ChangeDetails& d) override {
         if(d.programChanged || d.nonParameterStateChanged || d.parameterInfoChanged)changed=true;
     }
     std::shared_ptr<Slot> slot;
     std::atomic_bool changed{false};
+    std::atomic<int> gesture{-1};
+    const DWORD editorThread=GetCurrentThreadId();
 protected:
+    HWND inputWindow=nullptr;
     AudioProcessor& processor;
 };
 
@@ -37,6 +58,7 @@ public:
         setContentOwned(editor,true);
         setResizable(editor->isResizable(),false);
         addToDesktop();
+        inputWindow=static_cast<HWND>(getWindowHandle());
     }
     ~EffectWindow() override {
         EditorTransportKeys::unbind(static_cast<HWND>(getWindowHandle()));
@@ -104,6 +126,7 @@ public:
         host=CreateWindowExW(0,L"STATIC",L"Snapshot node editor",WS_CHILD|WS_CLIPCHILDREN|WS_CLIPSIBLINGS|SS_NOTIFY,
                              0,0,1,1,parent,nullptr,GetModuleHandleW(nullptr),nullptr);
         require(host!=nullptr,"Cannot attach the editor to the canvas.");
+        inputWindow=host;
         SetWindowSubclass(host,windowProc,1,reinterpret_cast<DWORD_PTR>(this));
         if (processor.hasEditor()) editor.reset(processor.createEditorIfNeeded());
         if (!editor) {
@@ -370,8 +393,14 @@ private:
 };
 
 class CanvasEditors : private AsyncUpdater {
+    String watchedNode,watchToken;
 public:
     ~CanvasEditors() override {cancelPendingUpdate();}
+    void watchParameter(const String& id,const String& token){
+        watchedNode=id;watchToken=token;
+        if(auto it=panels.find(id);it!=panels.end())it->second->takeParameterGesture();
+        if(auto it=windows.find(id);it!=windows.end())it->second->takeParameterGesture();
+    }
     String nodeForWindow(HWND hwnd) const {
         for(const auto& [id,panel]:panels)if(panel->contains(hwnd))return id;
         return {};
@@ -398,7 +427,7 @@ public:
         it->second->present();
     }
     void erase(const String& id){windows.erase(id);panels.erase(id);errors.erase(id);}
-    void clear(){windows.clear();panels.clear();errors.clear();transportKeys.clear();}
+    void clear(){watchedNode.clear();watchToken.clear();windows.clear();panels.clear();errors.clear();transportKeys.clear();}
     var floatingIds() const {
         Array<var> ids;
         for(const auto& entry:windows)ids.add(entry.first);
@@ -406,14 +435,21 @@ public:
     }
     var status() {
         auto sizes=object({});Array<var> changed;String activated;
+        var touch;
+        const auto collect=[&](const String& id,EditorState& editor){
+            if(editor.takeChange())changed.add(id);
+            if(id!=watchedNode)return;
+            const auto key=editor.takeParameterGesture();
+            if(key.isNotEmpty())touch=object({{"node",id},{"key",key},{"token",watchToken}});
+        };
         for(auto& [id,panel]:panels){
             sizes.getDynamicObject()->setProperty(id,panel->size());
-            if(panel->takeChange())changed.add(id);
+            collect(id,*panel);
             if(panel->takeActivation())activated=id;
         }
         for(const auto& [id,error]:errors)sizes.getDynamicObject()->setProperty(id,object({{"error",error}}));
-        for(auto& [id,window]:windows)if(window->takeChange())changed.add(id);
-        return object({{"sizes",sizes},{"changed",changed},{"activated",activated},{"floating",floatingIds()}});
+        for(auto& [id,window]:windows)collect(id,*window);
+        return object({{"sizes",sizes},{"changed",changed},{"activated",activated},{"floating",floatingIds()},{"parameterTouch",touch}});
     }
     var sync(Chain& chain,const var& request,HWND parent,HWND transportWindow=nullptr){
         if(!(bool)request["enabled"]){auto result=status();panels.clear();errors.clear();return result;}

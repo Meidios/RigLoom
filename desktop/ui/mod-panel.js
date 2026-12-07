@@ -405,6 +405,7 @@ function createModPanel(initial,port,mirrored=false){
     const fader=dial==='fader';
     const wrap=el('div','',fader?'nodeFader':dial?'modDial':'modNumber'),caption=el('span',label,'modCaption');
     const entry=el('label','','modValue'),input=el('input');input.type='number';input.step=step;input.min=min;input.max=max;input.dataset.param=key;
+    wrap.mappingKey=()=>kind==='eq'?eqParameterKey(activeBand(current())?.id,key):key;
     const accessible=label+(unit?' ('+unit+')':'');input.setAttribute('aria-label',accessible);wrap.title=hint??accessible;
     const suffix=unit?el('span',unit):null;
     entry.append(input);if(suffix)entry.append(suffix);wrap.append(caption);parent.append(wrap);
@@ -731,7 +732,7 @@ function createModPanel(initial,port,mirrored=false){
     const modes=el('div','','filterModes');modes.setAttribute('role','group');modes.setAttribute('aria-label','Mode');options.append(modes);
     for(const [mode,label] of [['lp','LP · Low-pass'],['bp','BP · Band-pass'],['hp','HP · High-pass'],
       ['ap','AP · All-pass'],['notch','Notch · Band-stop']]){
-      const b=button(label,'filter-'+mode,()=>save('mode',mode,b));b.dataset.mode=mode;
+      const b=button(label,'filter-'+mode,()=>save('mode',mode,b));b.dataset.mode=mode;b.dataset.param='mode';
       bindParameterReset(b,()=>save('mode','lp',b));modes.append(b);
       updates.push(m=>b.setAttribute('aria-pressed',String((m.mode??'lp')===mode)));
     }

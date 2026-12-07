@@ -98,6 +98,7 @@ function createPhaseDispersionPlot(host,current,write){
     moveCurve(points,!!model.bypass);
   }
   const setHz=hz=>write(bounded(hz,min,max),svg);
+  svg.mappingKey=()=> 'dispersionHz';
   bindParameterReset(svg,()=>setHz(initial));
   svg.onpointerdown=e=>{
     if(!current()||!e.isPrimary||e.button!==0)return;

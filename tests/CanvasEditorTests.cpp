@@ -4,6 +4,19 @@
 
 using namespace vstools;
 
+void testParameterPicking(const std::shared_ptr<Slot>& slot){
+    EditorState editor(slot);
+    auto* p=slot->fx->getParameters()[0];
+    const auto initial=p->getValue();
+    p->setValueNotifyingHost(.6f);
+    require(editor.takeChange() && editor.takeParameterGesture().isEmpty(),"Automation cannot select a mapping target");
+    writeHostedParameter(*p,initial);
+    require(editor.takeParameterGesture().isEmpty(),"Controller writes cannot select a parameter");
+    p->beginChangeGesture();p->endChangeGesture();
+    require(editor.takeParameterGesture()=="id:gain","Gesture without a value change identifies the hosted parameter");
+    require(editor.takeParameterGesture().isEmpty(),"Consume the parameter gesture once");
+}
+
 void dispatchEditorTestFrame(){
     MSG msg;
     while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}
