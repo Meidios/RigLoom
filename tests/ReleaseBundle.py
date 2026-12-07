@@ -234,6 +234,9 @@ def check_button_readouts(page):
         const check=(ok,msg)=>{if(!ok)throw Error(msg);};
         await select(toggle);
         check(show().checked&&card(toggle).querySelector('output').textContent==='Off','Default toggle readout');
+        const hasWell=output=>getComputedStyle(output).backgroundColor!=='rgba(0, 0, 0, 0)'&&
+            parseFloat(getComputedStyle(output).borderRadius)>0;
+        check(hasWell(card(toggle).querySelector('output')),'Toggle readout has a rounded background');
         const current=$('editValue');
         current.value='on';current.dispatchEvent(new Event('change'));await edits;
         check(card(toggle).querySelector('output').textContent==='On'&&panelItem(state.patch,toggle).value===83,'On uses custom endpoint');
@@ -248,7 +251,7 @@ def check_button_readouts(page):
         }
         await select(bank);
         show().click();await edits;
-        check(card(bank).querySelectorAll('output').length===1,'Group visibility is per button');
+        check(card(bank).querySelectorAll('output').length===1&&hasWell(card(bank).querySelector('output')),'Group visibility is per button');
         const xml=await request('snapshot',{name:'Button labels'});
         await request('restore',{xml});state.patch=await request('patch');await select(toggle);
         check(!show().checked&&!card(toggle).querySelector('output')&&$('editValue').value==='on','Recall hidden toggle');

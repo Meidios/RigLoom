@@ -935,7 +935,8 @@ public:
         art.surfaceCard(g,getLocalBounds().toFloat());
         auto area=getLocalBounds().reduced(9,6);
         if(title.isVisible())area.removeFromTop(23);
-        auto unit=area.removeFromBottom(16); unit.removeFromRight(5);
+        auto unit=area.removeFromBottom(16);
+        art.readoutBackground(g,unit.toFloat());unit.removeFromRight(5);
         g.setColour(muted); g.setFont(art.fonts->font(11));
         const auto scale=kind=="oscilloscope"?"L / R · 20 ms":kind=="spectrum"?"Hz · dBFS":kind=="correlation"?"L/R · 300 ms":peak?"dBFS":"LUFS";
         g.drawText((connected?String():String::fromUTF8("Disconnected · "))+String::fromUTF8(scale),unit,Justification::centredRight);
@@ -956,6 +957,7 @@ public:
             g.setColour(muted);g.drawVerticalLine(roundToInt(rail.getCentreX()),rail.getY(),rail.getBottom());
             g.setFont(art.fonts->font(10));g.drawText(String::fromUTF8("−1"),ticks,Justification::centredLeft);
             g.drawText("0",ticks,Justification::centred);g.drawText("+1",ticks,Justification::centredRight);
+            art.readoutBackground(g,text.toFloat());
             g.setColour(ink);g.setFont(art.fonts->font(13));
             g.drawText(valid?panelDecimal((double)values[0]):String::fromUTF8("—"),text,Justification::centred);
             return;
@@ -985,6 +987,8 @@ public:
             const bool valid=!values[i].isVoid(); const double db=valid?(double)values[i]:-INFINITY;
             g.setColour(muted); g.setFont(art.fonts->font(fontSize));
             g.drawText(rows[i]=="mono"?"Mono":rows[i].toUpperCase(),channel,vertical?Justification::centred:Justification::centredLeft);
+            art.readoutBackground(g,readout.withSizeKeepingCentre(readout.getWidth(),jmin(readout.getHeight(),fontSize+3.f)));
+            if(!vertical)readout.removeFromRight(4.f);
             g.setColour(ink);
             g.drawText(art.fonts->tabular(valid?String(db,1):String::fromUTF8(connected?"−∞":"—")),readout,vertical?Justification::centred:Justification::centredRight);
             if (sculpted) {
@@ -1112,7 +1116,7 @@ public:
         setWantsKeyboardFocus(true);
         for(int i=0;i<2;++i){
             auto& field=fields[i];field.setFont(art.fonts->font(12));field.setJustificationType(Justification::centred);
-            field.setColour(Label::textColourId,art.colour("ink"));field.setColour(Label::backgroundColourId,art.colour("canvas"));
+            field.setColour(Label::textColourId,art.colour("ink"));field.setColour(Label::backgroundColourId,Colours::transparentBlack);
             field.setEditable(false,true);field.setTitle(name+(i?" Y":" X"));
             field.onTextChange=[this,i]{
                 const auto text=fields[i].getText().trim();auto v=panelTenth(text.getDoubleValue());
@@ -1145,6 +1149,7 @@ public:
     }
     void paint(Graphics& g) override {
         art.surfaceCard(g,getLocalBounds().toFloat());
+        for(auto& field:fields)art.readoutBackground(g,field.getBounds().toFloat());
         if(art.theme.hasProperty("surfaceBase"))art.well(g,grid,4.f);
         else {g.setColour(art.colour("canvas"));g.fillRoundedRectangle(grid,4.f);}
         const auto inner=plot();
@@ -1559,6 +1564,7 @@ public:
         if(scanner){drawScanner(g,box);return;}
         auto inner=scope.reduced(11,0); inner.removeFromTop(9);
         auto reading=scope.reduced(9,3).removeFromBottom(15);
+        art.readoutBackground(g,reading.toFloat().expanded(3.f,0.f));
         const auto wave=inner.removeFromTop(jlimit(0,38,scope.getHeight()-29));
         if(macroStatus.isObject()){
             auto rows=wave;

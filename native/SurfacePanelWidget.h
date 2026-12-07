@@ -84,8 +84,14 @@ public:
     }
     void paint(Graphics& g) override {
         art.surfaceCard(g,getLocalBounds().toFloat());
+        if(kind=="parameterReadout" || kind=="snapshotMorph"){
+            auto area=value.getBounds();
+            if(kind=="parameterReadout" && base.getText().isNotEmpty())area=area.getUnion(base.getBounds());
+            art.readoutBackground(g,area.toFloat());
+        }
         if(kind!="modulationScope")return;
         auto area=body().toFloat();auto labels=area.removeFromBottom(13.f);
+        art.readoutBackground(g,labels);labels=labels.reduced(4.f,0.f);
         if(art.theme.hasProperty("surfaceBase"))art.well(g,area,4.f);
         else{g.setColour(art.colour("canvas"));g.fillRoundedRectangle(area,4.f);g.setColour(art.colour("edge"));g.drawRoundedRectangle(area,4.f,1.f);}
         area=area.reduced(2.f);

@@ -55,6 +55,11 @@ public:
     Colour colour(const char* token) const {
         return Colour::fromString("ff" + theme[token].toString().substring(1));
     }
+    void readoutBackground(Graphics& g, Rectangle<float> area) const {
+        if(area.isEmpty())return;
+        g.setColour(colour("pressed"));
+        g.fillRoundedRectangle(area,jmin(4.f,area.getHeight()*.25f));
+    }
     void styleLabel(Label& label, float size, Colour ink, bool semibold = false) const {
         label.setFont(fonts->font(size, semibold));
         label.setJustificationType(Justification::centredLeft);
@@ -173,7 +178,10 @@ public:
         return label;
     }
     void drawLabel(Graphics& g, Label& label) override {
-        // Only numeric readout labels use this look and feel.
+        // The background follows the label, including visibility and channel layout.
+        const auto area=label.getLocalBounds().toFloat();
+        const auto inset=jlimit(0.f,8.f,(area.getWidth()-68.f)*.5f);
+        if(label.getText().isNotEmpty())readoutBackground(g,area.reduced(inset,0.f));
         if (label.isBeingEdited()) { LookAndFeel_V4::drawLabel(g,label); return; }
         g.setColour(label.findColour(Label::textColourId));
         g.setFont(label.getFont());
