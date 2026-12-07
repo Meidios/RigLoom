@@ -50,8 +50,9 @@ $resources = Join-Path $stage 'RigLoom.vst3/Contents/Resources'
 Copy-Item -LiteralPath "$root/licenses", "$root/dist/Factory" -Destination $resources -Recurse -Force
 if (Test-Path -LiteralPath $destination) {
     $previous = Join-Path $root ('dist/.previous-' + [guid]::NewGuid().ToString('N'))
+    # Cloud-synced directories can carry a non-link reparse tag. Reject redirects only.
     if ((Resolve-Path -LiteralPath $destination).Path -ne [IO.Path]::GetFullPath("$root/dist/RigLoom.vst3") -or
-        ((Get-Item -LiteralPath $destination).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        (Get-Item -LiteralPath $destination).LinkType) {
         throw 'Unexpected bundle destination.'
     }
     Move-Item -LiteralPath $destination -Destination $previous
