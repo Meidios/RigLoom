@@ -32,7 +32,15 @@ function newPanelBounds(c,patch,point,box,source){
   let width=144,height=144;
   if(c.type==='slider'){const vertical=c.orientation==='vertical';width=vertical?112:208;height=vertical?192:112;}
   if(c.type==='vector'){width=192;height=216;}
-  if(c.type==='sharingan'){width=320;height=['filter','delay','reverb','eq','saturator'].includes(modById(source,patch)?.kind)?376:288;}
+  if(c.type==='sharingan'){
+    const kind=modById(source,patch)?.kind;
+    if(kind==='sampler'){width=336;height=608;}
+    else if(kind==='ott'){width=352;height=432;}
+    else if(kind==='loom'){width=768;height=512;}
+    else if(kind==='strata'){width=592;height=432;}
+    else if(kind==='scanner8'){width=320;height=352;}
+    else{width=320;height=['filter','delay','reverb','eq','saturator'].includes(kind)?376:288;}
+  }
   if(c.type==='text'){width=c.kind==='label'?176:240;height=c.kind==='label'?32:104;}
   if(c.type==='button'){width=128;height=112;}
   if(c.type==='panelWidget'){({width,height}=panelWidgetTypes[c.kind]);}

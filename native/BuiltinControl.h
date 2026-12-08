@@ -5,6 +5,10 @@
 #include "OscillatorPitch.h"
 
 namespace vstools {
+inline bool isBuiltinRootParameter(std::string_view key){
+    return key=="rootNote" || key=="stringRoot" || key=="wakeRoot" || key=="strataRoot";
+}
+
 inline bool isLegacyWavetablePositionLabel(const juce::String& label){
     return label=="Wavetable Position" || label==juce::String::fromUTF8("波表位置");
 }
@@ -124,7 +128,7 @@ struct BuiltinControl {
 };
 inline constexpr BuiltinControl builtinControls[]={
     {"|wavetable|","index","Position"},
-    {"|scanner|","scan","Scan"},
+    {"|scanner|scanner8|","scan","Scan"},
     {"|imageScanner|","imageRateX","X Rate",0,2000,BuiltinControl::logarithmic,1.,"Hz",true},
     {"|imageScanner|","imageRateY","Y Rate",0,2000,BuiltinControl::logarithmic,.2,"Hz",true},
     {"|imageScanner|","imageColorMix","Color Mix",0,1,BuiltinControl::linear,.5,"%",true},
@@ -178,7 +182,7 @@ inline constexpr BuiltinControl builtinControls[]={
     {"|osc|","outputDb","Output",-60,0},
     {"|macroOscillator|","macroModel","Model",0,23,BuiltinControl::integer},
     {"|macroOscillator|","macroTune","Frequency",-48,48},
-    {"|macroOscillator|","rootNote","Root Note",0,120,BuiltinControl::integer},
+    {"|macroOscillator|","rootNote","Root",0,120,BuiltinControl::integer},
     {"|macroOscillator|","harmonics","Harmonics"},
     {"|macroOscillator|","timbre","Timbre"},
     {"|macroOscillator|","morph","Morph"},
@@ -194,7 +198,7 @@ inline constexpr BuiltinControl builtinControls[]={
     {"|operatorFm|","operatorTune","Tune",-12,12},
     {"|operatorFm|","brightness","Brightness",-1,1},
     {"|operatorFm|","feedbackOffset","Feedback",-7,7,BuiltinControl::integer},
-    {"|operatorFm|","rootNote","Root Note",0,127,BuiltinControl::integer},
+    {"|operatorFm|","rootNote","Root",0,127,BuiltinControl::integer},
     {"|operatorFm|","triggerVelocity","Trigger Velocity"},
     {"|operatorFm|","outputDb","Output",-60,0},
     {"|filter|","cutoffHz","Cutoff",20,20000,BuiltinControl::logarithmic},

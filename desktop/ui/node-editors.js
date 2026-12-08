@@ -18,6 +18,7 @@ const nodeEditorSizes=new Map();
 const editorDrafts=new Map();
 let canvasFrame=0,canvasBusy=false,canvasQueued=false,nativePanels=false,lastCanvasLayout='';
 let requestedEditorIds=[];
+let editorViewportRevision=0;
 let floatingEditors=new Set();
 let dropPreviews=new Map();
 let canvasMotion=null;
@@ -57,7 +58,7 @@ async function parkCanvasEditors(motion){
   await syncCanvasEditors(false);
 }
 function moveCanvasWithEditors(change=()=>{}){
-  if(document.hidden||!mapRenderer||!hasExpandedEditors())return change();
+  if(document.hidden||(!hasPluginMirrors()&&(!mapRenderer||!hasExpandedEditors())))return change();
   if(!canvasMotion){
     const motion=canvasMotion={};
     if(requestedEditorIds.length||canvasBusy){
@@ -77,6 +78,11 @@ function moveCanvasWithEditors(change=()=>{}){
   return motion.ready?motion.ready.then(apply,error=>{
     if(canvasMotion===motion){cancelCanvasMotion();scheduleCanvasEditors();notice(error.message,true);}
   }):apply();
+}
+function editorViewportResized(revision){
+  editorViewportRevision=revision;
+  lastCanvasLayout='';
+  moveCanvasWithEditors();
 }
 
 function clearDropPreviews(){
@@ -140,8 +146,10 @@ function updateNodeEditor(node,id){
   if(!expanded){slot?.remove();node.querySelector('.editorEdges')?.remove();return;}
   if(!slot){
     slot=el('div','','nodeEditorSlot');slot.setAttribute('role','group');
-    slot.append(el('div','','nativeEditorBounds'));node.append(slot);
-    slot.addEventListener('scroll',scheduleCanvasEditors,{passive:true});
+    const face=el('div','','nativeEditorBounds');
+    const open=button('Open Native Plugin Window','plugin-panel',()=>openFloatingEditor(id));
+    open.classList.add('openNativeEditor');face.append(open);
+    slot.append(face);node.append(slot);
     const edges=el('div','','editorEdges');
     for(const edge of ['n','e','s','w','ne','nw','se','sw']){
       const grip=el('span','','resizeGrip');grip.dataset.edge=edge;grip.title='Drag to scale the plugin editor';
@@ -150,37 +158,18 @@ function updateNodeEditor(node,id){
     node.append(edges);
   }
   const size=nodeEditorSizes.get(id);
-  const scale=editorScale(id),zoom=canvasViews.map.scale;
-  const wantedWidth=(size?.baseWidth??224)*scale,wantedHeight=(size?.baseHeight??96)*scale;
-  const measured=size?.width>0 && Math.abs(size.reportScale-scale*zoom)<0.0001;
-  const liveWidth=measured?size.width/zoom:wantedWidth,liveHeight=measured?size.height/zoom:wantedHeight;
-  // A vendor may clamp either the node scale or the canvas zoom to its native minimum.
-  // Native outlines and DPI rounding can add a few pixels to an otherwise scalable view.
-  const oversize=measured&&(liveWidth-wantedWidth>Math.max(6/zoom,wantedWidth*.02)||
-    liveHeight-wantedHeight>Math.max(6/zoom,wantedHeight*.02));
-  const width=oversize?Math.min(liveWidth,wantedWidth):liveWidth,height=oversize?Math.min(liveHeight,wantedHeight):liveHeight;
+  const scale=editorScale(id);
+  const width=(size?.baseWidth??224)*scale,height=(size?.baseHeight??96)*scale;
   node.style.setProperty('--editorWidth',width+'px');node.style.setProperty('--editorHeight',height+'px');
   slot.setAttribute('aria-label',nodeName(id)+(size?.generic?' · Generic Editor':' · Plugin Editor'));
-  const message=floatingEditors.has(id)?'Open in a separate window':size?.error?'Plugin editor unavailable. View parameters in the inspector.':'';
   const content=slot.firstElementChild;
-  if(content.textContent!==message)content.textContent=message;
-  const overflow=oversize&&!message;
   const frame=editorFrames.get(id);
-  const overview=!!(overflow&&frame&&!slot.classList.contains('nativeDetail'));
-  if(!overflow)slot.classList.remove('nativeDetail');
-  slot.classList.toggle('fixedEditor',!!overflow&&!overview);
-  slot.classList.toggle('scaledOverview',overview);
-  content.style.width=(overflow&&!overview?liveWidth:width)+'px';content.style.height=(overflow&&!overview?liveHeight:height)+'px';
+  const overview=size?.routingMode!=='live'||floatingEditors.has(id);
+  slot.classList.toggle('editorOverview',overview);
+  slot.classList.toggle('hasEditorFrame',!!frame);
+  content.firstElementChild.hidden=!overview;
   if(content.editorFrame!==frame){content.editorFrame=frame;content.style.backgroundImage=frame??'';}
-  if(overview){
-    content.tabIndex=0;content.setAttribute('role','button');
-    content.setAttribute('aria-label','Edit fixed-size plugin at native resolution');
-  }else{content.removeAttribute('tabindex');content.removeAttribute('role');content.removeAttribute('aria-label');}
-  const detail=()=>{if(!slot.classList.contains('scaledOverview'))return;
-    slot.classList.add('nativeDetail');updateNodeEditor(node,id);scheduleCanvasEditors();};
-  content.onclick=detail;
-  content.onkeydown=ev=>{if(overview&&['Enter',' '].includes(ev.key)){ev.preventDefault();detail();}};
-  slot.title=size?.error??(overview?'Click to edit at full size':overflow?'This plugin uses a fixed editor size. Scroll to see the full editor.':'');
+  slot.title=size?.error??'';
 }
 function locateNodeEditor(id){
   const node=$('chain').querySelector('[data-node="'+CSS.escape(id)+'"]');
@@ -192,9 +181,13 @@ function locateNodeEditor(id){
 function updateEditorAction(button){
   if(!button)return;
   const id=button.dataset.node;
-  const label=floatingEditors.has(id)?'Open Floating Plugin Editor':nodePanelExpanded(id)&&!nodeEditorSizes.get(id)?.error?'Locate Plugin Editor':'Open Plugin Editor';
+  const label=canLocatePluginEditor(id)?'Locate Plugin Editor':'Open Native Plugin Window';
   button.title=label;
   button.setAttribute('aria-label',label);
+}
+function canLocatePluginEditor(id){
+  const size=nodeEditorSizes.get(id);
+  return nodePanelExpanded(id)&&!floatingEditors.has(id)&&!size?.error&&size?.routingMode!=='fixed';
 }
 function updateFloatingEditors(ids){
   if(!ids || (ids.length===floatingEditors.size && ids.every(id=>floatingEditors.has(id))))return;
@@ -280,15 +273,14 @@ function canvasEditorLayout(){
           }
           const wantsPreview=!!dropHint||!!armedChannel;
           const preview=dropPreviews.get(id);
-          const cached=editorFrames.has(id),overview=slot.classList.contains('scaledOverview')&&
-            Math.abs(nodeEditorSizes.get(id).reportScale-editorScale(id)*zoom)<.0001;
+          const cached=editorFrames.has(id);
           const ready=cached||preview===slot.firstElementChild;
           const capture=!captureScheduled&&nodeEditorSizes.has(id)&&
             (frameCapture.get(id)?.next??(cached?Infinity:0))<=performance.now();
           if(capture)captureScheduled=true;
-          items.push({id,bounds,clip,cuts,dropHint:wantsPreview&&preview===false?dropHint:null,
+          items.push({id,bounds,clip,cuts,routing:true,dropHint:wantsPreview&&preview===false?dropHint:null,
             capturePreview:wantsPreview&&!ready&&preview!==false||capture,
-            previewReady:wantsPreview&&ready||overview,
+            previewReady:wantsPreview&&ready,
             passThrough:!!armedChannel||(wantsPreview&&preview===false),
             panelScale:editorScale(id),bypassed:node.classList.contains('bypassed')});
         }
@@ -310,14 +302,15 @@ async function syncCanvasEditors(poll){
   if(!enabled&&!nativePanels&&(!poll||!floatingEditors.size))return;
   const scale=bounded(routing?canvasViews.map.scale:canvasViews.panel.scale,.25,4);
   let items=poll?null:routing?canvasEditorLayout():[];
-  if(!poll&&mirrors){
+  if(!poll&&mirrors&&!canvasMotion){
     const mirrored=mirrorPluginItems(scale);
     const list=view==='map'&&routing?[...items,...mirrored]:[...mirrored,...items];
     // A visible mirror takes precedence over a Routing prewarm of the same instance.
     list.sort((a,b)=>Number(!!a.prewarm)-Number(!!b.prewarm));
     const seen=new Set();items=list.filter(i=>!seen.has(i.id)&&seen.add(i.id));
   }
-  const signature=poll?'':JSON.stringify([enabled,items.length?scale:0,items]);
+  const viewportRevision=editorViewportRevision;
+  const signature=poll?'':JSON.stringify([enabled,viewportRevision,items.length?scale:0,items]);
   if(!poll&&signature===lastCanvasLayout)return;
   const generation=editorGeneration,previews=dropPreviews;
   let release;
@@ -332,9 +325,9 @@ async function syncCanvasEditors(poll){
       // is still waiting to receive it. Carry that frame across the handoff.
       const cachedFrames=canvasMotion?requestedEditorIds.filter(id=>!editorFrames.has(id)):undefined;
       requestedEditorIds=items.filter(item=>!item.prewarm).map(item=>item.id);
-      result=await request('canvasEditors',{enabled,scale,items,cachedFrames});
+      result=await request('canvasEditors',{enabled,scale,items,cachedFrames,viewportRevision});
     }
-    if(!result||generation!==editorGeneration)return;
+    if(!result||generation!==editorGeneration||viewportRevision!==editorViewportRevision)return;
     if(!poll){
       await Promise.all(Object.entries(result.previews??{}).map(async ([id,data])=>{
         const img=new Image();
@@ -342,7 +335,7 @@ async function syncCanvasEditors(poll){
           img.src='data:image/jpeg;base64,'+data;
           try{await img.decode();}catch{/* An unavailable frame leaves the themed slot visible. */}
         }
-        if(generation!==editorGeneration)return;
+        if(generation!==editorGeneration||viewportRevision!==editorViewportRevision)return;
         const node=$('chain').querySelector('[data-node="'+CSS.escape(id)+'"]');
         const bounds=node?.querySelector('.nativeEditorBounds');
         const ready=!!((bounds||mirrors)&&data&&img.complete&&img.naturalWidth);
@@ -370,6 +363,7 @@ async function syncCanvasEditors(poll){
         canvasQueued=true;
       }));
     }
+    if(generation!==editorGeneration||viewportRevision!==editorViewportRevision)return;
     if(result.parameterTouch)followParameterGesture(result.parameterTouch);
     if(result.dirty)modified();
     for(const id of result.changed??[]){
@@ -388,13 +382,13 @@ async function syncCanvasEditors(poll){
       // Offscreen editors may still report a previous zoom. Convert to canvas units only
       // when laying out a node at the scale at which its native view was measured.
       const size=report.error?report:{width:report.widthPx/devicePixelRatio,height:report.heightPx/devicePixelRatio,hasFrame:report.hasFrame,
-        baseWidth:report.baseWidthPx/devicePixelRatio,baseHeight:report.baseHeightPx/devicePixelRatio,reportScale:report.scale,generic:report.generic};
+        baseWidth:report.baseWidthPx/devicePixelRatio,baseHeight:report.baseHeightPx/devicePixelRatio,reportScale:report.scale,generic:report.generic,routingMode:report.routingMode};
       const old=nodeEditorSizes.get(id);
       if(size.hasFrame&&!old?.hasFrame&&!editorFrames.has(id)){
         prewarmed.delete(id);frameCapture.delete(id);lastCanvasLayout='';scheduleCanvasEditors();
       }
       if(old && old.width===size.width && old.height===size.height && old.baseWidth===size.baseWidth && old.baseHeight===size.baseHeight &&
-        old.reportScale===size.reportScale && old.error===size.error && old.generic===size.generic){old.hasFrame=size.hasFrame;continue;}
+        old.reportScale===size.reportScale && old.error===size.error && old.generic===size.generic && old.routingMode===size.routingMode){old.hasFrame=size.hasFrame;continue;}
       nodeEditorSizes.set(id,size);resized=true;
     }
     if(resized){mapRenderer?.update();panelRenderer?.update();runtimeMirrors?.update();scheduleCanvasEditors();updateEditorAction($('inspectorEditor'));}
@@ -412,13 +406,6 @@ async function syncCanvasEditors(poll){
   }
 }
 function initNodeEditors(){
-  document.addEventListener('pointerdown',e=>{
-    for(const slot of document.querySelectorAll('.nodeEditorSlot.nativeDetail')){
-      if(slot.contains(e.target))continue;
-      slot.classList.remove('nativeDetail');
-      const node=slot.closest('.patchNode');updateNodeEditor(node,node.dataset.node);scheduleCanvasEditors();
-    }
-  },true);
   const toggle=$('nodePanels');
   try{showNodePanels=localStorage.getItem('studio.nodePanels')!=='off';}catch{}
   function updateToggle(){
@@ -441,7 +428,10 @@ function initNodeEditors(){
   observer.observe($('library'),{attributes:true,attributeFilter:['class']});
   observer.observe($('notice'),{attributes:true,childList:true});
   observer.observe(document.body,{childList:true});
-  new ResizeObserver(scheduleCanvasEditors).observe($('chain'));
+  new ResizeObserver(entries=>{
+    if(entries[0].contentRect.width&&entries[0].contentRect.height)moveCanvasWithEditors();
+    else scheduleCanvasEditors();
+  }).observe($('chain'));
   // Scrollbars, keyboard navigation and scrollIntoView can bypass our wheel handler.
   const chain=$('chain');
   $('surfaceCanvas').addEventListener('scroll',scheduleCanvasEditors,{passive:true});
@@ -451,7 +441,7 @@ function initNodeEditors(){
   });
   chain.addEventListener('scroll',()=>moveCanvasWithEditors(),{passive:true});
   document.addEventListener('gotpointercapture',e=>{
-    if(chain.contains(e.target)||e.target===$('canvasSplit')){
+    if(chain.contains(e.target)||e.target===$('canvasSplit')||e.target===$('libraryResize')){
       canvasDragPointers.add(e.pointerId);
       if(canvasMotion)clearTimeout(canvasMotion.timer);
     }
@@ -459,7 +449,7 @@ function initNodeEditors(){
   document.addEventListener('lostpointercapture',e=>{
     if(canvasDragPointers.delete(e.pointerId)&&canvasMotion)settleCanvasMotion(canvasMotion);
   });
-  window.addEventListener('resize',scheduleCanvasEditors);
+  window.addEventListener('resize',()=>moveCanvasWithEditors());
   document.addEventListener('visibilitychange',()=>{if(document.hidden)act(()=>syncCanvasEditors(false))();else scheduleCanvasEditors();});
   setInterval(()=>{if((nativePanels||floatingEditors.size)&&!document.hidden)act(()=>syncCanvasEditors(true))();},180);
 }

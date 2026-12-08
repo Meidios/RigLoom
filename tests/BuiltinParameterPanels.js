@@ -2,8 +2,10 @@
 (async () => {
   const kinds=Object.keys(modKinds);
   const waveWidths={trigger:228,invert:228,textModulator:228,osc:296,sampler:300,tinySampler:210};
-  const moduleActions={loom:['Strum','play',380],slide:['Pick','play',380],
+  const moduleActions={loom:['Strum','play',768],slide:['Pick','play',380],
     paperTrace:['Reset','refresh-cw',380],wake:['Reset','refresh-cw',350]};
+  const roots={sampler:['rootNote','C4'],macroOscillator:['rootNote','C4'],operatorFm:['rootNote','C4'],
+    loom:['stringRoot','C3'],slide:['stringRoot','C3'],wake:['wakeRoot','C3'],strata:['strataRoot','C4']};
   for(let start=0;start<kinds.length;start+=6){
     const batch=kinds.slice(start,start+6).map(kind=>({...modDefaults(kind),id:'panel-'+kind}));
     selectNodes([]);
@@ -19,6 +21,14 @@
       if($('params').querySelector('[data-param],[data-point],[data-cut],input[type=number]:not([data-mapping] *)'))
         throw Error('Component parameter in inspector for '+kind);
       const node=panel.closest('.patchNode'),fixed=inputMapping(kind);
+      if(roots[kind]){
+        const [key,note]=roots[kind],field=panel.querySelector('input[data-param='+key+']');
+        const readout=field?.closest('.noteValue')?.querySelector('.sampleNoteName');
+        const macro=kind==='macroOscillator',caption=field?.closest('.modNumber')?.querySelector('.modCaption');
+        if(field?.getAttribute('aria-label')!=='Root'||(macro?caption||!field.closest('.macroStatus'):caption?.textContent!=='Root')||
+           !readout||Boolean(readout.getClientRects().length)===macro||readout.textContent!==note||field.getAttribute('aria-valuetext')!==note+' · MIDI '+field.value||
+           getComputedStyle(field).webkitTextFillColor!=='rgba(0, 0, 0, 0)')throw Error('Expected Root note name for '+kind);
+      }
       if(['Envelopes','LFO','Shaper'].includes(modKinds[kind].group)){
         const plot=panel.querySelector('.modWave > svg,.modWave .spectrumPlot > svg');
         const minHeight=kind==='transfer'||kind==='curve'?140:100;
@@ -59,13 +69,13 @@
       if(kind==='strata'){
         const group=panel.querySelector('.modOptions > .strataTableActions');
         const [load,reset,clear,add]=group?.querySelectorAll('button')??[];
-        if(node.offsetWidth!==350||group?.childElementCount!==4||load?.title!=='Load Wavetable'||
+        if(node.offsetWidth!==592||group?.childElementCount!==4||load?.title!=='Load Wavetable'||
            reset?.title!=='Use Factory Table'||!reset.hidden||!clear?.disabled||add?.disabled!==false)
           throw Error('Unexpected Strata waypoint action layout or initial state');
         const drone=panel.querySelector('.modOptions > button[data-param=strataDrone]');
         const droneIcon=drone?.firstElementChild;
         if(!drone||drone.offsetWidth!==28||drone.offsetHeight!==28||
-           drone.nextElementSibling!==group||drone.title!=='Drone'||
+           drone.parentElement!==group.parentElement||drone.title!=='Drone'||
            drone.getAttribute('aria-label')!=='Drone'||drone.getAttribute('aria-pressed')!=='false'||
            droneIcon?.getAttribute('aria-hidden')!=='true'||
            !droneIcon.style.getPropertyValue('--icon').includes('play.svg'))

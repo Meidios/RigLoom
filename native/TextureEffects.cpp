@@ -17,17 +17,21 @@ struct TextureState {
     ZeroedProcessor processor{};
     std::array<Stereo,64> output{};
     std::array<Stereo,blockSize> input{};
+    std::array<float,blockSize> trace{};
     std::array<std::array<juce::dsp::IIR::Filter<float>,2>,2> antialias;
+    juce::SmoothedValue<float> mix,trim;
     uint64_t nativeIndex = 0;
     double phase = 0;
     Stereo previous{};
     uint32_t randomState = 0x21;
-    int inputCount = 0, manualSamples = 0;
+    int inputCount = 0, manualSamples = 0, traceIndex = 0;
     bool capture = false, holdPulse = false;
     float level = 0, freeze = 0;
 
     explicit TextureState(double rate) {
         processor.Init(large.data(),large.size(),small.data(),small.size());
+        mix.reset(rate,.005);
+        trim.reset(rate,.005);
         if(rate>firmwareRate){
             constexpr float qs[] {.5411961f,1.306563f};
             for(size_t channel=0;channel<antialias.size();++channel)
@@ -46,7 +50,8 @@ class TextureEffect final : public PatchModule {
     using State = TextureState<Processor>;
 public:
     TextureEffect(PatchModuleKind kind,double rate,const juce::var& node)
-        : PatchModule(kind,rate,node), state(std::make_unique<State>(rate)), ratio(firmwareRate/rate) {}
+        : PatchModule(kind,rate,node), state(std::make_unique<State>(rate)), ratio(firmwareRate/rate),
+          meterDecay((float)std::pow(.97,ratio/blockSize)) { resetMix(); }
 
     void reset() override {
         // Keep the allocated filter coefficients. Reinitialise the firmware's static workspace in place.
@@ -58,8 +63,10 @@ public:
         s.processor.Init(s.large.data(),s.large.size(),s.small.data(),s.small.size());
         for(auto& channel:s.antialias)for(auto& stage:channel)stage.reset();
         s.output.fill({});s.input.fill({});s.previous={};s.nativeIndex=0;s.phase=0;
+        s.trace.fill(0.f);s.traceIndex=0;
         std::fill(dryHistory.begin(),dryHistory.end(),Stereo{});dryIndex=0;
         s.randomState=0x21;s.inputCount=0;s.manualSamples=0;s.capture=false;s.holdPulse=false;s.level=0;s.freeze=0;
+        resetMix();
     }
 
     void inherit(PatchModule& previous) override {
@@ -74,22 +81,19 @@ public:
     }
     double tail() const override { return state->freeze>0 ? 60. : 12.; }
     int latency() const override { return juce::roundToInt(nativeDelay/ratio); }
-    bool autonomous() const override { return type.kind==PatchModuleKind::mesoTyphoon && parameter("textureMode")==7; }
+    bool autonomous() const override { return isTexturePendulum(type.kind,(int)parameter("textureMode")); }
     ModuleReading reading() const override {
         ModuleReading reading;
         reading.count=32;
         reading.mode=(int)parameter("textureMode");
         reading.level=state->level;reading.position=state->freeze;
-        const auto begin=state->nativeIndex>=blockSize?(state->nativeIndex-blockSize)&~uint64_t(blockSize-1):0;
-        for(int i=0;i<reading.count;++i){
-            const auto sample=state->output[(begin+i+1)%state->output.size()];
-            reading.data[(size_t)i]=.5f*(sample.left+sample.right);
-        }
+        for(int i=0;i<reading.count;++i)reading.data[(size_t)i]=state->trace[(state->traceIndex+i)%blockSize];
         return reading;
     }
 
     ModuleFrame frame(const ModuleInput& input) override {
         auto& s=*state;
+        const auto previousIndex=s.nativeIndex;
         s.capture|=input.hit(0);s.holdPulse|=input.hit(1);
         const float gain=stock?(float)parameter("textureInput"):1.f;
         Stereo next{input.left*gain,input.right*gain};
@@ -107,18 +111,34 @@ public:
         s.phase-=std::floor(s.phase+1.e-12);
         s.previous=next;
         if(s.manualSamples>0)--s.manualSamples;
-        ModuleFrame result;
+        Stereo wet{};
         if(s.nativeIndex>=nativeDelay){
             const auto index=(s.nativeIndex-nativeDelay)%s.output.size();
             const auto a=s.output[index],b=s.output[(index+1)%s.output.size()];
-            result.audio[0]={juce::jmap((float)s.phase,a.left,b.left),juce::jmap((float)s.phase,a.right,b.right)};
+            wet={juce::jmap((float)s.phase,a.left,b.left),juce::jmap((float)s.phase,a.right,b.right)};
         }
+        // The original stereo dry path stays outside the firmware's resampling and saturation.
         const auto bypassSignal=dry(input);
-        if(input.bypassed)result.audio[0]=bypassSignal;
+        s.mix.setTargetValue((float)mix);
+        const auto amount=s.mix.getNextValue(),trim=s.trim.getNextValue();
+        const Stereo output=input.bypassed?bypassSignal:Stereo{
+            juce::jmap(amount,bypassSignal.left,wet.left*trim),juce::jmap(amount,bypassSignal.right,wet.right*trim)};
+        s.level=std::max({s.level*meterDecay,std::abs(output.left),std::abs(output.right)});
+        if(s.nativeIndex!=previousIndex){
+            s.trace[s.traceIndex]=.5f*(output.left+output.right);
+            s.traceIndex=(s.traceIndex+1)%blockSize;
+        }
+        ModuleFrame result;
+        result.audio[0]=output;
         return result;
     }
 
 private:
+    void resetMix() {
+        state->mix.setCurrentAndTargetValue((float)mix);
+        state->trim.setCurrentAndTargetValue(juce::Decibels::decibelsToGain((float)wetGain));
+    }
+
     Stereo dry(const ModuleInput& input) {
         // Keep bypass on the same graph latency as the firmware path, with full-band dry audio.
         const auto output=dryHistory[dryIndex];
@@ -135,10 +155,11 @@ private:
         else {
             using namespace meso_firmware;
             static constexpr PlaybackMode typhoonModes[]{PLAYBACK_MODE_GRANULAR,PLAYBACK_MODE_STRETCH,PLAYBACK_MODE_LOOPING_DELAY,
-                PLAYBACK_MODE_SPECTRAL,PLAYBACK_MODE_OLIVERB,PLAYBACK_MODE_RESONESTOR,PLAYBACK_MODE_KAMMERL,PLAYBACK_MODE_SPECTRAL_CLOUD};
+                PLAYBACK_MODE_SPECTRAL,PLAYBACK_MODE_OLIVERB,PLAYBACK_MODE_RESONESTOR,PLAYBACK_MODE_KAMMERL,PLAYBACK_MODE_SPECTRAL_CLOUD,
+                PLAYBACK_MODE_SHOEGAZE,PLAYBACK_MODE_PENDULUM,PLAYBACK_MODE_ADSR};
             static constexpr PlaybackMode mesoModes[]{PLAYBACK_MODE_GRANULAR,PLAYBACK_MODE_STRETCH,PLAYBACK_MODE_LOOPING_DELAY,
                 PLAYBACK_MODE_SPECTRAL,PLAYBACK_MODE_OLIVERB,PLAYBACK_MODE_RESONESTOR,PLAYBACK_MODE_SHOEGAZE,PLAYBACK_MODE_PENDULUM,PLAYBACK_MODE_ADSR};
-            s.processor.set_playback_mode(type.kind==PatchModuleKind::typhoon?typhoonModes[slot]:mesoModes[slot]);
+            s.processor.set_playback_mode(type.kind==PatchModuleKind::mesoTyphoon?mesoModes[slot]:typhoonModes[slot]);
         }
         s.processor.set_quality((int)parameter("textureQuality"));
         const auto threadState=stmlib::Random::state();
@@ -147,11 +168,14 @@ private:
         auto& p=*s.processor.mutable_parameters();
         p.position=get("texturePosition");p.density=get("textureDensity");
         p.size=get("textureSize");p.texture=get("textureShape");p.pitch=get("texturePitch");
-        p.dry_wet=get("textureMix");p.stereo_spread=get("textureSpread");
+        p.dry_wet=1.f;p.stereo_spread=get("textureSpread");
         p.feedback=get("textureFeedback");p.reverb=get("textureReverb");
         p.freeze=parameter("textureFreeze")>.5 || input.high(1) || s.holdPulse;
         p.gate=input.high(0) || s.manualSamples>0;
         s.freeze=p.freeze?1.f:0.f;
+        // Undo the fixed hardware gains. At full wet the crossfade contributes
+        // 1/sqrt(2), and SoftConvert uses 0.5 before its soft limiter.
+        float conversionGain=2.f*juce::MathConstants<float>::sqrt2;
         if constexpr(stock){
             p.trigger=s.capture;p.gate|=s.capture;
         }else {
@@ -162,11 +186,15 @@ private:
             if(!Processor::uses_sample_buffer(mode)){
                 p.freeze=false;
                 s.freeze=0.f;
+                conversionGain=1.f;
             }
-            p.dry_wet=juce::jlimit(0.f,1.f,1.05f*p.dry_wet-.025f);
             if(mode==PLAYBACK_MODE_OLIVERB){
                 p.density=get("textureOliverbDecay");p.size=get("textureOliverbSize");
                 p.stereo_spread=get("textureOliverbDiffusion");p.texture=get("textureOliverbDamping");
+            }else if(mode==PLAYBACK_MODE_RESONESTOR){
+                conversionGain=2.f; // Resonestor skips the firmware crossfade.
+                p.dry_wet=type.kind==PatchModuleKind::typhoonUnified?get("textureResonestorDrive")
+                    :juce::jlimit(0.f,1.f,1.05f*(float)mix-.025f);
             }else if(mode==PLAYBACK_MODE_KAMMERL){
                 p.position=get("textureRepeat");p.reverb=get("textureRepeatDistortion");
                 p.kammerl.slice_selection=get("textureRepeatSlice")/(kNumMaxSlices-1);
@@ -198,15 +226,17 @@ private:
         s.randomState=stmlib::Random::state();
         stmlib::Random::Seed(threadState);
         s.inputCount=0;
-        s.level*=.97f;
+        s.trim.setTargetValue(juce::Decibels::decibelsToGain((float)wetGain));
         for(int i=0;i<blockSize;++i){
-            const Stereo sample{out[i].l/32768.f,out[i].r/32768.f};
-            s.output[(s.nativeIndex-blockSize+1+i)%s.output.size()]=sample;
-            s.level=std::max({s.level,std::abs(sample.left),std::abs(sample.right)});
+            s.output[(s.nativeIndex-blockSize+1+i)%s.output.size()]={
+                out[i].l*(conversionGain/32768.f),out[i].r*(conversionGain/32768.f)};
         }
     }
     std::unique_ptr<State> state;
     const double ratio;
+    const float meterDecay;
+    const double& mix=parameter("textureMix");
+    const double& wetGain=parameter("textureWetGain");
     std::vector<Stereo> dryHistory=std::vector<Stereo>((size_t)std::max(1,latency()));
     size_t dryIndex=0;
 };

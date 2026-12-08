@@ -8,19 +8,19 @@ void verifyNativeEffectCard(juce::AudioProcessor&,const juce::String&,const juce
 using namespace vstools;
 
 namespace {
-constexpr double gainsDb[]{-24.,-15.,-9.,0.};
+constexpr double gainsDb[]{-24.,-15.,-9.,0.,-22.,-16.,-11.,-3.};
 constexpr float leftInput=.5f,rightInput=-.34f;
 using Stereo=std::array<std::vector<float>,2>;
 
-var scannerPatch(double scan,bool inverted=false,double depth=0.){
+var scannerPatch(double scan,bool inverted=false,double depth=0.,int count=Scanner::fourInputs){
     Array<var> mods,links,routes;
-    for(int i=0;i<Scanner::inputCount;++i){
+    for(int i=0;i<count;++i){
         const auto id="input"+String(i+1);
         mods.add(object({{"id",id},{"kind","gain"},{"gainDb",gainsDb[i]}}));
         links.add(object({{"from","IN"},{"to",id}}));
         links.add(object({{"from",id},{"to","scan"},{"toPort",i}}));
     }
-    mods.add(object({{"id","scan"},{"kind","scanner"},{"scan",scan},{"scanInverted",inverted}}));
+    mods.add(object({{"id","scan"},{"kind",count==Scanner::eightInputs?"scanner8":"scanner"},{"scan",scan},{"scanInverted",inverted}}));
     links.add(object({{"from","scan"},{"to","OUT"}}));
     if(depth!=0.){
         mods.add(object({{"id","lfo"},{"kind","lfo"},{"rate",1.},{"bipolar",true}}));
@@ -55,11 +55,11 @@ void expectSample(const Stereo& audio,int frame,double gain,const char* message)
 void verifyRouting(){
     Chain chain;
     chain.prepare(48000,127);
-    for(int port=0;port<Scanner::inputCount;++port){
+    for(int port=0;port<Scanner::fourInputs;++port){
         chain.editPatch(scannerPatch(port/3.));
         expectSample(renderChain(chain,480,127),479,inputGain(port),"Scanner isolates each stereo input");
     }
-    for(int port=0;port<Scanner::inputCount-1;++port){
+    for(int port=0;port<Scanner::fourInputs-1;++port){
         chain.editPatch(scannerPatch((port+.5)/3.));
         expectSample(renderChain(chain,480,127),479,(inputGain(port)+inputGain(port+1))*.5,"Scanner midpoint blends only adjacent inputs");
     }
@@ -93,7 +93,7 @@ void verifyRouting(){
     const auto reading=chain.graphStatus(true)["levels"]["scan"]["scanner"];
     require(reading["inputs"].size()==4 && (int)reading["connectedInputs"]==0b1111 && std::abs((double)reading["position"]-1.)<1.e-8,
             "Report the live scan position and every port");
-    for(int i=0;i<Scanner::inputCount;++i){
+    for(int i=0;i<Scanner::fourInputs;++i){
         const auto& trace=reading["inputs"][i];
         require(trace.size()>2 && std::abs((double)trace[0]-rightInput*inputGain(i))<2.e-6 &&
                 std::abs((double)trace[1]-leftInput*inputGain(i))<2.e-6,"Each scope reports its own left and right input extrema");
@@ -132,40 +132,42 @@ void verifyNativeWiringHint(){
     const auto state=chain.snapshot("Sparse Scanner")->toString();
     std::unique_ptr<AudioProcessor> plugin(createPluginFilter());
     plugin->setStateInformation(state.toRawUTF8(),(int)state.getNumBytesAsUTF8());
-    verifyNativeEffectCard(*plugin,"Scanner",String::fromUTF8("Input 1 Not connected"));
+    verifyNativeEffectCard(*plugin,"Scanner-4",String::fromUTF8("Input 1 Not connected"));
 }
 
-void verifySmoothing(){
-    double largestStep=0.;
+void verifySmoothing(int count){
+    double largestStep=0.,largestGainChange=0.;
+    for(int i=1;i<count;++i)largestGainChange=jmax(largestGainChange,std::abs(inputGain(i)-inputGain(i-1)));
     for(const int rate:{32000,48000,96000})for(const int block:{17,127,257}){
         Chain chain;
         chain.prepare(rate,block);
-        chain.editPatch(scannerPatch(0.));
+        chain.editPatch(scannerPatch(0.,false,0.,count));
         const auto initial=renderChain(chain,block,block);
-        const auto moved=scannerPatch(1.);
+        const auto moved=scannerPatch(1.,false,0.,count);
         chain.editPatch(moved.clone());
         const int frames=roundToInt(rate*.005)+2;
         const auto swept=renderChain(chain,frames,block);
         for(int ch=0;ch<2;++ch){
             double previous=initial[ch].back();
             const double amplitude=std::abs(ch==0?leftInput:rightInput);
-            const double slope=4.5*amplitude*(inputGain(3)-inputGain(2))/(rate*.005);
+            const double slope=1.5*(count-1)*amplitude*largestGainChange/(rate*.005);
             for(auto value:swept[ch]){
                 const double delta=std::abs(value-previous);
-                require(delta<=slope+1.e-6 && std::abs(value)>=std::abs(previous)-1.e-7,"Scanner position slew bounds each sample change");
+                require(delta<=slope+1.e-6,"Scanner position slew bounds each sample change");
+                if(count==Scanner::fourInputs)require(std::abs(value)>=std::abs(previous)-1.e-7,"A rising gain sequence stays monotonic");
                 largestStep=jmax(largestStep,delta);previous=value;
             }
         }
-        expectSample(swept,frames-1,inputGain(3),"The scan settles at the last channel after a full-span step");
-        auto bypass=moved.clone();(*bypass["mods"].getArray())[4].getDynamicObject()->setProperty("bypass",true);
+        expectSample(swept,frames-1,inputGain(count-1),"The scan settles at the last channel after a full-span step");
+        auto bypass=moved.clone();(*bypass["mods"].getArray())[count].getDynamicObject()->setProperty("bypass",true);
         chain.editPatch(bypass);
         const auto dry=renderChain(chain,frames,block);
         require(std::abs(dry[0][0]-swept[0].back())<.006,"Bypass begins with a crossfade");
         expectSample(dry,frames-1,inputGain(0),"Scanner bypass settles on Input 1");
         chain.editPatch(moved);
-        expectSample(renderChain(chain,frames,block),frames-1,inputGain(3),"Leaving Bypass restores the current scan");
+        expectSample(renderChain(chain,frames,block),frames-1,inputGain(count-1),"Leaving Bypass restores the current scan");
     }
-    std::cout << "Scanner max adjacent sample change in a full-span step: " << largestStep << '\n';
+    std::cout << "Scanner-" << count << " max adjacent sample change in a full-span step: " << largestStep << '\n';
 }
 
 void verifyModulationAndRecall(const File& bundle){
@@ -203,16 +205,66 @@ void verifyModulationAndRecall(const File& bundle){
     else{
         plugin.reset(createPluginFilter());
         plugin->setStateInformation(state.toRawUTF8(),(int)state.getNumBytesAsUTF8());
-        verifyNativeEffectCard(*plugin,"Scanner");
+        verifyNativeEffectCard(*plugin,"Scanner-4");
     }
     plugin->prepareToPlay(rate,257);
     const auto hosted=render([&](auto& audio,auto& midi){plugin->processBlock(audio,midi);},rate,257);
     for(int ch=0;ch<2;++ch)for(int frame=0;frame<rate;++frame)
         require(std::abs(after[ch][frame]-hosted[ch][frame])<2.e-6,"The DAW processor restores and renders the same scan");
 }
+
+void verifyEightInputs(const File& bundle){
+    constexpr int count=Scanner::eightInputs,rate=48000;
+    Chain chain;
+    chain.prepare(rate,127);
+    for(int i=0;i<count;++i){
+        chain.editPatch(scannerPatch(i/7.,false,0.,count));
+        expectSample(renderChain(chain,512,127),511,inputGain(i),"Scanner-8 isolates every input on both channels");
+        if(i+1<count){
+            chain.editPatch(scannerPatch((i+.5)/7.,false,0.,count));
+            expectSample(renderChain(chain,512,127),511,(inputGain(i)+inputGain(i+1))*.5,"Scanner-8 blends adjacent inputs");
+        }
+    }
+    auto shared=scannerPatch(.65,false,0.,count);
+    for(auto& edge:*shared["links"].getArray())if(edge["to"]==var("scan"))edge.getDynamicObject()->setProperty("from","IN");
+    chain.editPatch(shared);
+    expectSample(renderChain(chain,512,127),511,1.,"Scanner-8 preserves a shared signal at unity gain");
+    chain.editPatch(scannerPatch(1.,false,0.,count));
+    const auto reading=chain.graphStatus(false)["levels"]["scan"]["scanner"];
+    require(reading["inputs"].size()==8 && (int)reading["connectedInputs"]==255 && !(bool)reading["modulated"],"Scanner-8 reports all inputs without a CV route");
+    const auto doc=chain.snapshot("Scanner-8 review");
+    require(doc->getIntAttribute("version")==54,"Scanner-8 snapshots use v54");
+    Chain restored;
+    restored.prepare(rate,17);restored.restore(*doc);
+    expectSample(renderChain(restored,512,17),511,inputGain(7),"The eighth input survives portable recall");
+
+    const auto state=doc->toString();
+    std::unique_ptr<AudioProcessor> plugin;
+    if(bundle!=File{})plugin=loadBouncePlugin(bundle,state);
+    else{
+        plugin.reset(createPluginFilter());
+        plugin->setStateInformation(state.toRawUTF8(),(int)state.getNumBytesAsUTF8());
+        verifyNativeEffectCard(*plugin,"Scanner-8");
+    }
+    plugin->prepareToPlay(rate,257);
+    const auto hosted=render([&](auto& audio,auto& midi){plugin->processBlock(audio,midi);},512,257);
+    expectSample(hosted,511,inputGain(7),"The DAW processor restores the eighth input");
+
+    auto cv=scannerPatch(0.,false,0.,count);
+    cv["mods"].getArray()->add(object({{"kind","midi"},{"id","keys"},{"ccs",Array<var>{74}}}));
+    cv["modRoutes"].getArray()->add(object({{"from","keys"},{"fromPort",78},{"to","scan"},{"key","scanCv"},{"depth",1.}}));
+    Chain withCc(true,true);withCc.prepare(rate,512);withCc.editPatch(cv);
+    MidiBuffer midi;
+    midi.addEvent(MidiMessage::controllerEvent(1,74,127),0);
+    AudioBuffer<float> audio(2,512);audio.clear();
+    withCc.process(audio,nullptr,false,&midi);
+    const auto position=withCc.graphStatus(false)["levels"]["scan"]["scanner"];
+    require((bool)position["modulated"] && (double)position["position"]==1.,"Scan CV reads the selected MIDI CC output");
+}
 }
 
 void testScanner(const File& bundle){
-    verifyRouting();verifySmoothing();verifyModulationAndRecall(bundle);
+    verifyRouting();verifySmoothing(Scanner::fourInputs);verifySmoothing(Scanner::eightInputs);
+    verifyModulationAndRecall(bundle);verifyEightInputs(bundle);
     if(bundle==File{})verifyNativeWiringHint();
 }

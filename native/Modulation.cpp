@@ -6,8 +6,8 @@
 
 namespace vstools {
 namespace {
-const StringArray kindIds{"adsr","ad","ar","segments","follower","spectrumFollower","lfo","curves","wavetable","sh","random","audioMixer","modMixer","gain","msSplit","lrSplit","bandSplit","utility","filter","phaseDispersion","delay","reverb","eq","saturator","scanner","altWarper","osc","macroOscillator","operatorFm","sampler","tinySampler","trigger","invert","textModulator","harmonicBand","crystal","loom","cistern","slide","paperTrace","wake","strata","imageScanner","midi","arpeggiator","clouds","typhoon","mesoTyphoon","ametista","spectralCompressor","ott","fet76","opto2a","gBus","el8","eqp1a","limiter","chebyshev","distortion","hardClip","quantizer","wavefolder","transfer","curve"};
-const StringArray kindTitles{"ADSR","AD","AR","Segments","Follower","Spectrum Follower","LFO","Curves","Wavetable LFO","Sample & Hold LFO","Random","Audio Mixer","Modulation Mixer","VCA","MS Split","LR Split","Freq Band Split","Utility","Filter","Phase Dispersion","Delay","Reverb","EQ","Saturator","Scanner","Alt Warper","OSC","Macro Oscillator","Operator","Sampler","Tiny Sampler","Trigger","Invert","Text Modulator","Band","Crystal","Loom","Cistern","Slide","Trace","Wake","Strata","Image Scanner","MIDI","Arpeggiator","Clouds","Typhoon","MesoTyphoon","Ametista","Spectral Compressor","OTT","FET 76","Opto 2A","G Bus Compressor","EL8 Dynamics","Passive EQP-1A","Limiter","Chebyshev","Distortion","Hard Clip","Quantizer","Wavefolder","Transfer","Curve"};
+const StringArray kindIds{"adsr","ad","ar","segments","follower","spectrumFollower","lfo","curves","wavetable","sh","random","audioMixer","modMixer","gain","msSplit","lrSplit","bandSplit","utility","filter","phaseDispersion","delay","reverb","eq","saturator","scanner","altWarper","osc","macroOscillator","operatorFm","sampler","tinySampler","trigger","invert","textModulator","harmonicBand","crystal","loom","cistern","slide","paperTrace","wake","strata","imageScanner","midi","arpeggiator","clouds","typhoon","mesoTyphoon","ametista","spectralCompressor","ott","fet76","opto2a","gBus","el8","eqp1a","limiter","typhoonUnified","scanner8","chebyshev","distortion","hardClip","quantizer","wavefolder","transfer","curve"};
+const StringArray kindTitles{"ADSR","AD","AR","Segments","Follower","Spectrum Follower","LFO","Curves","Wavetable LFO","Sample & Hold LFO","Random","Audio Mixer","Modulation Mixer","VCA","MS Split","LR Split","Freq Band Split","Utility","Filter","Phase Dispersion","Delay","Reverb","EQ","Saturator","Scanner-4","Alt Warper","OSC","Macro Oscillator","Operator","Sampler","Tiny Sampler","Trigger","Invert","Text Modulator","Band","Crystal","Loom","Cistern","Slide","Trace","Wake","Strata","Image Scanner","MIDI","Arpeggiator","Clouds","Typhoon","MesoTyphoon","Ametista","Spectral Compressor","OTT","FET 76","Opto 2A","G Bus Compressor","EL8 Dynamics","Passive EQP-1A","Limiter","Typhoon","Scanner-8","Chebyshev","Distortion","Hard Clip","Quantizer","Wavefolder","Transfer","Curve"};
 double numberOr(const var& item,const char* key,double initial,double lo,double hi) {
     if (!item.hasProperty(key)) return initial;
     const auto& v=item[key];
@@ -91,7 +91,7 @@ double randomStep(int seed,int64 step) {
 }
 bool hasBuiltinAudioPorts(const String& kind){
     if(const auto* type=patchModuleType(kind))return type->audio.size()!=0;
-    return kind=="audioMixer" || kind=="filter" || kind=="phaseDispersion" || kind=="delay" || kind=="reverb" || kind=="eq" || kind=="saturator" || kind=="scanner" || kind=="altWarper" || kind=="osc" || kind=="macroOscillator" || kind=="operatorFm" || kind=="imageScanner" || isAudioUtility(kind) || isSamplerKind(kind) || Modulation::isShaperKind(kind);
+    return kind=="audioMixer" || kind=="filter" || kind=="phaseDispersion" || kind=="delay" || kind=="reverb" || kind=="eq" || kind=="saturator" || Scanner::inputCountFor(kind)>0 || kind=="altWarper" || kind=="osc" || kind=="macroOscillator" || kind=="operatorFm" || kind=="imageScanner" || isAudioUtility(kind) || isSamplerKind(kind) || Modulation::isShaperKind(kind);
 }
 int audioNodeIndex(const Slots& slots,const var& model,const String& id){
     const int effect=effectIndex(slots,id);if(effect>=0)return effect;
@@ -119,7 +119,8 @@ void Modulation::completeDefinitions(var& model) {
         auto* definition=m.getDynamicObject();
         int kind=kindIds.indexOf(m["kind"].toString());
         if(!definition || kind<0)continue;
-        if(m["name"].toString().trim().isEmpty())definition->setProperty("name",kindTitles[kind]);
+        const auto name=m["name"].toString();
+        if(name.trim().isEmpty() || (kind==scannerFx && name=="Scanner"))definition->setProperty("name",kindTitles[kind]);
         if(!m.hasProperty("gates"))definition->setProperty("gates",Array<var>{});
         if(kind==midiSource && !m.hasProperty("ccs"))definition->setProperty("ccs",Array<var>{});
         if(hasOscillatorPitch(kindIds[kind])){
@@ -167,7 +168,7 @@ void Modulation::completeDefinitions(var& model) {
             for(const auto& p:defaults.getDynamicObject()->getProperties())
                 if(!m.hasProperty(p.name))definition->setProperty(p.name,p.value);
         }
-        if(kind==scannerFx){
+        if(kind==scannerFx || kind==scanner8Fx){
             if(!m.hasProperty("scan"))definition->setProperty("scan",0.);
             if(!m.hasProperty("scanInverted"))definition->setProperty("scanInverted",false);
         }
@@ -202,6 +203,11 @@ void Modulation::completeDefinitions(var& model) {
     }
     if(auto* routes=model["modRoutes"].getArray())for(auto& route:*routes){
         const auto key=route["key"].toString();
+        if(isBuiltinRootParameter(key.toRawUTF8()) && route["label"]==var("Root Note")){
+            for(const auto& target:*mods)if(target["id"]==route["to"] && builtinBinding(target,key).spec){
+                route.getDynamicObject()->setProperty("label","Root");break;
+            }
+        }
         if(key=="tune" && route["label"]==var("Tune")){
             for(const auto& target:*mods)if(target["id"]==route["to"] && target["kind"]==var("osc")){
                 route.getDynamicObject()->setProperty("label","Coarse");break;
@@ -230,6 +236,7 @@ Modulation::Modulation(const Slots& slots,const var& model,double rate,SampleBan
     if(images)images->validateSize(model["mods"]);
     const auto& routes=list(model["modRoutes"]);
     require(routes.size()<=4096,"Too many modulation mappings.");
+    routeBindings.reserve((size_t)routes.size());
     // Capture resolved patch-unit values while reading sparse definitions, including kind-specific defaults.
     std::map<String,NamedValueSet> parameterBases;
     for(const auto& route:routes)parameterBases.try_emplace(route["to"].toString());
@@ -250,6 +257,7 @@ Modulation::Modulation(const Slots& slots,const var& model,double rate,SampleBan
             return v;
         };
         n.kind=(Kind)choice(m,"kind",kindIds);
+        if(n.kind>=lfo && n.kind<=randomMod)n.polaritySignals=std::make_unique<PolaritySignals>();
         OscillatorPitch pitch;
         if(hasOscillatorPitch(kindIds[n.kind])){
             const auto reference=numberOr(m,"pitchReference",oscillatorPitchReference(m,kindIds[n.kind]),-49,49);
@@ -341,10 +349,10 @@ Modulation::Modulation(const Slots& slots,const var& model,double rate,SampleBan
             n.operatorSynth=std::make_unique<OperatorSynth>(rate,s,m["operatorBanks"],old<0?nullptr:previous->operatorSynth(old));
             n.oscMidiPath=upstreamMidiLinks(model,n.id);
         }
-        if(n.kind==scannerFx){
+        if(const int count=Scanner::inputCountFor(m["kind"].toString());count>0){
             require(!m.hasProperty("scanInverted") || m["scanInverted"].isBool(),"Invalid Scan CV polarity.");
             require(list(m["gates"]).isEmpty(),"Scanner accepts Scan CV modulation.");
-            n.scanner=std::make_unique<Scanner>(rate,quantum,readNumber("scan",0.,0.,1.),(bool)m["scanInverted"],n.bypassed);
+            n.scanner=std::make_unique<Scanner>(count,rate,quantum,readNumber("scan",0.,0.,1.),(bool)m["scanInverted"],n.bypassed);
         }
         if(n.kind==imageScan){
             n.imageScanner=std::make_unique<ImageScanner>(rate,m,images,n.bypassed);
@@ -608,26 +616,32 @@ Modulation::Modulation(const Slots& slots,const var& model,double rate,SampleBan
         require(src>=0 && (module?module->type.values.size()!=0:(!isAudioOnly(src) || operatorSynth(src) || imageScanner(src)))
             && nodes[src].kind!=triggerClock && r.hasProperty("depth"),"Invalid modulation source or depth.");
         const int port=valuePort(definitions[src],r["fromPort"]);
+        const auto polarity=routePolarity(r,src);
         const auto matches=[&](const Source& s){return s.index==src && s.port==port;};
         if(key==powerKey){
-            auto& target=power[powerIndex(dest)];
+            const auto index=powerIndex(dest);
+            auto& target=power[index];
             require(std::none_of(target.sources.begin(),target.sources.end(),matches),"Duplicate On/Off mapping.");
             target.mapped=true;
-            target.sources.push_back({src,numberOr(r,"depth",1,-1,1),port});
+            routeBindings.push_back({RouteBinding::power,index,target.sources.size()});
+            target.sources.push_back({src,numberOr(r,"depth",1,-1,1),port,polarity});
             continue;
         }
         const int destMod=find(dest);
         if(destMod>=0 && ((key=="input" && (nodes[destMod].kind==invert || nodes[destMod].kind>=chebyshev)) ||
-                         (key=="scanCv" && nodes[destMod].kind==scannerFx))){
+                         (key=="scanCv" && nodes[destMod].scanner))){
             auto& inputs=nodes[destMod].mixInputs;
             require(inputs.empty(),"This module accepts one modulation input.");
-            inputs.push_back({src,numberOr(r,"depth",1,-1,1),port});continue;
+            routeBindings.push_back({RouteBinding::input,destMod,inputs.size()});
+            inputs.push_back({src,numberOr(r,"depth",1,-1,1),port,polarity});continue;
         }
         if(destMod>=0 && ((nodes[destMod].kind==modMixer && key=="mix") || (nodes[destMod].kind==gain && key=="amplitude"))){
             auto& inputs=nodes[destMod].mixInputs;
             require(std::none_of(inputs.begin(),inputs.end(),matches),"Duplicate modulation input.");
             const double depth=numberOr(r,"depth",1,-1,1);
-            inputs.push_back({src,key=="mix" && !mixerInputs.audible(r)?0.:depth,port});continue;
+            const bool audible=key!="mix" || mixerInputs.audible(r);
+            routeBindings.push_back({RouteBinding::input,destMod,inputs.size(),audible});
+            inputs.push_back({src,audible?depth:0.,port,polarity});continue;
         }
         int ti=0;while(ti<(int)targets.size() && (targets[ti].node!=dest || targets[ti].key!=key))++ti;
         if(ti==(int)targets.size()){
@@ -663,13 +677,38 @@ Modulation::Modulation(const Slots& slots,const var& model,double rate,SampleBan
         }
         auto& sources=targets[ti].sources;
         require(std::none_of(sources.begin(),sources.end(),matches),"Duplicate modulation mapping.");
-        sources.push_back({src,numberOr(r,"depth",0,-1,1),port});
+        routeBindings.push_back({RouteBinding::target,ti,sources.size()});
+        sources.push_back({src,numberOr(r,"depth",0,-1,1),port,polarity});
         const auto offsets=modulationOffsets(sources.back());
         targets[ti].minOffset+=offsets.getStart();
         targets[ti].maxOffset+=offsets.getEnd();
     }
     bindPanel(model);
     waveBank();
+}
+Modulation::RoutePolarity Modulation::routePolarity(const var& definition,int source) const {
+    if(!definition.hasProperty("polarity"))return RoutePolarity::inherit;
+    const auto& polarity=definition["polarity"];
+    require(nodes[source].polaritySignals && (polarity==var("bipolar") || polarity==var("unipolar")),
+        "Invalid LFO mapping polarity.");
+    return polarity==var("bipolar")?RoutePolarity::bipolar:RoutePolarity::unipolar;
+}
+void Modulation::editRoute(int index,const var& definition){
+    const auto& binding=routeBindings[(size_t)index];
+    auto& source=(binding.group==RouteBinding::target?targets[binding.owner].sources:
+                  binding.group==RouteBinding::power?power[binding.owner].sources:nodes[binding.owner].mixInputs)[binding.source];
+    const auto polarity=routePolarity(definition,source.index);
+    const double depth=numberOr(definition,"depth",0,-1,1);
+    source.depth=binding.audible?depth:0.;
+    source.polarity=polarity;
+    if(binding.group!=RouteBinding::target)return;
+    auto& target=targets[binding.owner];
+    target.minOffset=target.maxOffset=0;
+    for(const auto& route:target.sources){
+        const auto offsets=modulationOffsets(route);
+        target.minOffset+=offsets.getStart();
+        target.maxOffset+=offsets.getEnd();
+    }
 }
 void Modulation::dependencies(std::vector<std::vector<int>>& deps,const std::vector<int>& stages) const {
     for(int i=0;i<size();++i){
@@ -791,7 +830,17 @@ void Modulation::applyVca(int index,AudioBuffer<float>& audio,int count,AudioBuf
 void Modulation::renderScanner(int index,AudioBuffer<float>& output,int count,bool observe){
     const auto& node=nodes[index];
     const auto* cv=node.mixInputs.empty()?nullptr:&node.mixInputs.front();
-    node.scanner->process(output,count,cv?nodes[cv->index].signal.data():nullptr,cv?cv->depth:0.,observe);
+    const float* signal=nullptr;
+    std::array<float,quantum> portSignal;
+    if(cv){
+        const auto& source=nodes[cv->index];
+        signal=source.signal.data();
+        if(source.midi || source.moduleSignals || cv->polarity!=RoutePolarity::inherit){
+            for(int i=0;i<count;++i)portSignal[i]=sourceSample(*cv,i);
+            signal=portSignal.data();
+        }
+    }
+    node.scanner->process(output,count,signal,cv?cv->depth:0.,observe);
 }
 void Modulation::renderImageScanner(int index,AudioBuffer<float>& buffer,int count,const ModClock& clock,bool observe){
     auto& node=nodes[index];
@@ -809,6 +858,7 @@ void Modulation::renderImageScanner(int index,AudioBuffer<float>& buffer,int cou
 }
 void Modulation::readScanner(int index,Scanner::Reading& reading,bool fresh){
     const auto& node=nodes[index];
+    reading.modulated=!node.mixInputs.empty();
     const auto offsets=node.bypassed || node.mixInputs.empty()?Range<double>{}:modulationOffsets(node.mixInputs.front());
     node.scanner->read(reading,fresh,offsets);
 }
@@ -947,18 +997,18 @@ double Modulation::randomValue(Node& n,bool hit,double interval){
         r.randomFrom=r.step==1?r.randomTarget:r.heldValue;
         r.randomProgress=0;
     }
-    if(r.step==0)return 0;
+    if(r.step==0)return std::numeric_limits<double>::quiet_NaN();
     r.randomProgress=n.randomSlew==0?1.:jmin(1.,r.randomProgress+1./(sampleRate*interval*n.randomSlew));
     const auto t=r.randomProgress;
     r.heldValue=jmap(t*t*(3.-2.*t),r.randomFrom,r.randomTarget);
-    return n.amount*(n.bipolar?2.*r.heldValue-1.:r.heldValue);
+    return r.heldValue;
 }
 double Modulation::oscillator(Node& n,bool trigger,const ModClock& c,int offset,int sample) {
     auto& r=n.run; double dt=1./sampleRate,position=r.phase;
     bool endpoint=false,triggeredRandom=n.sync==2;
     if(n.timingSource>=0){
         const auto& source=nodes[n.timingSource];position=source.positions[sample];
-        if(!std::isfinite(position))return 0.;
+        if(!std::isfinite(position))return position;
         if(source.mode==2)position=jmin(1.,position);
         endpoint=source.mode==2 && position>=1.;
         triggeredRandom=source.mode!=0;
@@ -976,7 +1026,7 @@ double Modulation::oscillator(Node& n,bool trigger,const ModClock& c,int offset,
     else if(n.kind==wavetable)value=tableSample(n.index,p);
     else value=wave(n.wave,p);
     if(n.timingSource<0 && n.sync!=1)r.phase+=(n.inBeats?c.bpm/(60*beatLength(n.beats,c.beatsPerBar)):n.rate)*dt;
-    return n.bipolar?2*value-1:value;
+    return value;
 }
 void Modulation::renderNode(int index,int count,const float* left,const float* right,const ModClock& c,int offset) {
     auto& n=nodes[index];auto& r=n.run;
@@ -984,6 +1034,7 @@ void Modulation::renderNode(int index,int count,const float* left,const float* r
     if(n.bypassed && n.kind<chebyshev && n.kind!=modMixer && n.kind!=invert){
         r.level=0;r.gate=false;r.pending=0;
         std::fill_n(n.signal.begin(),count,0.f);
+        if(n.polaritySignals)for(auto& signal:*n.polaritySignals)std::fill_n(signal.begin(),count,0.f);
         std::fill_n(n.gateSignal.begin(),count,false);
         std::fill_n(n.riseSignal.begin(),count,false);
         if(n.kind==triggerClock){
@@ -1057,21 +1108,35 @@ void Modulation::renderNode(int index,int count,const float* left,const float* r
                 hit|=gate&&!r.gate;gate|=hit;
             }
             if(n.player || n.macroOsc || n.operatorSynth)r.level=0;
-            else if(n.kind==randomMod){
-                double interval;
-                if(n.timingSource>=0){
-                    const auto& clock=nodes[n.timingSource];
-                    interval=clock.clockIntervals[i];
-                }else if(!n.gates.empty() || n.play || n.clock){
-                    if(hit){if(r.step>0)r.eventInterval=jmax(1./sampleRate,r.eventAge);r.eventAge=0;}
-                    r.eventAge+=1./sampleRate;interval=r.eventInterval;
-                }else{
-                    interval=n.bars?60.*c.beatsPerBar*n.rate/c.bpm:n.inBeats?60.*beatLength(n.beats,c.beatsPerBar)/c.bpm:1./n.rate;
-                    if(r.phase>=1. || r.step==0){hit=true;r.phase=unit(r.phase);}
-                    r.phase+=1./(sampleRate*interval);
-                }
-                r.level=randomValue(n,hit,interval);
-            }else r.level=n.kind<=segments?envelope(n,gate,hit):oscillator(n,hit,c,offset+i,i);
+            else if(n.polaritySignals){
+                double waveValue,amplitude=1.;
+                if(n.kind==randomMod){
+                    double interval;
+                    if(n.timingSource>=0){
+                        const auto& clock=nodes[n.timingSource];
+                        interval=clock.clockIntervals[i];
+                    }else if(!n.gates.empty() || n.play || n.clock){
+                        if(hit){if(r.step>0)r.eventInterval=jmax(1./sampleRate,r.eventAge);r.eventAge=0;}
+                        r.eventAge+=1./sampleRate;interval=r.eventInterval;
+                    }else{
+                        interval=n.bars?60.*c.beatsPerBar*n.rate/c.bpm:n.inBeats?60.*beatLength(n.beats,c.beatsPerBar)/c.bpm:1./n.rate;
+                        if(r.phase>=1. || r.step==0){hit=true;r.phase=unit(r.phase);}
+                        r.phase+=1./(sampleRate*interval);
+                    }
+                    waveValue=randomValue(n,hit,interval);
+                    amplitude=n.amount;
+                }else waveValue=oscillator(n,hit,c,offset+i,i);
+                const bool active=std::isfinite(waveValue);
+                const double unipolar=active?amplitude*waveValue:0.;
+                const double bipolar=active?amplitude*(2.*waveValue-1.):0.;
+                (*n.polaritySignals)[0][i]=(float)unipolar;
+                (*n.polaritySignals)[1][i]=(float)bipolar;
+                r.level=n.bipolar?bipolar:unipolar;
+            }else if(n.kind<=segments)r.level=envelope(n,gate,hit);
+            else{
+                const auto value=oscillator(n,hit,c,offset+i,i);
+                r.level=std::isfinite(value)?(n.bipolar?2.*value-1.:value):0.;
+            }
         }
         n.signal[i]=(float)r.level;n.gateSignal[i]=gate;n.riseSignal[i]=hit;
         r.gate=gate;r.playing=c.playing;
@@ -1378,6 +1443,7 @@ std::pair<uint16_t,uint16_t> Modulation::takeModuleActivity(int i) {
 
 float Modulation::sourceSample(const Source& source,int sample) const {
     const auto& n=nodes[source.index];
+    if(source.polarity!=RoutePolarity::inherit)return (*n.polaritySignals)[source.polarity==RoutePolarity::bipolar][sample];
     if(n.midi)return n.midi->samples[source.port][sample];
     return n.moduleSignals?n.moduleSignals->values[sample][(size_t)source.port]:n.signal[sample];
 }
@@ -1397,7 +1463,8 @@ Range<double> Modulation::modulationOffsets(const Source& route) const {
         lo=source.kind==segments?0:1;hi=0;
         for(const auto& pt:source.points){lo=jmin(lo,pt.y);hi=jmax(hi,pt.y);}
     }
-    if(source.kind==invert || source.kind==modMixer || source.kind>=chebyshev || (source.kind>=lfo && source.bipolar)){lo=2*lo-1;hi=2*hi-1;}
+    const bool bipolar=route.polarity==RoutePolarity::inherit?source.kind>=lfo && source.bipolar:route.polarity==RoutePolarity::bipolar;
+    if(source.kind==invert || source.kind==modMixer || source.kind>=chebyshev || bipolar){lo=2*lo-1;hi=2*hi-1;}
     if(source.kind==modMixer){hi=source.bypassed?1.:std::abs(source.outputDepth.getTargetValue());lo=-hi;}
     if(source.module && source.module->bipolar(route.port))lo=-1.;
     if(source.midi && route.port==MidiSource::pitchwheel)lo=-1.;
@@ -1764,7 +1831,7 @@ void Modulation::bindPanel(const var& model) {
     std::map<std::pair<String,String>,size_t> lookup;
     for(size_t i=0;i<targets.size();++i){
         const auto& t=targets[i];
-        if(t.hasMeterRange())lookup.emplace(std::make_pair(t.node,t.key),i);
+        lookup.emplace(std::make_pair(t.node,t.key),i);
     }
     std::vector<PanelBinding> next;
     if(!lookup.empty())for(const auto& c:list(model["controls"])){
@@ -1774,7 +1841,7 @@ void Modulation::bindPanel(const var& model) {
             const auto& m=maps[i];double low=m["low"],span=(double)m["high"]-low;
             const auto target=lookup.find({m["node"].toString(),m["key"].toString()});
             if(span!=0 && target!=lookup.end()){
-                next.push_back({Identifier(c["id"].toString()),target->second,i,low,span});break;
+                next.push_back({Identifier(c["id"].toString()),target->second,i,low,span});
             }
         }
     }
@@ -1794,6 +1861,7 @@ var Modulation::panelMeters(const CriticalSection& audioLock) const {
     auto result=object({});
     for(size_t i=0;i<readings.size();++i){
         const auto& m=panelBindings[i];const auto& t=targets[m.target];const auto sample=readings[i];
+        if(!t.hasMeterRange() || result.hasProperty(m.id))continue;
         auto project=[&](double v){return jlimit(0.,1.,(v-m.low)/m.span);};
         const double a=project(limitTarget(sample.base+t.minOffset,t.steps)),b=project(limitTarget(sample.base+t.maxOffset,t.steps));
         result.getDynamicObject()->setProperty(m.id,object({{"low",jmin(a,b)},{"high",jmax(a,b)},{"value",project(sample.value)},{"mapping",m.mapping}}));

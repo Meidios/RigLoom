@@ -48,7 +48,7 @@ const modNumbers={
   feedbackOffset:{label:'Feedback',min:-7,max:7,initial:0,step:1,hint:'Offsets feedback in the selected voice'},
   triggerVelocity:{label:'Trigger Velocity',unit:'%',min:0,max:100,scale:100,initial:100},
   operatorOutput:{key:'outputDb',label:'Output',unit:'dB',min:-60,max:0,initial:0},
-  macroRoot:{key:'rootNote',label:'Root Note',min:0,max:120,initial:60,step:1},
+  macroRoot:{key:'rootNote',label:'Root',caption:'',min:0,max:120,initial:60,step:1},
   harmonics:{label:'Harmonics',unit:'%',min:0,max:100,scale:100,initial:50},
   timbre:{label:'Timbre',unit:'%',min:0,max:100,scale:100,initial:50},
   morph:{label:'Morph',unit:'%',min:0,max:100,scale:100,initial:50},
@@ -58,7 +58,7 @@ const modNumbers={
   pitchEnvelope:{label:'Pitch Envelope',unit:'%',min:-100,max:100,scale:100,initial:0},
   timbreEnvelope:{label:'Timbre Envelope',unit:'%',min:-100,max:100,scale:100,initial:0},
   morphEnvelope:{label:'Morph Envelope',unit:'%',min:-100,max:100,scale:100,initial:0},
-  rootNote:{label:'Root Note',min:0,max:127,initial:60,step:1},
+  rootNote:{label:'Root',min:0,max:127,initial:60,step:1},
   keyTrack:{label:'Key Track',unit:'%',min:0,max:100,scale:100,initial:100},
   velocityAmount:{label:'Velocity',unit:'%',min:0,max:100,scale:100,initial:100,hint:'Velocity to Gain'},
   loopCrossfade:{label:'Crossfade',unit:'%',min:0,max:50,scale:100,initial:0,hint:'Overlap at the loop seam, as a percentage of the Loop range'},
@@ -269,7 +269,15 @@ function createMidiPanel(id,element){
 }
 function createModPanel(initial,port,mirrored=false){
   const {id,kind}=initial,spec=modKinds[kind],lfo=spec.group==='LFO',updates=[];
-  const controlMeters=new Map(),faces=[];
+  const controlMeters=new Map(),faces=[],modulationHandles=[];
+  function addModulationHandle(face,key,label,range){
+    if(!mirrored)modulationHandles.push(modulationHandle(face,()=>key,label,range));
+  }
+  function refreshModulation(){
+    if(!modulationHandles.length)return;
+    const routes=modRoutesTo(id);
+    for(const refresh of modulationHandles)refresh(routes);
+  }
   const element=el('div','','modPanel'),scope=el('div','','modWave'),options=el('div','','modOptions');
   scope.classList.toggle('largeModScope',spec.sampler||['Envelopes','LFO','Shaper'].includes(spec.group)||
     ['trigger','invert','textModulator','osc'].includes(kind));
@@ -285,7 +293,7 @@ function createModPanel(initial,port,mirrored=false){
   let selectedBand=initial.bands?.[0]?.id;
   const activeBand=m=>m?.bands?.find(b=>b.id===selectedBand)??m?.bands?.[0];
   const parameterModel=m=>kind==='eq'?activeBand(m):m;
-  function save(key,value,field){
+  function save(key,value,field,numeric=false){
     const bandId=kind==='eq'?activeBand(current())?.id:null;
     return editInspector(p=>{
       const node=modById(id,p),m=kind==='eq'?node?.bands.find(b=>b.id===bandId):node;
@@ -309,7 +317,7 @@ function createModPanel(initial,port,mirrored=false){
       if(kind==='crystal' && key==='crystalRepeatPitch' && value===8)
         m.crystalRepeatSeed=newCrystalRepeatSeed(m.crystalRepeatSeed);
       m[key]=value;
-    },{field});
+    },{field,parameterNode:numeric?id:undefined});
   }
   function choice(parent,key,label,choices,initialValue,convert=v=>v,visible=()=>true,division=null){
     const select=selectField(parent,label);select.dataset.param=key;
@@ -413,10 +421,14 @@ function createModPanel(initial,port,mirrored=false){
     const accessible=label+(unit?' ('+unit+')':'');input.setAttribute('aria-label',accessible);wrap.title=hint??accessible;
     const suffix=unit?el('span',unit):null;
     entry.append(input);if(suffix)entry.append(suffix);
-    if(!peakFader)wrap.append(el('span',caption,'modCaption'));
+    if(!peakFader&&caption)wrap.append(el('span',caption,'modCaption'));
     parent.append(wrap);
     const noteName=['rootNote','stringRoot','wakeRoot','strataRoot'].includes(key)?el('span','','sampleNoteName'):null;
-    if(noteName)entry.append(noteName);
+    if(noteName){
+      noteName.setAttribute('aria-hidden','true');
+      entry.append(noteName);
+      entry.classList.add('noteValue');
+    }
     const pan=name==='pan';
     const panReadout=pan?el('span','','panReadout'):null;
     if(panReadout){
@@ -477,7 +489,10 @@ function createModPanel(initial,port,mirrored=false){
       return value===null?null:roundTenth(value*(suffix.textContent==='s'?1000:1));
     }
     function display(v){
-      if(noteName)noteName.textContent=['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'][v%12]+(Math.floor(v/12)-1);
+      if(noteName){
+        noteName.textContent=['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'][v%12]+(Math.floor(v/12)-1);
+        input.setAttribute('aria-valuetext',noteName.textContent+' · MIDI '+v);
+      }
       if(face&&(v!==lastShown||shownUnit(v)!==lastUnit)){
         model.value=position(v);face.display(model.value);
         lastUnit=shownUnit(v);
@@ -494,7 +509,7 @@ function createModPanel(initial,port,mirrored=false){
     function refresh(m){wrap.hidden=!visible(m);if(!pending)display(read(m));}
     const write=async v=>{
       display(v);++pending;
-      try{await save(key,v/scale,input);}
+      try{await save(key,v/scale,input,true);}
       finally{--pending;if(current())refresh(current());}
     };
     const fromDial=t=>{
@@ -504,6 +519,19 @@ function createModPanel(initial,port,mirrored=false){
     if(dial){
       face=makeSurfaceFace(model,t=>act(()=>write(fromDial(t)))(),'map');
       controlMeters.set(key,face.meter);
+      if(!mirrored)modulationHandles.push(modulationHandle(face.element,wrap.mappingKey,label,(route,depth,polarity)=>{
+        const parameter=builtinControlCatalog[kind]?.find(p=>p.key===key);
+        if(!parameter||!['linear','log','integer'].includes(parameter.scale))return '';
+        const lo=parameter.min*scale,hi=parameter.max*scale,v=read(current());
+        const offset=lo===0?1:0,logarithmic=parameter.scale==='log';
+        const ratio=logarithmic?(hi+offset)/(lo+offset):1;
+        const base=logarithmic?Math.log((v+offset)/(lo+offset))/Math.log(ratio):(v-lo)/(hi-lo);
+        return lfoMappingRange(route,depth,polarity,base,t=>{
+          const value=logarithmic?(lo+offset)*Math.pow(ratio,t)-offset:lo+t*(hi-lo);
+          const parsed=step===1?Math.round(value):value;
+          return [format(parsed),shownUnit(parsed)].filter(Boolean).join(' ');
+        });
+      }));
       slider=face.element.querySelector('.faceInput');slider.setAttribute('aria-valuemin',min);slider.setAttribute('aria-valuemax',max);
       if(envelopeTime)slider.setAttribute('aria-label',label);
       if(peakFader){
@@ -612,6 +640,7 @@ function createModPanel(initial,port,mirrored=false){
     bandView=createMidiPanel(id,element);updates.push(bandView.update);
   }else if(patchModuleSpec(kind)){
     bandView=createPatchModulePanel({initial,element,scope,options,knobs,save,current,choice,beatField,numeric,mirrored,
+      addRateModulation:(face,key)=>{controlMeters.set(key,face.meter);addModulationHandle(face.element,key,'Rate');},
       refreshParameters:()=>{const m=current();if(m)for(const update of updates)update(m);}});
     updates.push(bandView.update);
   }else if(spec.sampler){
@@ -662,23 +691,28 @@ function createModPanel(initial,port,mirrored=false){
       toggle(options,'reverse','Reverse','Reverse playback');
       const snap=toggle(options,'snapZero','','Snap edited markers to the nearest left-channel zero crossing');
       snap.append(icon('magnet'));snap.setAttribute('aria-label','Snap to Zero');
-      const loopRow=el('div','','sampleLoopOptions');options.after(loopRow);
-      choice(loopRow,'loopStyle','Loop Direction',[['wrap','Wrap'],['pingpong','Ping-Pong']],'wrap');
-      const seam=el('span','','sampleSeam');loopRow.append(seam);
+      const loop=m=>m.playback==='loop';
+      const crossfade=m=>loop(m)&&m.loopStyle!=='pingpong';
+      numeric(knobs,'loopCrossfade',true,crossfade);
+      const bounds=controls('sampleFields sampleBounds');
+      numeric(bounds,'start',false);numeric(bounds,'end',false);
+      numeric(bounds,'rootNote',false);numeric(bounds,'keyTrack',true);
+      const loopRow=controls('sampleFields sampleLoopOptions');
+      numeric(loopRow,'loopIn',false);numeric(loopRow,'loopOut',false);
+      choice(loopRow,'loopStyle','Direction',[['wrap','Wrap'],['pingpong','Ping-Pong']],'wrap')
+        .setAttribute('aria-label','Loop Direction');
+      const seam=el('span'),duration=el('div','','sampleSeam');
+      duration.append(el('span','Fade Time'),seam);loopRow.append(duration);
       updates.push(m=>{
-        loopRow.hidden=m.playback!=='loop';
-        const s=m.sample,range=sampleRange(m);
-        if(s?.rate&&m.loopStyle!=='pingpong'){
-          const frames=Math.round(range.loopOut*s.frames)-Math.round(range.loopIn*s.frames);
-          seam.textContent='Crossfade · '+sampleTimeText(frames>1?frames*(m.loopCrossfade??0)/s.rate:0);
-        }else seam.textContent='';
+        loopRow.hidden=!loop(m);
+        const s=m.sample;
+        duration.hidden=!s?.rate||!crossfade(m);
+        if(duration.hidden)return;
+        const range=sampleRange(m);
+        const frames=Math.round(range.loopOut*s.frames)-Math.round(range.loopIn*s.frames);
+        seam.textContent=sampleTimeText(frames>1?frames*(m.loopCrossfade??0)/s.rate:0);
       });
-      numeric(knobs,'loopCrossfade',true,m=>m.playback==='loop'&&m.loopStyle!=='pingpong');
-      const markers=controls('nodeFields');
-      for(const name of ['start','end','loopIn','loopOut'])numeric(markers,name,false,m=>!name.startsWith('loop')||m.playback==='loop');
-      const pitch=controls('nodeFields');
-      numeric(pitch,'rootNote',false);numeric(pitch,'keyTrack',true);
-      const envelope=controls();
+      const envelope=controls('sampleEnvelope');
       for(const name of ['sampleAttack','sampleDecay','sampleSustain','sampleRelease'])
         numeric(envelope,name,true,m=>name!=='sampleRelease'||m.playback!=='once');
     }else{
@@ -690,6 +724,7 @@ function createModPanel(initial,port,mirrored=false){
     const selectBand=slot=>{
       selectedBand=slot;
       const m=current();if(m)for(const refresh of updates)refresh(m);
+      refreshModulation();
     };
     const select=selectField(options,'Band');
     select.setAttribute('aria-label','Band');select.onchange=()=>selectBand(Number(select.value));
@@ -859,6 +894,7 @@ function createModPanel(initial,port,mirrored=false){
     scope.before(options);scope.classList.add('macroMonitor');
     const header=el('div','','macroStatus'),pitch=el('span','','macroPitch'),effectiveModel=el('span','','macroLiveModel');
     header.append(pitch,effectiveModel);scope.append(header);
+    numeric(header,'macroRoot',false,m=>m.macroMode==='drone');
     const meters=outputLabels(initial).map((label,i)=>{
       const row=el('div','','macroLane'),track=el('div','','macroMeter'),fill=el('span','','macroMeterFill');
       track.setAttribute('role','meter');track.setAttribute('aria-label',label+' level');track.setAttribute('aria-valuemin','-72');track.setAttribute('aria-valuemax','0');
@@ -888,7 +924,7 @@ function createModPanel(initial,port,mirrored=false){
     const extra=controls();
     for(const name of ['macroLevel','macroDecay','lpgColour','pitchEnvelope','timbreEnvelope','morphEnvelope'])numeric(extra,name,true);
     const output=controls('nodeFields');
-    numeric(output,'macroRoot',false);numeric(output,'oscOutput','fader');
+    numeric(output,'oscOutput','fader');
   }else if(kind==='imageScanner'){
     bandView=createImageScannerPanel(scope,initial,save,current);
     loadDroppedAsset=bandView.loadImage;
@@ -909,9 +945,10 @@ function createModPanel(initial,port,mirrored=false){
     const detail=controls('nodeFields');
     numeric(detail,'rootNote',false);numeric(detail,'triggerVelocity',true);numeric(detail,'operatorOutput','fader');
     updates.push(bandView.bankActions(detail));
-  }else if(kind==='scanner'){
+  }else if(spec.scannerInputs){
     options.remove();knobs.remove();
     bandView=createScannerPanel(scope,initial,save,current);
+    if(!mirrored)modulationHandles.push(bandView.modulationHandle);
     updates.push(bandView.update);
   }else if(kind==='altWarper'){
     const modes=[
@@ -1036,13 +1073,19 @@ function createModPanel(initial,port,mirrored=false){
     for(const [key,meter] of controlMeters)meter(meters?.[band?eqParameterKey(band.id,key):key]);
     showNodeActivity?.(m,reading,rendered,now,ports);
   }
-  return {element,showActivity,triggerSettings,loadDroppedAsset,disconnect(){for(const face of faces)face.disconnect();bandView?.disconnect?.();},update(m){for(const refresh of updates)refresh(m);}};
+  return {element,showActivity,refreshModulation,triggerSettings,loadDroppedAsset,
+    disconnect(){for(const face of faces)face.disconnect();bandView?.disconnect?.();},
+    update(m){for(const refresh of updates)refresh(m);refreshModulation();}};
 
   function outputFader(host,label,key,audio){
     const scale=audio?1:100,initialValue=audio?0:1;
     const row=createLevelFader(audio,()=>((current()?.[key]??initialValue)*scale),
       (v,field)=>save(key,v/scale,field),!audio);
-    if(row.meter)controlMeters.set(key,row.meter);
+    if(row.meter){
+      controlMeters.set(key,row.meter);
+      addModulationHandle(row.track,key,label,(route,depth,polarity)=>
+        lfoMappingRange(route,depth,polarity,((current()?.[key]??1)+1)/2,t=>currentText((2*t-1)*100)+'%'));
+    }
     row.root.dataset.param=key;host.append(row.root);
     updates.push(()=>row.update(label));
     return row.root;
@@ -1174,7 +1217,7 @@ function createLevelFader(audio,read,write,feedback=false){
   };
   liveField(field,()=>decimalValue(field),v=>apply(v,field),()=>currentText(read()),min+' to '+max+' '+unit,
     {value:read,defaultValue:audio?0:100,face:fader});
-  return {root,meter,update(label){
+  return {root,track,meter,update(label){
     name.textContent=name.title=label;
     for(const input of [fader,field])input.setAttribute('aria-label',label+' ('+unit+')');
     refresh();

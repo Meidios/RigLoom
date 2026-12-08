@@ -159,8 +159,8 @@ RoutePlan::RoutePlan(const Slots& slots, const var& model, int block,double rate
         const auto& inputPort=link["toPort"];
         const double destPort=inputPort.isVoid()?0.:(double)inputPort;
         const auto* module=dst>out?modulation.patchModule(dst-out-1):nullptr;
-        const int inputCount=dst>out && modulation.scannerProcessor(dst-out-1)?Scanner::inputCount
-            :module?module->type.audioInputCount():1;
+        const auto* scanner=dst>out?modulation.scannerProcessor(dst-out-1):nullptr;
+        const int inputCount=scanner?scanner->channelCount():module?module->type.audioInputCount():1;
         require((inputPort.isVoid() || number(inputPort)) && destPort==std::floor(destPort) && destPort>=0 && destPort<inputCount,
                 "Unknown audio input port.");
         fromPorts[dst].push_back(port);
@@ -1021,7 +1021,8 @@ bool Chain::prepareLayout(const Slots& nodes, var& model, bool restoring) {
                 require(binding.spec || target,"The mapped parameter is unavailable.");
                 const auto savedLabel=m["label"].toString();
                 const bool oldOscTune=binding.spec && key=="tune" && savedLabel=="Tune" && binding.spec->supports("osc");
-                if(savedLabel.trim().isEmpty() || oldOscTune || (binding.spec && key=="index" && isLegacyWavetablePositionLabel(savedLabel))){
+                const bool oldRoot=binding.spec && isBuiltinRootParameter(binding.spec->key) && savedLabel=="Root Note";
+                if(savedLabel.trim().isEmpty() || oldOscTune || oldRoot || (binding.spec && key=="index" && isLegacyWavetablePositionLabel(savedLabel))){
                     const auto label=binding.spec?binding.spec->label(binding.element):target->getName(96);
                     m.getDynamicObject()->setProperty("label",label.isEmpty()?key:label);
                 }
@@ -1087,36 +1088,78 @@ void Chain::rebuild(PlanInstall reason) {
 namespace {
 struct BuiltinEdit {int index; BuiltinBinding binding; double value;};
 
+int modRouteIndex(const var& layout,const var& identity){
+    const auto& routes=layout["modRoutes"];
+    for(int i=0;i<routes.size();++i){
+        const auto& route=routes[i];
+        if(route["from"]==identity["from"] && route["to"]==identity["to"] &&
+           route["key"]==identity["key"] && (int)route["fromPort"]==(int)identity["fromPort"])return i;
+    }
+    throw std::runtime_error("The modulation mapping no longer exists.");
+}
+
 bool collectBuiltinEdits(const var& previous,const var& next,std::vector<BuiltinEdit>& edits){
     if(!previous.isArray() || !next.isArray() || previous.size()!=next.size())return false;
     for(int i=0;i<next.size();++i){
         const auto& before=previous[i];const auto& after=next[i];
         if(JSON::toString(before)==JSON::toString(after))continue;
         const auto kind=before["kind"].toString();
-        if(before["kind"]!=after["kind"] || (kind!="phaseDispersion" && !patchModuleType(kind)))return false;
+        const auto* moduleType=patchModuleType(kind);
+        if(before["kind"]!=after["kind"])return false;
+        const bool scanner=Scanner::inputCountFor(kind)>0, lfo=kind=="lfo", segments=kind=="segments";
+        if(!moduleType && kind!="phaseDispersion" && !scanner && !lfo && !segments)return false;
         auto comparison=after.clone();
         auto* object=comparison.getDynamicObject();
         for(const auto& entry:after.getDynamicObject()->getProperties()){
-            const auto& key=entry.name;
             const auto& candidate=entry.value;
-            if(candidate.equalsWithSameType(before[key]))continue;
-            if(key.toString().startsWith("traceUnipolar"))return false;
-            if(kind=="mesoTyphoon" && key.toString()=="textureMode" && ((int)before[key]==7 || (int)candidate==7))return false;
-            const auto binding=builtinBinding(after,key.toString());
+            const auto& prior=before[entry.name];
+            if(candidate.equalsWithSameType(prior))continue;
+            const auto key=entry.name.toString();
+            // These controls change running DSP state without altering the route plan.
+            if(scanner && key!="scan")return false;
+            if(lfo && key!="rate" && key!="phase")return false;
+            if(segments && key!="duration")return false;
+            if(key.startsWith("traceUnipolar"))return false;
+            if(moduleType && key=="textureMode" &&
+                (isTexturePendulum(moduleType->kind,(int)prior) || isTexturePendulum(moduleType->kind,(int)candidate)))return false;
+            const auto binding=builtinBinding(after,key);
             if(!binding.spec)return false;
-            object->setProperty(key,before[key]);
+            object->setProperty(entry.name,prior);
             const double value=candidate;
             const auto& spec=*binding.spec;
             const auto validType=spec.scale==BuiltinControl::toggle?candidate.isBool():number(candidate);
             require(validType && value>=spec.low && value<=spec.high
                 && (!spec.discreteId() || value==std::floor(value)),
-                "Invalid module parameter: "+key.toString());
+                "Invalid module parameter: "+key);
             edits.push_back({i,binding,value});
         }
         if(JSON::toString(before)!=JSON::toString(comparison))return false;
     }
     return true;
 }
+}
+var Chain::modRoute(const var& identity) const {
+    const ScopedLock edit(editLock);
+    return layout["modRoutes"][modRouteIndex(layout,identity)].clone();
+}
+var Chain::editModRoute(const var& identity,const var& settings){
+    const ScopedLock edit(editLock);
+    require(settings.isObject() && (settings.hasProperty("depth") || settings.hasProperty("polarity")),
+        "Invalid modulation mapping edit.");
+    const int index=modRouteIndex(layout,identity);
+    auto& routes=*layout["modRoutes"].getArray();
+    auto next=routes[index].clone();
+    auto* definition=next.getDynamicObject();
+    if(settings.hasProperty("depth"))definition->setProperty("depth",settings["depth"]);
+    if(settings.hasProperty("polarity")){
+        if(settings["polarity"].isVoid())definition->removeProperty("polarity");
+        else definition->setProperty("polarity",settings["polarity"]);
+    }
+    auto result=next.clone();
+    const ScopedLock guard(lock);
+    plan->modulation.editRoute(index,next);
+    routes.set(index,std::move(next));
+    return result;
 }
 void Chain::editPatch(var next, const String& changedControl,const var& newInstrument) {
     const ScopedLock edit(editLock);
@@ -1565,12 +1608,13 @@ var Chain::graphStatus(bool wires){
     }
     for(const auto& [index,scan]:scanners){
         Array<var> inputs;
-        for(const auto& trace:scan.traces)inputs.add(traceData(trace));
+        const int count=graph.modulation.scannerProcessor(index)->channelCount();
+        for(int i=0;i<count;++i)inputs.add(traceData(scan.traces[i]));
         int connectedInputs=0;
         const auto& stage=graph.stages[graph.stageFor[slots.size()+1+index]];
         for(const auto& input:stage.inputs)connectedInputs|=1<<input.toPort;
         auto reading=object({{"position",scan.position},{"manualPosition",scan.manualPosition},
-            {"inputs",inputs},{"connectedInputs",connectedInputs}});
+            {"inputs",inputs},{"connectedInputs",connectedInputs},{"modulated",scan.modulated}});
         if(scan.modulationRange)reading.getDynamicObject()->setProperty("modulationRange",object({
             {"low",scan.modulationRange->getStart()},{"high",scan.modulationRange->getEnd()}}));
         levels[Identifier(graph.modulation.id(index))].getDynamicObject()->setProperty("scanner",reading);

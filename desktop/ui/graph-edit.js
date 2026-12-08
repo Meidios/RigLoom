@@ -115,9 +115,10 @@ function insertGraphNodes({point,duplicate=false}={}) {
 }
 
 function closeGraphMenu() {if(graphMenu){graphMenu.remove();graphMenu=null;scheduleCanvasEditors();}}
-function showCanvasMenu(e,box,items,title=null) {
+function showCanvasMenu(e,box,items,title=null,className='') {
   closeGraphMenu();
   const menu=el('div','','graphMenu'+(title?' graphTargetMenu':''));graphMenu=menu;
+  if(className)menu.classList.add(className);
   menu.tabIndex=-1;menu.setAttribute('role','menu');menu.setAttribute('aria-label',title??box.getAttribute('aria-label'));
   if(title)menu.append(el('strong',title,'graphMenuTitle'));
   for(const [label,key,enabled,run] of items) {

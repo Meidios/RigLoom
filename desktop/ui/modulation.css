@@ -3,10 +3,10 @@
 .builtins summary::-webkit-details-marker{display:none}.builtins summary i{width:13px;height:13px}
 .builtins[open] summary i{transform:rotate(90deg)}.builtins summary small{margin-left:auto;color:var(--muted)}
 .builtins h3{font-size:12px;color:var(--muted);margin:9px 4px 5px}
-.modShelfGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;margin:0 2px 9px}
-.modTile{display:grid;gap:4px;text-align:left;padding:6px 7px;background:var(--canvas);cursor:grab;min-width:0}
-.modTile span{font-size:11px;line-height:1.3}.modTile svg{width:100%;height:27px}
-.modTile:has(.shelfPreview){grid-template-columns:minmax(0,1fr);justify-content:stretch}
+.modShelfGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,92px),1fr));gap:5px;margin:0 2px 9px}
+.modTile{display:grid;grid-template:54px minmax(22px,auto)/minmax(0,1fr);place-items:center;gap:0;padding:0;background:var(--canvas);cursor:grab;min-width:0}
+.modTile>svg{display:block;width:calc(100% - 10px);height:44px;pointer-events:none}
+.modTile>span{display:grid;place-items:center;place-self:stretch;padding:3px 4px;text-align:center;overflow-wrap:anywhere;font-size:11px;line-height:1.3}
 .modTile .shelfPreview{display:block;background:var(--canvas);color:var(--wireAudio);border-radius:4px;pointer-events:none}
 .modTile .shaperPreview,.modTile[data-kind=modMixer] .shelfPreview{color:var(--wireMod)}
 .modTile[data-kind=midi] .shelfPreview{color:var(--wireMidi)}
@@ -64,7 +64,11 @@
 .modWave.macroMonitor{overflow:visible;padding:5px 9px 6px}
 .macroStatus{display:flex;justify-content:space-between;align-items:center;gap:8px;min-height:21px;padding-bottom:3px;color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}
 .macroStatus.sounding .macroPitch{color:var(--ink)}
-.macroLiveModel{color:var(--wireMod);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.macroPitch,.macroLiveModel{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.macroLiveModel{margin-inline-start:auto;color:var(--wireMod)}
+.macroLiveModel:empty{display:none}
+.macroStatus .modNumber{flex:0 0 38px;margin-inline-start:auto}
+.modPanel .macroStatus input[data-param=rootNote]{height:18px;min-height:0;padding-block:0}
 .macroLane{position:relative;display:grid;grid-template-columns:27px minmax(0,1fr);align-items:center;gap:7px;height:20px;color:var(--muted);font-size:10px}
 .modNode[data-mod-kind=macroOscillator] .macroMonitor{padding-block:3px 0}
 .modNode[data-mod-kind=macroOscillator] .macroLane{height:var(--port-pitch)}
@@ -138,7 +142,7 @@
 .dispersionNote{color:var(--ink);font-size:11px}
 .patchNode[data-mod-kind=delay]{--modNodeWidth:304px}
 .patchNode[data-mod-kind=saturator]{--modNodeWidth:312px}
-.patchNode[data-mod-kind=scanner]{--modNodeWidth:252px}
+.patchNode:is([data-mod-kind=scanner],[data-mod-kind=scanner8]){--modNodeWidth:276px}
 .patchNode[data-mod-kind=altWarper]{--modNodeWidth:252px}
 .modPanel[data-kind=altWarper]{--controlAccent:var(--wireAudio)}
 .modPanel[data-kind=altWarper] .modKnobs{justify-content:space-evenly}
@@ -149,12 +153,12 @@
 .warperPreview text{font-size:10px;fill:var(--muted);font-variant-numeric:tabular-nums}
 .warperPreview .warperLive{fill:var(--wireAudio)}
 .warperPoints>.field{grid-column:1/-1}
-.modNode[data-mod-kind=scanner]>.port[data-port=mapping]{visibility:hidden}
-.mappingDrag .modNode[data-mod-kind=scanner]>.port[data-port=mapping],
+.modNode:is([data-mod-kind=scanner],[data-mod-kind=scanner8])>.port[data-port=mapping]{visibility:hidden}
+.mappingDrag .modNode:is([data-mod-kind=scanner],[data-mod-kind=scanner8])>.port[data-port=mapping],
 .modNode.scannerMapped>.port[data-port=mapping]{visibility:visible}
-.modPanel[data-kind=scanner]{--controlAccent:var(--wireAudio)}
-.scannerBody{display:grid;grid-template-columns:minmax(0,1fr) 52px 29px;gap:5px;align-items:stretch}
-.scannerLanes{display:grid;gap:4px;min-width:0}
+.modPanel:is([data-kind=scanner],[data-kind=scanner8]){--controlAccent:var(--wireAudio)}
+.scannerBody{display:grid;grid-template-columns:minmax(0,1fr) 62px 29px;gap:6px 12px;align-items:stretch}
+.scannerLanes{display:grid;gap:9px;min-width:0}
 .scannerLane{position:relative;display:grid;grid-template-columns:18px minmax(0,1fr);align-items:center;height:24px;
   border:1px solid var(--edge);border-radius:5px;background:var(--canvas);color:var(--muted)}
 .scannerLane>span{text-align:center;font-size:11px;font-variant-numeric:tabular-nums}
@@ -168,11 +172,11 @@
 .scannerPeaks{opacity:.62}
 .scannerFader.controlFace{aspect-ratio:auto;height:100%;margin:0;min-height:0}
 .scannerFader .modDot{fill:var(--wireMod)}
+[data-skin=graphite] .scannerFader .modDot{fill:var(--buttonActive);filter:drop-shadow(0 0 3px var(--buttonActive))}
 .scannerPolarity{display:grid;align-content:center;gap:3px}
 .scannerPolarity button{width:29px;min-width:0;height:28px;min-height:0;padding:0;font-size:15px;line-height:1}
 .scannerPolarity button[aria-pressed=true]{border-color:var(--wireMod);color:var(--wireMod);background:var(--pressed)}
-.scannerFooter{display:flex;justify-content:space-between;align-items:center;min-height:24px;padding:3px 1px 0;font-size:11px}
-.scannerCvLabel{color:var(--wireMod)}
+.scannerValue{grid-column:2;justify-self:center;align-items:center;position:relative;inset-inline-start:-13px}
 .scannerReadout{color:var(--ink);font-variant-numeric:tabular-nums}
 @media (forced-colors: none) {
   [data-theme="dark"] .scannerLane { background:var(--inset-face);box-shadow:var(--inset-edge); }
@@ -272,15 +276,34 @@
 .sampleMarker:is([data-marker=loopIn],[data-marker=loopOut])::after{top:auto;bottom:0;transform:scaleY(-1)}
 .sampleMarker[data-marker=loopOut]::after{transform:scale(-1)}
 .samplePlot button.sampleMarker:focus-visible{outline-offset:-2px}
-.modPanel[data-kind=sampler] .modOptions{align-items:center;flex-wrap:wrap;gap:5px}
+.modPanel[data-kind=sampler]{container-type:inline-size}
+.sharinganBody .modPanel[data-kind=sampler]{min-width:220px}
+.modPanel[data-kind=sampler] .modOptions{align-items:center;gap:5px}
 .modPanel[data-kind=sampler] .modOptions button{min-height:26px;padding:2px 7px;font:inherit}
 .sampleModes button{border-radius:0}.sampleModes{flex:1}.sampleModes button{flex:1;white-space:nowrap}
 .modPanel[data-kind=sampler] .modOptions button[data-param=snapZero]{padding:3px 5px}
-.sampleLoopOptions{display:flex;align-items:center;gap:6px;margin-top:6px;border-block:1px solid var(--edge);padding-block:3px}
-.modPanel .sampleLoopOptions .field{display:flex;flex-direction:row;align-items:center;gap:6px;flex:none;color:var(--muted);font-size:11px}
-.modPanel .sampleLoopOptions select{width:auto;min-height:23px}
-.sampleSeam{margin-left:auto;text-align:right;white-space:nowrap}
-.modPanel:is([data-kind=sampler],[data-kind=tinySampler]) button[aria-pressed=true]{color:var(--wireAudio);border-color:var(--wireAudio);background:color-mix(in srgb,var(--wireAudio) 10%,var(--canvas))}
+.modPanel[data-kind=sampler] :is(.modKnobs,.sampleEnvelope){display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);justify-items:center}
+.modPanel[data-kind=sampler] .modKnobs{padding-bottom:2px}
+.modPanel[data-kind=sampler] .sampleFields{grid-template-columns:repeat(4,minmax(0,1fr));align-items:start}
+.sampleFields .modNumber{display:grid;gap:4px}
+.modPanel .sampleFields :is(.modNumber input,select){width:min(100%,58px);min-height:24px;margin-top:0}
+.modPanel .sampleFields select{width:100%}
+.sampleFields .modCaption,.modPanel .sampleFields>.field{font-size:11px;line-height:15px}
+.modPanel .sampleFields>.field{gap:4px}
+.sampleBounds .modDial .controlFace{width:30px}
+.modPanel .sampleBounds .modDial .modValue input{min-height:17px}
+.noteValue{position:relative}
+.noteValue .sampleNoteName{position:absolute;inset-inline-start:4px;top:50%;transform:translateY(-50%);color:var(--ink);pointer-events:none}
+.noteValue input:not(:focus){-webkit-text-fill-color:transparent;text-shadow:none}
+.noteValue:focus-within .sampleNoteName{display:none}
+.sampleSeam{display:grid;gap:4px;justify-items:end;line-height:15px;text-align:right}
+.sampleSeam>span:last-child{display:grid;align-items:center;min-height:24px;color:var(--ink)}
+@container (max-width:264px){
+  .modPanel[data-kind=sampler] .sampleFields{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .modPanel[data-kind=sampler] .modOptions{display:grid;grid-template-columns:1fr auto}
+  .modPanel[data-kind=sampler] .sampleModes{grid-column:1/-1}
+}
+.modPanel[data-kind=tinySampler] button[aria-pressed=true]{color:var(--wireAudio);border-color:var(--wireAudio);background:color-mix(in srgb,var(--wireAudio) 10%,var(--canvas))}
 .modPanel[data-kind=tinySampler] .modKnobs{align-items:center;justify-content:space-between;gap:8px;padding:6px 1px 0}
 .modPanel[data-kind=tinySampler] .modDial{display:grid;grid-template-columns:44px auto;grid-template-rows:auto auto;width:auto;max-width:none;flex:0 1 auto;column-gap:3px;align-items:center;justify-items:start}
 .modPanel[data-kind=tinySampler] .controlFace{grid-column:1;grid-row:1/3;width:44px}
@@ -389,6 +412,7 @@
 .modWave .curveEditor{height:auto;touch-action:none}
 .curvePoint{fill:var(--panel);stroke:var(--link);stroke-width:1.6;cursor:grab}.curvePoint.chosen{fill:var(--link)}
 .mixerChannels{max-height:260px;overflow-y:auto}
+.patchNode[data-mod-kind=audioMixer] .mixerChannels{max-height:none}
 .levelFader{display:grid;grid-template-columns:40px minmax(0,1fr) 45px 18px;align-items:center;gap:5px;min-height:34px}
 .levelFader>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .levelFader small,.mixerEmpty{color:var(--muted)}
@@ -418,11 +442,33 @@
 .mappingGroup h4{margin:0 0 6px;font-size:12px;overflow-wrap:anywhere}
 .mappingRows{display:grid;gap:6px}
 .modBinding{display:grid;grid-template-columns:minmax(0,1fr) minmax(62px,.85fr) auto;align-items:center;gap:6px}
+.modBinding:has(.mappingPolarity){grid-template-columns:minmax(0,1fr) minmax(62px,.8fr) minmax(54px,75px) auto}
+.modBinding .mappingPolarity{width:100%;min-width:0;padding-inline:4px;font-size:11px;text-overflow:ellipsis}
 .modBinding .mappingParameter{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .modBinding .unitField{position:relative;display:block;margin:0}
 .modBinding .unitField input{display:block;padding-right:23px;font-variant-numeric:tabular-nums;appearance:textfield}
 .modBinding .unitField input::-webkit-inner-spin-button,.modBinding .unitField input::-webkit-outer-spin-button{appearance:none;margin:0}
 .modBinding .unitField span{position:absolute;right:7px;top:50%;transform:translateY(-50%);pointer-events:none}
+.modPanel .modulationHandle{
+  position:absolute;z-index:2;left:0;top:0;width:16px;height:16px;min-height:0;min-width:0;
+  padding:1px;border:1px solid var(--border);border-radius:4px;color:var(--wireMod);
+  background:linear-gradient(135deg,var(--surfaceTop),var(--surfaceBottom));
+  box-shadow:0 1px 2px var(--surfaceShadow);cursor:ns-resize;touch-action:none;
+}
+.modulationHandle i{width:10px;height:10px}
+.modulationSourceMenu{max-height:min(320px,calc(100vh - 8px));overflow:auto}
+.modPanel .modulationHandle:hover{background:var(--hover)}
+.modPanel .modulationHandle:active{background:var(--pressed)}
+.modPanel .modulationHandle:focus-visible{outline:1px solid var(--muted);outline-offset:1px}
+[data-skin=graphite] .modPanel .modulationHandle{background:var(--card);box-shadow:none;color:var(--routingMod)}
+[data-skin=graphite] .modPanel .modulationHandle:hover{background:var(--hover);filter:drop-shadow(0 0 2px var(--routingMod))}
+[data-skin=graphite] .modPanel .modulationHandle:active{background:var(--pressed)}
+.levelFaderTrack>.modulationHandle{top:-6px}
+.modulationDragReadout{
+  position:absolute;z-index:3;top:-23px;left:0;max-width:none;white-space:nowrap;pointer-events:none;
+  background:var(--card);border:1px solid var(--border);border-radius:4px;padding:3px 5px;
+  color:var(--ink);font-size:10px;font-variant-numeric:tabular-nums;
+}
 .modTile>i{height:27px;width:27px;color:var(--wireMod)}
 
 .splitOutputs{margin:5px 0 0;border-top:1px solid var(--edge)}
@@ -530,7 +576,9 @@
 }
 .patchNode.patchModuleNode{--modNodeWidth:350px}
 .patchNode[data-mod-kind=harmonicBand]{--modNodeWidth:308px}
-.patchNode[data-mod-kind=loom],.patchNode[data-mod-kind=slide],.patchNode[data-mod-kind=paperTrace]{--modNodeWidth:380px}
+.patchNode[data-mod-kind=loom]{--modNodeWidth:768px}
+.patchNode[data-mod-kind=strata]{--modNodeWidth:592px}
+.patchNode[data-mod-kind=slide],.patchNode[data-mod-kind=paperTrace]{--modNodeWidth:380px}
 .patchModulePanel{--modControlHeight:28px}
 .patchNode[data-mod-kind=spectralCompressor]{--modNodeWidth:384px}
 .patchNode:is([data-mod-kind=fet76],[data-mod-kind=opto2a]){--modNodeWidth:320px}
@@ -569,9 +617,32 @@
 .classicSwitches{display:flex;align-items:center;gap:4px}
 .classicSwitches>span{color:var(--muted);font-size:11px}
 .classicSwitches>button.icon{width:28px;height:28px;padding:0}
-.classicEffectPanel .classicBandDials{grid-template-columns:minmax(0,1fr) 75px;align-items:center}
-.classicBandDials .nodeFader{grid-column:1;grid-row:1}
-.classicBandDials .modDial{grid-column:2;grid-row:1}
+.modPanel[data-kind=ott] .patchModuleDisplay{width:min(100%,278px);margin-inline:auto}
+.modPanel[data-kind=ott] .patchModuleDisplay .moduleMonitor{display:block;min-height:0}
+.modPanel[data-kind=ott]{container-type:inline-size}
+.sharinganBody .modPanel[data-kind=ott]{min-width:220px}
+.modPanel[data-kind=ott] .modKnobs{grid-template-columns:repeat(6,minmax(0,1fr))}
+.modPanel[data-kind=ott] .modKnobs .modCaption{font-size:10px}
+@container (max-width:294px){
+  .modPanel[data-kind=ott] .modKnobs .modValue{display:grid;justify-items:center;gap:0}
+  .modPanel[data-kind=ott] .modKnobs .modValue input{text-align:center}
+}
+@container (max-width:264px){
+  .modPanel[data-kind=ott] .modKnobs{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .modPanel[data-kind=ott] .modKnobs .modValue{display:flex;gap:2px}
+  .modPanel[data-kind=ott] .modKnobs .modValue input{text-align:right}
+}
+.ottBands{--ott-band-columns:32px minmax(0,1fr) 60px;gap:0}
+:is(.ottBandHeadings,.ottBandRow){display:grid;grid-template-columns:var(--ott-band-columns);align-items:center;gap:8px}
+.ottBandHeadings{color:var(--muted);font-size:11px}
+.ottBandHeadings>span:last-child{grid-column:3;text-align:center}
+.ottBandRow .nodeFader{grid-column:2;grid-template-columns:minmax(0,1fr) 55px}
+.ottBandRow .modDial{grid-column:3;grid-template-rows:auto auto}
+.patchModulePanel .ottBandRow .modDial .controlFace{width:38px}
+.patchModulePanel .ottBandRow .modDial .modValue{margin-top:-3px}
+.patchModulePanel .ottBandRow .modDial .modValue input{min-height:17px}
+.ottBandRow .nodeFader .modValue{justify-content:end}
+.ottBandRow .nodeFader .modValue input{width:37px}
 .sharinganBody .effectModulePanel .modOptions{flex-wrap:wrap}
 .sharinganBody .effectModulePanel .modOptions .field{min-width:75px}
 .sharinganBody .effectModulePanel .textureFaders{grid-template-columns:repeat(4,minmax(0,1fr))}
@@ -629,7 +700,7 @@
 .patchModulePanel .modOptions{align-items:end;gap:4px}
 .patchModulePanel .modOptions button{min-height:var(--modControlHeight);padding:2px 7px}
 .patchModulePanel :is(.modOptions,.nodeFields) button.icon{width:var(--modControlHeight);height:var(--modControlHeight);padding:0}
-.strataTableActions{display:flex;flex:none;gap:4px}
+.strataTableActions{display:flex;flex:none;gap:4px;margin-inline-start:auto}
 .patchModulePanel[data-kind=wake] .modOptions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) repeat(3,auto)}
 .patchModulePanel[data-kind=wake] .bankSelector{grid-template-columns:repeat(2,minmax(0,1fr)) auto auto;align-items:end}
 .patchModulePanel button[data-param=traceReverse]>i{rotate:-90deg}
@@ -660,7 +731,7 @@
 .nodeControls .moduleFile:empty{display:none}
 .nodeFaders{gap:3px}
 .modPanel[data-kind=cistern] .nodeFader:nth-child(3n+4){border-top:1px solid var(--edge);padding-top:3px}
-.modPanel:is([data-kind=macroOscillator],[data-kind=loom]) .nodeDials:not(.bankControls){grid-template-columns:repeat(3,minmax(0,1fr))}
+.modPanel[data-kind=macroOscillator] .nodeDials:not(.bankControls){grid-template-columns:repeat(3,minmax(0,1fr))}
 .nodeFields>.modDial{justify-self:center}
 .nodeFields:has(>.modDial){align-items:center}
 .nodeFader{display:grid;width:100%;grid-template-columns:25% minmax(0,1fr) 64px;align-items:center;gap:5px}
@@ -674,6 +745,64 @@
 .bankSelector:has(>button.icon){grid-template-columns:minmax(0,1fr);grid-auto-flow:column;gap:4px}
 .bankSelector>.field:only-child{grid-column:1/-1}
 .bankControls{border:0;padding-top:0}
+.modPanel:is([data-kind=loom],[data-kind=strata]){container-type:inline-size}
+.sharinganBody .modPanel:is([data-kind=loom],[data-kind=strata]){min-width:304px}
+:is(.loomLayout,.strataLayout){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 0;padding-block:2px 6px}
+.loomColumn{display:grid;grid-row:span 3;grid-template-rows:subgrid;min-width:0}
+:is(.loomColumn,.strataColumn):first-child{padding-inline-end:12px}
+:is(.loomColumn,.strataColumn):last-child{padding-inline-start:12px;border-inline-start:1px solid var(--edge)}
+.modPanel[data-kind=loom] .patchModuleDisplay{width:min(100%,320px);margin:0 auto;align-self:start}
+:is(.loomLayout,.strataLayout) .moduleMonitor{display:block}
+:is(.loomLayout,.strataLayout) :is(.nodeControls,.modKnobs){margin:0}
+.loomStringControls{display:grid;align-content:space-between;gap:8px}
+.loomLayout .loomStringPicker{padding:0;border:0}
+.loomStringKnobs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px}
+.loomLayout .loomTone{grid-template-columns:repeat(4,minmax(0,1fr));border-top:1px solid var(--edge)}
+.loomLayout :is(.loomTone,.loomPickup){align-items:start;padding-top:12px;gap:8px 4px}
+.loomPickup{grid-template-columns:repeat(3,minmax(0,1fr))}
+.loomLayout .loomTuning{display:grid;grid-template-columns:44px repeat(3,minmax(0,1fr)) auto 28px;gap:5px}
+.loomLayout .loomTuning .modNumber{display:grid;gap:3px}
+.loomLayout .loomTuning .modNumber input{margin:0}
+.loomLayout .nodeFader{grid-template-columns:74px minmax(0,1fr) 66px}
+.loomLayout .loomOutput{align-content:center}
+@container (max-width:659px){
+  .loomLayout{grid-template-columns:minmax(0,1fr);row-gap:14px}
+  .loomLayout .loomColumn{grid-row:auto;grid-template-rows:auto;gap:12px;padding-inline:0;border-inline-start:0}
+  .loomLayout .loomColumn:last-child{border-top:1px solid var(--edge);padding-top:12px}
+}
+@container (max-width:344px){
+  .loomLayout .loomTuning{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+.strataColumn{display:flex;flex-direction:column;min-width:0;gap:7px}
+.strataLayout .modOptions{flex-wrap:nowrap;margin:0}
+.strataLayout .modOptions>.field{flex-basis:0}
+.strataLayout .modOptions>.moduleFile{min-width:0;flex:1;align-self:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.strataLayout .modOptions>.moduleFile:empty{display:none}
+.modPanel[data-kind=strata] .patchModuleDisplay{margin-inline:0}
+.strataLayout .modDial .controlFace{width:min(100%,36px)}
+.strataLayout .modDial input{min-height:17px}
+.strataPositions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));justify-items:center;gap:4px}
+.strataPathOptions,.strataWrap{display:flex;align-items:center;gap:4px}
+.strataWrap{margin-inline-start:auto;color:var(--muted);font-size:11px}
+.strataPathOptions button,.strataLayout .strataPlayback button.icon{min-height:24px;padding:2px 6px}
+.strataWrap button,.strataLayout .strataPlayback button.icon{width:24px;padding-inline:0}
+.strataLayout .strataPlayback button.icon{height:24px}
+.strataLayout .strataImport{grid-template-columns:minmax(0,1fr) auto;align-items:center}
+.strataLayout .strataImport>.field{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:5px;font-size:11px}
+.strataImport .gateSource{grid-column:auto}
+.strataLayout :is(.strataPitch,.strataShape){grid-template-columns:repeat(4,minmax(0,1fr));justify-items:center;align-items:start}
+.strataLayout .strataPitch{padding-top:0}
+.strataLayout .strataShape{grid-template-columns:repeat(3,minmax(0,1fr))}
+.strataPitch>.modNumber{width:44px;display:grid;gap:3px}
+.strataPitch>.modNumber input{min-height:24px}
+.strataLayout .strataPlayback{grid-template-columns:minmax(0,1fr) 24px repeat(3,minmax(0,1fr));justify-items:center;align-items:center;gap:4px}
+.strataLayout .strataOutput{margin-top:auto}
+.strataOutput .nodeFader{grid-template-columns:50px minmax(0,1fr) 64px}
+@container (max-width:519px){
+  .strataLayout{grid-template-columns:minmax(0,1fr)}
+  .strataLayout .strataColumn{padding-inline:0;border-inline-start:0}
+  .strataLayout .strataColumn:last-child{border-top:1px solid var(--edge);padding-top:12px}
+}
 .patchModuleDisplay :is(.moduleTrace,.moduleGuide,.moduleRoomOutline,.reflectionTaps,.roomBoundary){
   stroke:var(--wireAudio);stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}
 .patchModuleDisplay .moduleGuide{stroke:var(--lane,var(--wireMod));stroke-width:1;stroke-dasharray:3 2}

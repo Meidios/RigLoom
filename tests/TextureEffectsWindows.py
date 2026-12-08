@@ -14,9 +14,7 @@ from GroupedPortsWindows import check_port_geometry
 
 
 EFFECTS = {
-    "clouds": ("Clouds", 350, 4),
-    "typhoon": ("Typhoon", 350, 8),
-    "mesoTyphoon": ("MesoTyphoon", 350, 9),
+    "typhoonUnified": ("Typhoon", 350, 11),
     "ametista": ("Ametista", 350, 0),
     "spectralCompressor": ("Spectral Compressor", 384, 0),
 }
@@ -31,6 +29,8 @@ def check_effect_nodes(page, work):
     cdp = page.context.new_cdp_session(page)
     cdp.send("Emulation.setDeviceMetricsOverride", dict(width=1740, height=960, deviceScaleFactor=1, mobile=False))
     page.set_default_timeout(8000)
+    page.evaluate("()=>{$('library').classList.add('open');$('search').value='Granular';$('search').oninput();}")
+    assert page.locator('.modTile').evaluate_all('tiles=>tiles.map(tile=>tile.dataset.kind)') == ['typhoonUnified']
     for kind, (name, _, _) in EFFECTS.items():
         page.evaluate("name=>{$('library').classList.add('open');$('search').value=name;$('search').oninput();}", name)
         tile = page.get_by_role("button", name="Add " + name, exact=True)
@@ -43,8 +43,7 @@ def check_effect_nodes(page, work):
         p.mods.forEach((m,i)=>p.positions[m.id]={x:60+(i%3)*410,y:85+Math.floor(i/3)*390});
         const ids=Object.fromEntries(p.mods.map(m=>[m.kind,m.id]));
         p.positions.IN={x:-120,y:35};p.positions.OUT={x:1010,y:480};
-        p.links=[{from:'IN',to:ids.clouds},{from:ids.clouds,to:ids.typhoon},
-          {from:ids.typhoon,to:ids.mesoTyphoon},{from:ids.mesoTyphoon,to:ids.ametista},
+        p.links=[{from:'IN',to:ids.typhoonUnified},{from:ids.typhoonUnified,to:ids.ametista},
           {from:ids.ametista,to:ids.spectralCompressor},{from:'IN',to:ids.spectralCompressor,toPort:1},
           {from:ids.spectralCompressor,to:'OUT'}];
         p.midiLinks=[{from:'IN',to:ids.ametista}];
@@ -78,8 +77,13 @@ def check_effect_nodes(page, work):
             if modes:
                 select = panel.locator('select[data-param="textureMode"]')
                 assert select.locator("option").count() == modes
+                assert select.locator("option").all_text_contents()[6:] == [
+                    "Beat Repeat", "Spectral Clouds", "Shoegaze", "Chaotic Pendulum", "ADSR Envelope"
+                ]
                 for mode in range(modes):
                     choose(kind, "textureMode", mode)
+                    assert panel.locator('input[data-param="textureMix"]').is_visible()
+                    assert panel.locator('input[data-param="textureWetGain"]').is_visible()
                     assert panel.locator(".textureFaders input[type=number]:visible").count() >= 2
                     assert panel.locator(".textureFaders .controlFace:visible").first.evaluate("face=>face.offsetHeight") == 68
                 choose(kind, "textureMode", 0)
@@ -100,9 +104,14 @@ def check_effect_nodes(page, work):
         if captures := os.environ.get("RIGLOOM_EFFECTS_CAPTURES"):
             page.screenshot(path=str(Path(captures) / f"{theme}.png"))
     assert dimensions[0] == dimensions[1], dimensions
-    assert set(previous_selection[:4]) != set(previous_selection[4:]), previous_selection
+    assert set(previous_selection[:2]) != set(previous_selection[2:]), previous_selection
 
-    choose("mesoTyphoon", "textureMode", 7)
+    choose("typhoonUnified", "textureMode", 9)
+    trim = node("typhoonUnified").locator('input[data-param="textureWetGain"]')
+    trim.fill('6.125')
+    trim.press('Enter')
+    trim.blur()
+    wait_until(lambda: page.evaluate("state.patch.mods.find(m=>m.kind==='typhoonUnified').textureWetGain===6.125"))
     choose("ametista", "amInterval", 2)
     choose("spectralCompressor", "specMode", 1)
     choose("spectralCompressor", "specWindow", 6)
@@ -111,7 +120,7 @@ def check_effect_nodes(page, work):
     wait_until(lambda: portable.exists() and page.evaluate("!state.dirty&&!$('save').disabled"))
     with zipfile.ZipFile(portable) as archive:
         chain = ET.fromstring(archive.read("chain.xml"))
-        assert chain.get("version") == "49"
+        assert chain.get("version") == "53"
         patch = json.loads(chain.find("Patch").text)
         label = json.loads(archive.read("preset.json"))["name"] if "preset.json" in archive.namelist() else portable.stem
     shutil.copy2(portable, work / "presets" / portable.name)
@@ -124,11 +133,11 @@ def check_effect_nodes(page, work):
     check_port_geometry(page)
 
     page.evaluate("commit(p=>{p.links=[];p.midiLinks=[];p.modRoutes=[]})")
-    assert page.evaluate(Path(__file__).with_name("BuiltinParameterPanels.js").read_text(encoding="utf-8")) == 64
+    assert page.evaluate(Path(__file__).with_name("BuiltinParameterPanels.js").read_text(encoding="utf-8")) == 66
     assert hashlib.sha256(index.read_bytes()).digest() == digest
     assert not index.with_name("library-scan.lock").exists()
     assert not failures, failures
-    print("PASS: five effects, all mode selectors, both themes, compact geometry, icon states, snapshot and 64 parameter panels.", flush=True)
+    print("PASS: unified Typhoon, 11 modes, Mix and Wet Gain, dual themes, ports, v53 recall and compatible parameter panels.", flush=True)
 
 
 if __name__ == "__main__":

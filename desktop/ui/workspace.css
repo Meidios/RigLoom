@@ -111,9 +111,11 @@
   [data-skin="graphite"] :is(#chain,.builtins) [data-signal="gate"] { --signal: var(--routingGate); }
   [data-skin="graphite"] :is(#chain,.builtins) [data-signal="mod"] { --signal: var(--routingMod); }
   [data-skin="graphite"] #chain [data-signal="control"] { --signal: var(--routingControl); }
-  [data-skin="graphite"] #chain .port::before,
-  [data-skin="graphite"] #chain .cable {
+  [data-skin="graphite"] #chain .port::before {
     filter: drop-shadow(0 0 2px color-mix(in srgb,var(--signal) 82%,transparent));
+  }
+  [data-skin="graphite"] #chain .cable {
+    filter: drop-shadow(0 0 1.25px color-mix(in srgb,var(--signal) 60%,transparent));
   }
   [data-skin="graphite"] #chain .cable:is(.selected,.preview,.insertTarget) {
     filter: drop-shadow(0 0 3px var(--signal));
@@ -185,18 +187,12 @@
     border-color: color-mix(in srgb,var(--muted) 78%,var(--border));
     border-radius: 7px;
   }
-  [data-skin="graphite"] .builtins .modTile {
-    grid-template: 36px minmax(21px,auto) / minmax(0,1fr);
-    place-items: center;
-  }
   [data-skin="graphite"] .builtins .modTile > svg {
-    width: calc(100% - 14px);
     background: transparent;
     color: var(--signal,var(--ink));
   }
   [data-skin="graphite"] .builtins .modTile :is(.traceLine,.tableFrame) { stroke: currentColor; }
   [data-skin="graphite"] .builtins .modTile .traceFill { fill: currentColor; opacity: .08; }
-  [data-skin="graphite"] .builtins .modTile > span,
   [data-skin="graphite"] #controlPresets .presetTile > .presetCaption {
     display: grid;
     place-items: center;
@@ -204,6 +200,9 @@
     padding: 3px 4px;
     overflow-wrap: anywhere;
     text-align: center;
+  }
+  [data-skin="graphite"] .builtins .modTile > span,
+  [data-skin="graphite"] #controlPresets .presetTile > .presetCaption {
     font-weight: 600;
     background: var(--sectionPlate);
     color: var(--canvas);

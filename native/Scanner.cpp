@@ -7,20 +7,20 @@ namespace {
 constexpr double transitionSeconds = .005;
 }
 
-Scanner::Scanner(double rate, int block, double scan, bool inverted, bool bypassed)
-    : manualScan(scan), position(scan), polarity(inverted ? -1. : 1.),
+Scanner::Scanner(int channels, double rate, int block, double scan, bool inverted, bool bypassed)
+    : inputCount(channels), manualScan(scan), position(scan), polarity(inverted ? -1. : 1.),
       maximumStep(1. / jmax(1., transitionSeconds * rate)), scopeWidth(jmax(1, roundToInt(.001 * rate))) {
-    for (auto& buffer : inputs) buffer.setSize(2, block);
+    for (int i=0;i<inputCount;++i) inputs[i].setSize(2,block);
     wet.reset(rate, transitionSeconds);
     wet.setCurrentAndTargetValue(bypassed ? 0.f : 1.f);
 }
 
 void Scanner::clearInputs(int count) {
-    for (auto& buffer : inputs) buffer.clear(0, count);
+    for (int i=0;i<inputCount;++i) inputs[i].clear(0,count);
 }
 
 void Scanner::process(AudioBuffer<float>& output, int count, const float* cv, double depth, bool observe) {
-    std::array<const float*, inputCount> left, right;
+    std::array<const float*, eightInputs> left, right;
     for (int port = 0; port < inputCount; ++port) {
         left[port] = inputs[port].getReadPointer(0);
         right[port] = inputs[port].getReadPointer(1);

@@ -165,7 +165,7 @@ SamplePlayer::SamplePlayer(const var& def,double rate,SampleBank* bank)
     keyTrack=tiny?0.:parameter(def,"keyTrack",1,0,1);
     velocityAmount=(float)(tiny?1.:parameter(def,"velocityAmount",1,0,1));
     const auto note=parameter(def,"rootNote",60,0,127);
-    require(std::floor(note)==note,"Root Note must be an integer.");root=(int)note;
+    require(std::floor(note)==note,"Root must be an integer.");root=(int)note;
     setTune(tiny?0:parameter(def,"tune",0,-48,48));
     gain.reset(rate,.005);setGain(parameter(def,"gainDb",0,-60,24));gain.setCurrentAndTargetValue(gain.getTargetValue());
     envelope.attack=tiny?0.f:(float)(parameter(def,"attack",0,0,60000)*.001);

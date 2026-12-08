@@ -2,6 +2,63 @@
 
 const canvasViews={map:{x:0,y:0,scale:1},panel:{x:0,y:0,scale:1}};
 
+function initLibraryResize(){
+  const library=$('library'),handle=$('libraryResize'),style=document.body.style;
+  const key='studio.libraryWidth',property='--library-preferred';
+  let resizing=false;
+
+  function limits(){
+    const css=getComputedStyle(library),length=name=>parseFloat(css.getPropertyValue(name));
+    const min=length('--library-min'),max=length('--library-max');
+    if(css.position!=='absolute')return [min,max];
+    return [min,Math.min(max,Math.max(length('--library-default'),innerWidth-length('--library-drawer-reserve')))];
+  }
+  function updateReadout(){
+    const width=Math.round(library.getBoundingClientRect().width);
+    if(!width)return;
+    const [min,max]=limits();
+    handle.ariaValueMin=String(min);handle.ariaValueMax=String(max);
+    handle.ariaValueNow=String(width);handle.ariaValueText=width+' px';
+  }
+  function setWidth(value){
+    const width=Math.round(bounded(value,...limits()));
+    if(width!==Math.round(library.getBoundingClientRect().width))style.setProperty(property,width+'px');
+  }
+  function remember(){
+    try{
+      const width=style.getPropertyValue(property);
+      if(width)localStorage.setItem(key,String(parseFloat(width)));
+      else localStorage.removeItem(key);
+    }catch{/* The library can resize when preferences are unavailable. */}
+  }
+  try{
+    const saved=Number(localStorage.getItem(key));
+    if(Number.isFinite(saved)&&saved>0)style.setProperty(property,saved+'px');
+  }catch{/* Use the default library width. */}
+
+  handle.onpointerdown=e=>{
+    if(e.button!==0||!e.isPrimary||resizing)return;
+    e.preventDefault();handle.focus({preventScroll:true});
+    const initial=library.getBoundingClientRect().width;
+    const move=event=>moveCanvasWithEditors(()=>setWidth(initial+event.clientX-e.clientX));
+    const finish=()=>{resizing=false;handle.classList.remove('dragging');remember();};
+    resizing=true;handle.classList.add('dragging');
+    trackPointer(handle,e,move,async up=>{await move(up);finish();},finish,true);
+  };
+  handle.onkeydown=e=>{
+    if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;
+    e.preventDefault();
+    moveCanvasWithEditors(()=>{
+      const [min,max]=limits(),width=library.getBoundingClientRect().width;
+      setWidth(e.key==='Home'?min:e.key==='End'?max:width+(e.key==='ArrowLeft'?-16:16));
+      remember();
+    });
+  };
+  handle.ondblclick=()=>moveCanvasWithEditors(()=>{style.removeProperty(property);remember();});
+  new ResizeObserver(updateReadout).observe(library);
+  window.addEventListener('resize',updateReadout);
+}
+
 function initCanvasSplit() {
   const deck=$('canvasDeck'),split=$('canvasSplit');
   const min=Number(split.ariaValueMin),max=Number(split.ariaValueMax);

@@ -1,9 +1,9 @@
 'use strict';
 
 function createScannerPanel(scope,initial,save,current){
-  const count=scannerInputNames.length,columns=128;
-  const body=el('div','','scannerBody'),footer=el('div','','scannerFooter');
-  scope.replaceWith(body);body.append(scope);body.after(footer);
+  const count=modKinds[initial.kind].scannerInputs,columns=128;
+  const body=el('div','','scannerBody');
+  scope.replaceWith(body);body.append(scope);
   scope.className='scannerLanes';scope.setAttribute('role','group');scope.setAttribute('aria-label','Scanner audio inputs');
   const lanes=[];
   for(let input=count-1;input>=0;input--){
@@ -21,9 +21,9 @@ function createScannerPanel(scope,initial,save,current){
 
   const readout=el('input','','scannerReadout');
   readout.type='number';readout.min=0;readout.max=100;readout.step='any';readout.setAttribute('aria-label','Manual scan position');
-  const entry=el('label','','modValue');
-  entry.append(readout,el('span','%'));footer.append(el('span','Scan CV','scannerCvLabel'),entry);
-  liveField(readout,()=>validNumber(readout),v=>save('scan',v/100,readout),
+  const entry=el('label','','modValue scannerValue');
+  entry.append(readout,el('span','%'));
+  liveField(readout,()=>validNumber(readout),v=>save('scan',v/100,readout,true),
     ()=>currentText(100*(current()?.scan??0)),'Scan must be between 0 and 100%.',{defaultValue:0});
   const polarity=el('div','','scannerPolarity');
   polarity.setAttribute('role','group');polarity.setAttribute('aria-label','Scan CV polarity');
@@ -35,18 +35,18 @@ function createScannerPanel(scope,initial,save,current){
     polarity.append(button);return button;
   });
 
-  let pending=0,lastLive=-Infinity,livePosition=0,connectedInputs=0,links;
+  let pending=0,lastLive=-Infinity,livePosition=0,connectedInputs=0,cvConnected=false,links;
   const fader=makeSurfaceFace({name:'Scan',type:'slider',orientation:'vertical',min:0,max:100,value:100*(initial.scan??0)},
     act(async percent=>{
       const position=bounded(percent/100,0,1),stop=Math.round(position*(count-1))/(count-1);
       const value=Math.abs(position-stop)<=.005?stop:position;
       ++pending;
       displayManual(value);
-      try{await save('scan',value,input);}finally{--pending;update(current()??initial);}
+      try{await save('scan',value,input,true);}finally{--pending;update(current()??initial);}
     }));
   fader.element.classList.add('scannerFader');
   const input=fader.element.querySelector('input');input.dataset.param='scan';
-  body.append(fader.element,polarity);
+  body.append(fader.element,polarity,entry);
 
   function displayManual(value){
     fader.display(value*100);
@@ -82,6 +82,8 @@ function createScannerPanel(scope,initial,save,current){
     lane.line.setAttribute('d',stroke);lane.peaks.setAttribute('d',ranges);
   }
   function update(model){
+    cvConnected=state.patch?.modRoutes?.some(r=>r.to===initial.id&&r.key==='scanCv')??false;
+    if(model.bypass||(!cvConnected&&!sharinganRuntime))fader.meter(null);
     const nextLinks=state.patch?.links;
     if(links!==nextLinks){
       links=nextLinks;connectedInputs=0;
@@ -91,7 +93,11 @@ function createScannerPanel(scope,initial,save,current){
     switches.forEach((button,i)=>button.setAttribute('aria-pressed',String(!!model.scanInverted===(i===1))));
     showPosition(model,performance.now());
   }
-  return {update,disconnect:fader.disconnect,showActivity(model,reading,rendered,now){
+  const refreshModulation=modulationHandle(fader.element,()=>'scanCv','Scan',(route,depth,mode)=>{
+    const model=current()??initial;
+    return lfoMappingRange(route,model.scanInverted?-depth:depth,mode,model.scan??0,t=>currentText(t*100)+'%');
+  });
+  return {update,modulationHandle:refreshModulation,disconnect:fader.disconnect,showActivity(model,reading,rendered,now){
     const data=reading.scanner;
     const display=model??current();
     // Standalone Sharingan can keep its cached patch across a wire-only edit.
@@ -103,9 +109,9 @@ function createScannerPanel(scope,initial,save,current){
       lastLive=-Infinity;
       for(const lane of lanes)if(lane.history.length)draw(lane,null);
     }
-    const range=data?.modulationRange,live=now-lastLive<=160;
-    const value=live?livePosition:data?.manualPosition;
-    const feedback=range??(live?{low:value,high:value}:null);
+    const modulated=sharinganRuntime?(data?.modulated??cvConnected):cvConnected;
+    const value=now-lastLive<=160?livePosition:data?.manualPosition??display?.scan??0;
+    const feedback=modulated?(data?.modulationRange??{low:value,high:value}):null;
     fader.meter(display?.bypass||!feedback?null:{...feedback,value});
     showPosition(display,now);
   }};

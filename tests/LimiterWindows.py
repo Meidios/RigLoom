@@ -104,11 +104,11 @@ def check_limiter(page, work):
     assert page.evaluate("state.patch.links") == patch["links"]
     check_port_geometry(page)
     page.evaluate("commit(p=>{p.links=[];p.midiLinks=[];p.modRoutes=[]})")
-    assert page.evaluate(Path(__file__).with_name("BuiltinParameterPanels.js").read_text(encoding="utf-8")) == 64
+    assert page.evaluate(Path(__file__).with_name("BuiltinParameterPanels.js").read_text(encoding="utf-8")) == 66
     assert hashlib.sha256(index.read_bytes()).digest() == original_index
     assert not index.with_name("library-scan.lock").exists()
     assert not errors, errors
-    print("PASS: Limiter meters, Auto Release, compact geometry, wiring, both themes, v51 recall and 64 parameter panels.", flush=True)
+    print("PASS: Limiter meters, Auto Release, compact geometry, wiring, both themes, v51 recall and 66 parameter panels.", flush=True)
 
 
 if __name__ == "__main__":

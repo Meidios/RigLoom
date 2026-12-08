@@ -36,31 +36,96 @@ def drop(tile, target):
 def verify(page, work):
     from EditModeWindows import wait_until
     wait_until(lambda: (work / "workspace-ready").exists())
+    index=work/'local'/'Snapshot Tool'/'library-index-v1.json'
+    original=index.read_bytes()
     verify_search_shortcut(page)
+    verify_library_resize(page, output)
     verify_shelf(page, work, output)
+    assert index.read_bytes()==original and not index.with_name('library-scan.lock').exists()
 
 
 def verify_search_shortcut(page):
-    from EditModeWindows import preview_palette
+    from EditModeWindows import preview_palette, wait_until
     viewport = page.context.new_cdp_session(page)
-    search = page.locator("#search")
+    dialog = page.locator('#componentFinder')
+    search = page.locator('#componentFinderSearch')
+    tiles = dialog.locator('.componentFinderTile')
     routing = page.locator("#chain")
+    base = page.evaluate('structuredClone(state.patch)')
+    page.evaluate("""()=>{
+        window.finderTransitions=[];
+        componentFinder.addEventListener('transitionend',e=>{
+            if(e.target===componentFinder&&e.propertyName==='opacity')finderTransitions.push(componentFinder.open);
+        });
+    }""")
     viewport.send("Emulation.setDeviceMetricsOverride", dict(width=1360, height=830, deviceScaleFactor=1, mobile=False))
     for palette in ("graphite", "dark"):
         preview_palette(page, palette)
         routing.press("Control+f")
-        assert search.evaluate("field=>document.activeElement===field")
-    search.fill("QA Format")
+        dialog.wait_for(state='visible')
+        wait_until(lambda:search.evaluate('field=>document.activeElement===field'))
+        assert dialog.get_by_role('button',name='All',exact=True).get_attribute('aria-pressed')=='true'
+        assert tiles.count() == page.evaluate("matchingBuiltinModules('').length")
+        page.wait_for_function('()=>finderTransitions.at(-1)===true')
+        if output:
+            dialog.screenshot(path=output/f'component-finder-{palette}.png',animations='disabled')
+        page.keyboard.press('Escape')
+        dialog.wait_for(state='hidden')
+        page.wait_for_function('()=>finderTransitions.at(-1)===false')
+    routing.press('Control+f')
+    dialog.get_by_role('button',name='Oscillators',exact=True).evaluate('button=>button.click()')
+    assert tiles.evaluate_all("items=>items.length>1&&items.every(t=>modKinds[t.dataset.kind].group==='Oscillators')")
+    search.fill('VCA')
+    assert tiles.count()==0 and dialog.get_by_role('status').inner_text()=='No matching built-in modules'
+    dialog.get_by_role('button',name='All',exact=True).evaluate('button=>button.click()')
+    gain = dialog.locator('.componentFinderTile[data-kind=gain]')
+    assert gain.count()==1
     routing.press("Control+f")
     assert search.evaluate("field=>field.selectionStart===0&&field.selectionEnd===field.value.length")
-    search.fill("")
+    assert gain.evaluate("""async tile=>{
+        tile.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerType:'mouse'}));
+        const grabbed=componentFinder.hasAttribute('data-grab');
+        getComputedStyle(componentFinder).opacity;
+        await Promise.all(componentFinder.getAnimations().map(animation=>animation.finished.catch(()=>{})));
+        const invisible=getComputedStyle(componentFinder).opacity==='0';
+        tile.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0,pointerType:'mouse'}));
+        return grabbed&&invisible&&!componentFinder.hasAttribute('data-grab')&&componentFinder.open;
+    }""")
+    click(gain)
+    assert page.evaluate('state.patch.mods?.length ?? 0')==0
+    double_click(gain)
+    page.wait_for_function("()=>state.patch.mods?.length===1&&state.patch.mods[0].kind==='gain'")
+    dialog.wait_for(state='hidden')
 
     viewport.send("Emulation.setDeviceMetricsOverride", dict(width=1000, height=830, deviceScaleFactor=1, mobile=False))
-    assert search.is_hidden()
     routing.press("Control+f")
-    assert search.is_visible() and search.evaluate("field=>document.activeElement===field")
-    page.keyboard.press("Escape")
-    assert search.is_hidden()
+    search.wait_for(state='visible')
+    assert page.locator('#search').is_hidden()
+    search.fill('Scanner-8')
+    scanner=dialog.locator('.componentFinderTile[data-kind=scanner8]')
+    assert scanner.evaluate("""tile=>{
+        const dataTransfer=new DataTransfer();
+        tile.dispatchEvent(new DragEvent('dragstart',{dataTransfer,bubbles:true}));
+        const rect=componentFinder.getBoundingClientRect();
+        const under=document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2);
+        const dragging=componentFinder.hasAttribute('data-dragging')&&$('chain').contains(under);
+        tile.dispatchEvent(new DragEvent('dragend',{dataTransfer,bubbles:true}));
+        return dragging&&dataTransfer.getData(modDragType)==='scanner8'&&!componentFinder.open;
+    }""")
+    assert page.evaluate('state.patch.mods.length')==1
+    routing.press('Control+f')
+    scanner.wait_for(state='visible')
+    drop(scanner,'#chain .graphFrame')
+    page.wait_for_function("()=>state.patch.mods.some(node=>node.kind==='scanner8')&& !componentFinder.open")
+    dialog.wait_for(state='hidden')
+    routing.press('Control+f')
+    search.wait_for(state='visible')
+    search.fill('Phase Dispersion')
+    search.press('Enter')
+    page.wait_for_function("()=>state.patch.mods.some(node=>node.kind==='phaseDispersion')")
+    dialog.wait_for(state='hidden')
+    page.evaluate('patch=>commit(p=>{Object.assign(p,patch);p.mods=patch.mods??[];})',base)
+    assert page.evaluate('(state.patch.mods?.length??0)===0')
 
     page.locator("#panelTab").press("Enter")
     panel = page.locator("#surfaceCanvas")
@@ -71,8 +136,10 @@ def verify_search_shortcut(page):
     panel.press("Control+f")
     assert search.is_hidden() and panel.evaluate("node=>document.activeElement===node")
     routing.press("Control+f")
-    assert search.is_visible() and search.evaluate("field=>document.activeElement===field")
+    search.wait_for(state='visible')
+    assert search.evaluate("field=>document.activeElement===field")
     page.keyboard.press("Escape")
+    dialog.wait_for(state='hidden')
     page.locator("#dualView").press("Enter")
 
     page.evaluate("()=>$('classes').showModal()")
@@ -80,9 +147,100 @@ def verify_search_shortcut(page):
     page.keyboard.press("Control+f")
     assert page.evaluate("document.activeElement.id") == modal_focus and search.is_hidden()
     page.keyboard.press("Escape")
+    page.emulate_media(reduced_motion='reduce')
+    viewport.send('Emulation.setDeviceMetricsOverride',dict(width=540,height=420,deviceScaleFactor=1,mobile=False))
+    routing.press('Control+f')
+    dialog.wait_for(state='visible')
+    search.fill('')
+    assert dialog.evaluate("""d=>{
+        const box=d.getBoundingClientRect();
+        return box.left>=0&&box.top>=0&&box.right<=innerWidth&&box.bottom<=innerHeight&&
+            getComputedStyle(d).transitionDuration==='0s'&&getComputedStyle(d).transform==='none';
+    }""")
+    if output:
+        dialog.screenshot(path=output/'component-finder-narrow.png',animations='disabled')
+    page.keyboard.press('Escape')
+    page.emulate_media(reduced_motion='no-preference')
     viewport.send("Emulation.clearDeviceMetricsOverride")
     viewport.detach()
-    print("PASS: Ctrl+F focuses Routing search, opens the narrow shelf and stays inactive in Panel and modal dialogs.", flush=True)
+    print('PASS: Ctrl+F finder, categories, aliases, double-click, drag and cancel, Panel and modal exclusion, and reduced motion.',flush=True)
+
+
+def verify_library_resize(page, output=None):
+    from EditModeWindows import preview_palette, wait_until
+    viewport=page.context.new_cdp_session(page)
+    sidebar=page.locator('#library')
+    resize=sidebar.get_by_role('separator',name='Library width')
+    search=sidebar.locator('#search')
+    tiles=sidebar.locator('.modShelfGrid:has([data-kind=osc]) .modTile')
+
+    def size(width,height=830):
+        viewport.send('Emulation.setDeviceMetricsOverride',dict(width=width,height=height,deviceScaleFactor=1,mobile=False))
+        page.evaluate('waitForCanvasPaint()')
+
+    def columns(expected):
+        def first_row():
+            return tiles.evaluate_all("""cards=>{
+                const top=cards[0]?.offsetTop;
+                return cards.filter(c=>c.offsetTop===top).length;
+            }""")
+        wait_until(lambda:first_row()==expected)
+        assert int(resize.get_attribute('aria-valuenow'))==round(sidebar.bounding_box()['width'])
+
+    def drag_to(width):
+        resize.evaluate("""(bar,width)=>{
+            const capture=bar.setPointerCapture, rect=bar.getBoundingClientRect();
+            const start=rect.left+rect.width/2, y=rect.top+30;
+            const last=start+width-$('library').getBoundingClientRect().width;
+            const details={pointerId:41,isPrimary:true,pointerType:'mouse',button:0,bubbles:true,clientY:y};
+            bar.setPointerCapture=()=>{};
+            try{
+                for(const [type,clientX] of [['pointerdown',start],['pointermove',last],['pointerup',last]])
+                    bar.dispatchEvent(new PointerEvent(type,{...details,clientX}));
+            }finally{bar.setPointerCapture=capture;}
+        }""",width)
+        page.wait_for_function("w=>Math.abs($('library').getBoundingClientRect().width-w)<1",arg=width)
+
+    try:
+        size(1360)
+        search.fill('Oscillators')
+        columns(2)
+        for theme in ('graphite','dark'):
+            preview_palette(page,theme)
+            resize.press('Home')
+            columns(1)
+            drag_to(344)
+            columns(3)
+            resize.press('End')
+            columns(4)
+            assert page.evaluate("localStorage.getItem('studio.libraryWidth')")=='480'
+            assert page.evaluate("Math.abs(document.querySelector('.viewTabs').getBoundingClientRect().left-$('chain').getBoundingClientRect().left)<1")
+            if output:
+                sidebar.screenshot(path=output/f'resized-library-{theme}.png',animations='disabled')
+            resize.dispatch_event('dblclick',{'button':0})
+            columns(2)
+            assert page.evaluate("localStorage.getItem('studio.libraryWidth')") is None
+        drag_to(344)
+        size(1000)
+        toggle=page.locator('#libraryToggle')
+        assert sidebar.is_hidden()
+        toggle.press('Enter')
+        columns(3)
+        drag_to(156)
+        columns(1)
+        toggle.press('Enter')
+        assert sidebar.is_hidden()
+        toggle.press('Enter')
+        columns(1)
+        size(1360)
+        columns(1)
+        resize.dispatch_event('dblclick',{'button':0})
+        columns(2)
+    finally:
+        search.fill('')
+        viewport.send('Emulation.clearDeviceMetricsOverride')
+        viewport.detach()
+    print('PASS: library drag, keyboard, reset, saved width, drawer and one to four columns in both themes.',flush=True)
 
 
 def verify_shelf(page, work=None, output=None):

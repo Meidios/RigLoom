@@ -1,3 +1,4 @@
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows.Input;
 using System.Windows.Interop;
@@ -6,12 +7,26 @@ namespace SnapshotStudio;
 
 public partial class Desk {
     static readonly int CanvasWheel = RegisterWindowMessage("SnapshotStudio.CanvasEditor.Wheel");
+    int editorViewportRevision;
+    bool editorViewportParked;
 
     [StructLayout(LayoutKind.Sequential)] struct PixelPoint { public int X, Y; }
     [DllImport("user32")] static extern bool ScreenToClient(IntPtr hwnd, ref PixelPoint point);
 
     [DllImport("user32")] static extern bool IsChild(IntPtr parent, IntPtr child);
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern int RegisterWindowMessage(string name);
+
+    internal void BeforeEditorViewportResize() {
+        if (!ready || closing || mirrorRuntime) return;
+        ++editorViewportRevision;
+        if (!editorViewportParked && gate.CurrentCount != 0) {
+            try {
+                engine.Call(new { cmd = "canvasEditors", enabled = true, park = true });
+                editorViewportParked = true;
+            } catch (IOException) { /* The host may be closing during the resize. */ }
+        }
+        Send(new { editorViewportRevision });
+    }
 
     void TrackEditorChanges() {
         if (!openedEditor && !dirty && exportedState == null) {

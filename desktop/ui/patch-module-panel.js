@@ -10,8 +10,12 @@ function newCrystalRepeatSeed(previous){
   return seed;
 }
 
-function createPatchModulePanel({initial,element,scope,options,knobs,save,current,choice,beatField,numeric,mirrored,refreshParameters}){
+function createPatchModulePanel({initial,element,scope,options,knobs,save,current,choice,beatField,numeric,mirrored,addRateModulation,refreshParameters}){
   const {id,kind}=initial,refresh=[];
+  const layoutControls=kind==='loom'||kind==='strata'?new Map():null;
+  function place(host,keys,control=true,captions={}){
+    for(const key of keys)for(const add of layoutControls.get(key))add(host,control,captions[key]);
+  }
   const detail=el('div','','nodeControls nodeActions');
   const groups=new Map();
   function group(style){
@@ -33,9 +37,9 @@ function createPatchModulePanel({initial,element,scope,options,knobs,save,curren
   }
   element.classList.add('patchModulePanel');
   scope.classList.add('patchModuleDisplay');
-  const arp=kind==='arpeggiator'?arpeggiatorView(element,scope,options,knobs,save,current):null;
+  const arp=kind==='arpeggiator'?arpeggiatorView(element,scope,options,knobs,save,current,addRateModulation):null;
   const effect=effectModulePanel(kind,element,scope,options,knobs,refreshParameters)
-    ??classicEffectPanel(kind,element,scope,options,knobs,refreshParameters);
+    ??classicEffectPanel(kind,element,scope,options,knobs);
   const visible=(key,m)=>{
     if(key==='arpSwing')return m.arpGroove!==0;
     if(key==='arpRate'||key==='arpTime')return !!m.arpSync===(key==='arpRate');
@@ -47,9 +51,9 @@ function createPatchModulePanel({initial,element,scope,options,knobs,save,curren
   };
   const toggleIcons={textureFreeze:'snowflake',amFreeze:'snowflake',roomFreeze:'snowflake',
     el8DetectorHp:'filter-hp',el8DetectorBand:'filter-bp',el8AudioHp:'filter-hp',eqpTube:'audio-waveform',
-    limitAuto:'timer',
+    limitAuto:'timer',loomOn:'power',
     traceRun:'play',traceReverse:'arrow-up',traceStepped:'stepped',traceUnipolar:'unipolar',
-    wakeWrap:'repeat-2',wakeLifetime:'trophy',wakeEnable:'power',strataDrone:'play'};
+    wakeWrap:'repeat-2',wakeLifetime:'trophy',wakeEnable:'power',strataDrone:'play',strataTimedGlide:'timer'};
   for(const param of builtinControlCatalog[kind]){
     const {key,name,label=name,initial,min,max,scale,unit,names,front,legacy}=param;
     if(legacy||key==='pitchOctave'||key==='pitchCents')continue;
@@ -74,10 +78,15 @@ function createPatchModulePanel({initial,element,scope,options,knobs,save,curren
         });
       }else{
         const factor=unit==='%'?100:1;
-        numeric(host,{key,label:effect?label:caption,caption,unit,min:min*factor,max:max*factor,initial:initial*factor,scale:factor,
+        numeric(host,{key,label:effect||layoutControls?label:caption,caption,unit,min:min*factor,max:max*factor,initial:initial*factor,scale:factor,
           log:scale==='log',step:scale==='integer'?1:'any'},control,show);
       }
     };
+    if(layoutControls){
+      if(!layoutControls.has(parameterKey))layoutControls.set(parameterKey,[]);
+      layoutControls.get(parameterKey).push(add);
+      continue;
+    }
     if(arp){arp.control(param,add);continue;}
     if(effect){effect.control(param,add);continue;}
     const discrete=names||scale==='toggle';
@@ -85,7 +94,7 @@ function createPatchModulePanel({initial,element,scope,options,knobs,save,curren
       add(discrete?options:knobs,true);continue;
     }
     const caption=index?label.replace(/^(Band [A-D]|String \d|Cycle \d|Lane \d) /,''):label;
-    const fader=/^(room(SourceLeft|SourceRight|Listener)[XYZ]|crystal[XYZ]|(string|strata)OutputDb|loomLevel\d|bandLevel\d)$/.test(key);
+    const fader=/^(room(SourceLeft|SourceRight|Listener)[XYZ]|crystal[XYZ]|stringOutputDb|bandLevel\d)$/.test(key);
     const number=/Root$|Seed$/.test(key);
     const style=discrete||number?'nodeFields':fader?'nodeFaders':'nodeDials';
     const besideSelector=['traceStepped','traceUnipolar','wakeStyle','wakeDivision','wakeEnable'].includes(parameterKey);
@@ -123,32 +132,98 @@ function createPatchModulePanel({initial,element,scope,options,knobs,save,curren
       return crystalModuleView(scope,id);
     },
     cistern:()=>roomModuleView(scope,id),
-    loom:()=>{options.append(audition('Strum'));return stringModuleView(scope,strike,false,save,current);},
+    loom:()=>{
+      arrangeLoomPanel(element,scope,options,knobs,group('nodeFields bankSelector'),place,audition('Strum'));
+      return stringModuleView(scope,strike,false,save,current);
+    },
     slide:()=>{options.append(audition('Pick'));return stringModuleView(scope,strike,true,save,current);},
     paperTrace:()=>{reset();return traceModuleView(scope,options,id,mirrored,selector);},
     wake:()=>{reset();return wakeModuleView(scope,strike);},
-    strata:()=>strataModuleView(scope,options,detail,id)
+    strata:()=>{
+      arrangeStrataPanel(element,scope,options,knobs,detail,place);
+      return strataModuleView(scope,options,detail,id);
+    }
   }[kind]();
-  if(detail.childElementCount)element.append(detail);
+  if(detail.childElementCount&&!detail.parentElement)element.append(detail);
   return {
     update(m){for(const set of refresh)set(m);display.update?.(m);},
     showActivity(m,status){if(status.patchModule)display.paint(m,status.patchModule);}
   };
 }
 
-function classicEffectPanel(kind,element,scope,options,knobs,refresh){
+function arrangeLoomPanel(element,scope,options,knobs,selector,place,strum){
+  const layout=el('div','','loomLayout');
+  const global=el('div','','loomColumn'),local=el('div','','loomColumn');
+  const singleString=el('div','','loomStringControls');
+  const stringKnobs=el('div','','nodeDials loomStringKnobs');
+  const level=el('div');
+  const pickup=el('div','','nodeControls nodeDials loomPickup');
+  const output=el('div','','nodeControls loomOutput');
+  place(knobs,['stringDecay','stringDamp','loomBody','stringCouple','loomExcite']);
+  place(options,['stringRoot'],false);
+  place(options,['loomTuning','stringScale','loomPattern','stringAuto']);
+  options.append(strum);
+  place(selector,['loomOn']);
+  place(stringKnobs,['loomTune','loomDecay','loomStiff','loomPosition','loomColor'],true,
+    {loomTune:'Tune',loomDecay:'Decay',loomStiff:'Stiffness',loomPosition:'Position',loomColor:'Offset'});
+  place(level,['loomLevel'],'fader',{loomLevel:'Level'});
+  place(pickup,['stringPick','stringWidth','stringRate','stringDensity','loomSpread','loomOctave'],true,{loomOctave:'Register'});
+  place(output,['stringOutputDb'],'fader');
+  knobs.classList.add('loomTone');
+  options.classList.add('nodeControls','loomTuning');
+  selector.classList.add('loomStringPicker');
+  singleString.append(selector,stringKnobs,level);
+  global.append(scope,knobs,options);
+  local.append(singleString,pickup,output);
+  layout.append(global,local);element.append(layout);
+}
+
+function arrangeStrataPanel(element,scope,options,knobs,detail,place){
+  const layout=el('div','','strataLayout');
+  const table=el('div','','strataColumn'),voice=el('div','','strataColumn');
+  const position=el('div','','strataPositions');
+  const path=el('div','','strataPathOptions');
+  const wrap=el('div','','strataWrap');
+  wrap.append(el('span','Wrap'));
+  const shape=el('div','','nodeControls strataShape');
+  const playback=el('div','','nodeControls strataPlayback');
+  const output=el('div','','nodeControls strataOutput');
+  place(options,['strataTable','strataDrone']);
+  place(position,['strataX','strataY','strataZ']);
+  place(path,['strataGridPath']);
+  place(wrap,['strataWrapX','strataWrapY','strataWrapZ'],true,{strataWrapX:'X',strataWrapY:'Y',strataWrapZ:'Z'});
+  path.append(wrap);
+  place(knobs,['strataFM']);
+  place(knobs,['strataRoot'],false);
+  place(shape,['strataWarp','strataFold','strataTilt','strataSync','strataCrush','strataShuffle']);
+  place(playback,['strataGlide','strataTimedGlide','strataReadRate','strataStart','strataWidth'],true,{strataWidth:'Width'});
+  place(output,['strataOutputDb'],'fader');
+  knobs.classList.add('strataPitch');
+  detail.classList.add('strataImport');
+  table.append(options,scope,position,path,detail);
+  voice.append(knobs,shape,playback,output);
+  layout.append(table,voice);element.append(layout);
+}
+
+function classicEffectPanel(kind,element,scope,options,knobs){
   const ott=kind==='ott',eq=kind==='eqp1a',limiter=kind==='limiter';
   if(!ott&&!eq&&!limiter&&!['fet76','opto2a','gBus','el8'].includes(kind))return null;
   element.classList.add('effectModulePanel','classicEffectPanel');
-  let selector,detector,audio,bandDials;
-  const bandOf=key=>/^ott(Low|Mid|High)(?:Gain|Threshold)$/.exec(key)?.[1];
+  let detector,audio;
+  const bandRows=new Map();
   if(ott){
-    const row=el('div','','nodeControls classicDetail');
-    selector=selectField(row,'Band');
-    for(const band of ['Low','Mid','High'])selector.append(new Option(band,band));
-    selector.onchange=refresh;
-    bandDials=el('div','','modKnobs classicBandDials');
-    knobs.after(row,bandDials);
+    const bands=el('div','','nodeControls ottBands');
+    const headings=el('div','','ottBandHeadings');
+    headings.append(el('span','Band'),el('span','Threshold'));
+    bands.append(headings);
+    for(const band of ['High','Mid','Low']){
+      const row=el('div','','ottBandRow');
+      row.append(el('span',band));
+      bands.append(row);
+      bandRows.set('ott'+band+'Gain',row);
+      bandRows.set('ott'+band+'Threshold',row);
+    }
+    knobs.after(bands);
   }
   if(kind==='el8'){
     const row=el('div','','nodeControls classicDetail');
@@ -160,16 +235,15 @@ function classicEffectPanel(kind,element,scope,options,knobs,refresh){
     knobs.after(row);
   }
   function control({key,scale,names,label},add){
-    if(ott&&bandOf(key))add(bandDials,key.endsWith('Gain')?'fader':true,key.endsWith('Gain')?'Gain':'Threshold');
+    const bandRow=bandRows.get(key);
+    if(bandRow)add(bandRow,key.endsWith('Gain')?'fader':true,'');
     else if(/^el8Detector/.test(key))add(detector,true);
     else if(key==='el8AudioHp')add(audio,true);
     else if(names||scale==='toggle')add(options,true);
     else add(knobs,true,({optoEmphasis:'Emphasis',optoPeak:'Peak Red.',busSideHp:'SC HP'})[key]??label);
   }
-  return {control,visible(key,m){
-    if(limiter&&key==='limitRelease')return !m.limitAuto;
-    return !ott||!bandOf(key)||bandOf(key)===selector.value;
-  },display:ott?ottGainDisplay(scope):eq?passiveResponseDisplay(scope):classicMeterDisplay(scope,limiter)};
+  return {control,visible:(key,m)=>!limiter||key!=='limitRelease'||!m.limitAuto,
+    display:ott?ottGainDisplay(scope):eq?passiveResponseDisplay(scope):classicMeterDisplay(scope,limiter)};
 }
 
 function classicMeterDisplay(scope,limiter=false){
@@ -208,7 +282,7 @@ function ottGainDisplay(scope){
     facePart(svg,'rect',{x:54,y:at-5,width:162,height:10,rx:2,class:'classicMeterLane'});
     const fill=facePart(svg,'rect',{x:135,y:at-5,width:0,height:10,rx:2,class:'classicMeterFill'});
     faceLine(svg,135,at-7,135,at+7,'graphAxis');
-    const readout=graphText(svg,267,at+3,'0.0 dB','graphReading','end');
+    const readout=graphText(svg,267,at+3,'+0.0 dB','graphReading','end');
     return {fill,readout};
   });
   return {paint(m,r){
@@ -216,7 +290,7 @@ function ottGainDisplay(scope){
       const change=r.data[i]??0,width=81*bounded(Math.abs(change)/24,0,1);
       fill.setAttribute('x',change<0?135-width:135);
       fill.setAttribute('width',width);
-      readout.textContent=(change>0?'+':'')+currentText(change)+' dB';
+      readout.textContent=(roundTenth(change)<0?'':'+')+currentText(change)+' dB';
     });
   }};
 }
@@ -240,13 +314,14 @@ function passiveResponseDisplay(scope){
 }
 
 function effectModulePanel(kind,element,scope,options,knobs,refresh){
-  const texture=['clouds','typhoon','mesoTyphoon'].includes(kind);
+  const texture=['clouds','typhoon','mesoTyphoon','typhoonUnified'].includes(kind);
+  const merged=kind==='typhoonUnified',meso=kind==='mesoTyphoon';
   const spectral=kind==='spectralCompressor';
   if(!texture&&!spectral&&kind!=='ametista')return null;
   element.classList.add('effectModulePanel',texture?'textureModulePanel':spectral?'spectralModulePanel':'ametistaModulePanel');
   const details=el('div','','modKnobs effectDetails');
   const faders=el('div','','nodeControls textureFaders');
-  const repeatOptions=kind==='typhoon'?el('div','','nodeControls nodeFields textureRepeatOptions'):null;
+  const repeatOptions=kind==='typhoon'||merged?el('div','','nodeControls nodeFields textureRepeatOptions'):null;
   let section;
   if(texture){
     knobs.before(faders);
@@ -264,7 +339,7 @@ function effectModulePanel(kind,element,scope,options,knobs,refresh){
   const extraFaders=new Set(['textureOliverbDecay','textureOliverbSize','textureOliverbDamping',
     'textureRepeat','textureRepeatSize','mesoPreDecay','mesoPostDecay',
     'mesoFuzz','mesoTone','mesoAttack','mesoDecay','mesoSustain','mesoRelease']);
-  const oliverb=new Set(['texturePosition','texturePitch','textureMix','textureFeedback','textureReverb']);
+  const oliverb=new Set(['texturePosition','texturePitch','textureFeedback','textureReverb']);
   const main=new Set(spectral?['specThreshold','specDown','specUp','specAttack','specRelease','specMix','specGain']
     :['amMix','amShimmer','amSize','amDecay','amPreDelay']);
   function visible(key,m){
@@ -277,20 +352,25 @@ function effectModulePanel(kind,element,scope,options,knobs,refresh){
       if(key.startsWith('amChime')||key==='amOctave')return section.value==='Chimes';
       return !['amTone','amSwell','amMotion','amDensity','amWidth'].includes(key)||section.value==='Space';
     }
-    const mode=m.textureMode,meso=kind==='mesoTyphoon';
-    if(key==='textureMode')return true;
-    if(key==='textureQuality'||key==='textureFreeze')return !meso||mode<6;
+    const mode=m.textureMode;
+    const shoegaze=(merged&&mode===8)||(meso&&mode===6);
+    const pendulum=(merged&&mode===9)||(meso&&mode===7);
+    const adsr=(merged&&mode===10)||(meso&&mode===8);
+    const repeat=(merged||kind==='typhoon')&&mode===6;
+    if(['textureMode','textureMix','textureWetGain'].includes(key))return true;
+    if(key==='textureQuality'||key==='textureFreeze')return !(shoegaze||pendulum||adsr);
     if(key.startsWith('meso')){
-      if(/^meso(?:Pre|Post|Fuzz|Tone|Feedback|ModDepth)/.test(key))return mode===6;
-      if(/^meso(?:Attack|Decay|Sustain|Release)$/.test(key))return mode>=7;
-      return mode===7;
+      if(/^meso(?:Pre|Post|Fuzz|Tone|Feedback|ModDepth)/.test(key))return shoegaze;
+      if(/^meso(?:Attack|Decay|Sustain|Release)$/.test(key))return pendulum||adsr;
+      return pendulum;
     }
     if(key.startsWith('textureOliverb'))return mode===4;
-    if(key.startsWith('textureRepeat'))return mode===6;
-    if(key==='texturePitch'&&meso&&mode===7)return true;
-    if(meso&&mode>=6)return false;
+    if(key.startsWith('textureRepeat'))return repeat;
+    if(key==='textureResonestorDrive')return mode===5;
+    if(key==='texturePitch'&&pendulum)return true;
+    if(shoegaze||pendulum||adsr)return false;
     if(mode===4)return oliverb.has(key);
-    if(kind==='typhoon'&&mode===6)return key==='texturePitch';
+    if(repeat)return key==='texturePitch';
     return true;
   }
   function control({key,label,names,scale},add){
@@ -362,7 +442,7 @@ function spectralDynamicsView(scope){
   }};
 }
 
-function arpeggiatorView(element,scope,options,knobs,save,current){
+function arpeggiatorView(element,scope,options,knobs,save,current,addRateModulation){
   const left=el('div','','arpPattern'),right=el('div','','arpTiming');
   const tonality=el('div','','arpKey'),velocity=el('div','','arpVelocity'),timing=el('div','','arpFields');
   const dynamics=el('div','','arpFields'),restart=el('div','','arpFields');
@@ -392,6 +472,7 @@ function arpeggiatorView(element,scope,options,knobs,save,current){
       const wrap=el('div','','modDial arpRate'),picker=add(wrap,false);
       const model={type:'knob',name:'Rate',min:0,max:picker.count-1,step:1,fineStep:1,value:0};
       const face=makeSurfaceFace(model,v=>act(()=>picker.step(bounded(Math.round(v),0,model.max),input))(),'map');
+      addRateModulation(face,key);
       const input=face.element.querySelector('button');
       face.element.querySelector('svg').setAttribute('viewBox','22 8 68 64');
       bindParameterReset(input,()=>save(key,initial,input));
@@ -879,12 +960,14 @@ function strataModuleView(scope,options,detail,id){
   const picker=el('input');picker.type='file';picker.accept='.wav,audio/wav';picker.multiple=true;picker.hidden=true;
   const load=button('Load Wavetable','folder-open',()=>picker.click());
   const tableActions=el('div','','strataTableActions');
-  options.append(tableActions,picker);
+  const fileName=el('span','','moduleFile');
+  options.append(fileName,tableActions,picker);
   const frameSize=selectField(detail,'WAV Frame Size');
   for(const [v,n] of [[0,'Auto'],...[64,128,256,512,1024,2048,4096,8192].map(n=>[n,String(n)])])frameSize.append(new Option(n,String(v)));
   const square=el('input');square.type='checkbox';
-  const squareField=el('label','','gateSource');squareField.append(square,el('span','Square Grid for Plain WAV'));detail.append(squareField);
-  const fileName=el('p','','moduleFile');detail.append(fileName);
+  const squareField=el('label','','gateSource');squareField.title='Square Grid for Plain WAV';
+  square.setAttribute('aria-label',squareField.title);
+  squareField.append(square,el('span','Square Grid'));detail.append(squareField);
   picker.onchange=act(async()=>{
     const files=[...picker.files].sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));picker.value='';
     if(!files.length)return;
@@ -943,7 +1026,8 @@ function strataModuleView(scope,options,detail,id){
   });
   return {update(m){
     const imported=m.strataWave;
-    fileName.textContent=imported?imported.name+' · '+imported.columns+' × '+imported.rows+' × '+imported.layers:'';
+    fileName.textContent=imported?.name??'';
+    fileName.title=imported?imported.name+' · '+imported.columns+' × '+imported.rows+' × '+imported.layers:'';
     remove.hidden=!imported;clear.disabled=!m.strataPath?.length;add.disabled=(m.strataPath?.length??0)>=16;
   },paint(m,r){
     const [x,y,z,columns,rows,layers]=r.data;

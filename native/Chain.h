@@ -147,6 +147,8 @@ public:
     var patch(bool captureModuleContent=false) const;
     void refreshTiming();
     void editPatch(var next, const String& changedControl = {}, const var& newInstrument = {});
+    var modRoute(const var& identity) const;
+    var editModRoute(const var& identity,const var& settings);
     void setControl(const String& id, double value);
     void setVector(const String& id,std::optional<double> x,std::optional<double> y);
     struct RecallBinding {

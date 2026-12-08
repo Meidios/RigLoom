@@ -67,6 +67,8 @@ inline double builtinPanelBase(const var& node,const BuiltinBinding& binding){
 }
 inline String builtinPanelText(const var& node,const BuiltinControl& spec,double value){
     const String key(spec.key),kind=node["kind"].toString();
+    if(isBuiltinRootParameter(spec.key))
+        return MidiMessage::getMidiNoteName(roundToInt(value),true,true,4).replaceCharacter('#',0x266f);
     if(spec.scale==BuiltinControl::toggle)return value>=.5?"On":"Off";
     if(spec.isDivision()){
         if(auto* row=beatEntry(value,spec.key))return String(row->label)+(row->modifier[0]?String(" ")+row->modifier:String());
@@ -89,7 +91,6 @@ inline String builtinPanelText(const var& node,const BuiltinControl& spec,double
     if(key=="fineTune" || key=="detune")return panelUnitText(value,"ct");
     if(key=="macroModel")return MacroOscillator::modelNames()[jlimit(0,MacroOscillator::modelCount-1,roundToInt(value))];
     if(key=="macroTune" || key=="operatorTune")return panelUnitText(value,"st");
-    if(key=="rootNote" && (kind=="macroOscillator" || kind=="operatorFm"))return MidiMessage::getMidiNoteName(roundToInt(value),true,true,4);
     if(key=="operatorBank" || key=="operatorVoice")return panelDecimal(value+1,true);
     if(key=="feedbackOffset")return panelDecimal(value,true);
     if(key=="tune")return panelUnitText(value,"st",kind=="osc");

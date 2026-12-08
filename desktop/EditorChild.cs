@@ -61,8 +61,10 @@ internal sealed class EditorChild(nint parent) : IDisposable {
     void FitToParent(nint hwnd) {
         if (!GetClientRect(parent, out var parentRect) || !GetClientRect(hwnd, out var current)) return;
         int width = Math.Max(1, parentRect.Right), height = Math.Max(1, parentRect.Bottom);
-        if (current.Right != width || current.Bottom != height)
+        if (current.Right != width || current.Bottom != height) {
+            desk?.BeforeEditorViewportResize();
             SetWindowPos(hwnd, 0, 0, 0, width, height, 0x0016); // no move, z-order or activation
+        }
     }
     nint Hook(nint hwnd, int msg, nint sender, nint data, ref bool handled) {
         if (msg == 0x8000 + 76) { desk?.RequestHistory(sender != 0); handled = true; }

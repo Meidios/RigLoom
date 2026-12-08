@@ -28,7 +28,8 @@
 .wires{opacity:var(--cable-opacity,.5);position:absolute;inset:0;pointer-events:none;overflow:visible}
 .port,.cable,.cableHit,.wireFlow{--signal:var(--wireAudio)}
 [data-signal=mod]{--signal:var(--wireMod)}[data-signal=gate]{--signal:var(--wireGate)}[data-signal=control]{--signal:var(--wireControl)}
-.cable,.cableHit{fill:none;stroke:var(--signal);stroke-width:2.25px}
+.cable,.cableHit{fill:none;stroke:var(--signal)}
+.cable{stroke-width:1.8px}
 .cable.selected,.cable.preview{stroke-width:3.5px}.cable.preview{stroke-dasharray:5 3}
 .cable.insertTarget{stroke-width:5px;filter:drop-shadow(0 0 2px var(--signal))}
 .cableHit{stroke:transparent;stroke-width:14px;pointer-events:stroke;cursor:pointer;outline:none;-webkit-tap-highlight-color:transparent}
@@ -119,9 +120,11 @@
 .patchNode.bypassed :is(.modPanel,.nodeEditorSlot){filter:grayscale(1)}
 .bypassed .nodeTitle,.bypassed .nodeEditorSlot{color:var(--muted)}
 .bypassed .nodeTitle small{font-weight:600}
-.nodeEditorSlot.fixedEditor{overflow:auto;overscroll-behavior:contain}
-.nodeEditorSlot.scaledOverview{cursor:zoom-in}
-.nativeEditorBounds{display:grid;place-items:center;background-size:100% 100%;background-repeat:no-repeat}
+.nativeEditorBounds{position:relative;width:100%;height:100%;background:center/contain no-repeat}
+.openNativeEditor{position:absolute;inset:0;width:100%;height:100%;min-height:0;border:0;border-radius:3px;background:transparent}
+.openNativeEditor:focus-visible{outline-offset:-2px}
+.hasEditorFrame .openNativeEditor:not(:hover,:focus-visible)>i{opacity:0}
+.hasEditorFrame .openNativeEditor:is(:hover,:focus-visible){background:color-mix(in srgb,var(--canvas) 40%,transparent)}
 .editorEdges{position:absolute;inset:0;pointer-events:none}
 .editorEdges .resizeGrip{display:block;pointer-events:auto}
 .editorEdges .resizeGrip::after{opacity:0}

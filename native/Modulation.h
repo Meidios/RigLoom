@@ -58,7 +58,7 @@ public:
     int tapPort(int i) const {return nodes[(size_t)i].tapPort;}
     bool isAudioOnly(int i) const {
         const auto& n=nodes[(size_t)i];
-        return n.kind==audioMixer || (n.kind>=gain && n.kind<=tinySampler) || n.imageScanner || (n.module && n.module->type.audio.size()!=0);
+        return n.kind==audioMixer || (n.kind>=gain && n.kind<=tinySampler) || n.scanner || n.imageScanner || (n.module && n.module->type.audio.size()!=0);
     }
     SamplePlayer* player(int i) const {return nodes[(size_t)i].player.get();}
     AnalogOscillator* audioOsc(int i) const {return nodes[i].audioOsc.get();}
@@ -164,6 +164,7 @@ public:
     };
     size_t parameterTargetCount() const { return targets.size(); }
     void readBuiltinMeters(std::vector<ParameterMeter>&) const; // Caller holds the audio lock.
+    void editRoute(int index,const juce::var& definition);
     void bindPanel(const juce::var& model);
     bool hasPanelMeters() const { return !panelBindings.empty(); }
     juce::var panelMeters(const juce::CriticalSection& audioLock) const;
@@ -175,7 +176,7 @@ public:
     bool lastHostTempo = false;
     double lastTempo = 120;
 private:
-    enum Kind { adsr, ad, ar, segments, follower, spectrumFollower, lfo, curves, wavetable, sampleHold, randomMod, audioMixer, modMixer, gain, msSplit, lrSplit, bandSplit, utility, filter, phaseDispersionFx, delayFx, reverbFx, eqFx, saturatorFx, scannerFx, altWarperFx, osc, macroOscillator, operatorFm, sampler, tinySampler, triggerClock, invert, textMod, harmonicBand, crystal, loom, cistern, slide, paperTrace, wake, strata, imageScan, midiSource, arpeggiator, clouds, typhoon, mesoTyphoon, ametista, spectralCompressor, ott, fet76, opto2a, gBus, el8, eqp1a, limiter, chebyshev, distortion, hardClip, quantizer, wavefolder, transfer, curve };
+    enum Kind { adsr, ad, ar, segments, follower, spectrumFollower, lfo, curves, wavetable, sampleHold, randomMod, audioMixer, modMixer, gain, msSplit, lrSplit, bandSplit, utility, filter, phaseDispersionFx, delayFx, reverbFx, eqFx, saturatorFx, scannerFx, altWarperFx, osc, macroOscillator, operatorFm, sampler, tinySampler, triggerClock, invert, textMod, harmonicBand, crystal, loom, cistern, slide, paperTrace, wake, strata, imageScan, midiSource, arpeggiator, clouds, typhoon, mesoTyphoon, ametista, spectralCompressor, ott, fet76, opto2a, gBus, el8, eqp1a, limiter, typhoonUnified, scanner8Fx, chebyshev, distortion, hardClip, quantizer, wavefolder, transfer, curve };
     struct Point { double x,y,bend; bool step=false; };
     struct Gate { juce::String id; int source=-1; bool level=false; int fromPort=0,toPort=0; bool pending=false; };
     struct ShaperHistory {
@@ -204,7 +205,16 @@ private:
         float low=1.f,high=-1.f;
         void feed(const float* samples,int count,double step);
     };
-    struct Source { int index; double depth; int port=0; };
+    enum class RoutePolarity { inherit, bipolar, unipolar };
+    using PolaritySignals = std::array<std::array<float,quantum>,2>;
+    struct Source { int index; double depth; int port=0; RoutePolarity polarity=RoutePolarity::inherit; };
+    struct RouteBinding {
+        enum Group { target, power, input } group;
+        int owner;
+        size_t source;
+        bool audible=true;
+    };
+    std::vector<RouteBinding> routeBindings; // In patch order, stable for the lifetime of the route plan.
     struct Power {
         bool mapped=false,baseOff=false,off=false;
         std::vector<Source> sources;
@@ -280,6 +290,7 @@ private:
         ScopeWindow scope;
         std::unique_ptr<PanelTrace> panelTrace;
         std::array<float,quantum> signal{};
+        std::unique_ptr<PolaritySignals> polaritySignals;
         std::array<double,quantum> positions{};
         std::array<double,quantum> clockIntervals{};
         std::array<bool,quantum> gateSignal{}, riseSignal{};
@@ -309,6 +320,7 @@ private:
     };
     struct PanelBinding { juce::Identifier id; size_t target; int mapping; double low,span; };
     juce::Range<double> modulationOffsets(const Source&) const;
+    RoutePolarity routePolarity(const juce::var&,int source) const;
     float sourceSample(const Source&,int) const;
     bool sourceGate(const Gate&,int,bool edge) const;
     double targetValue(const Target&, int sample) const;

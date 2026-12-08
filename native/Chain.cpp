@@ -565,6 +565,9 @@ std::unique_ptr<XmlElement> Chain::snapshot(const String& title) {
         return (double)m.getProperty("pitchOctave",pitch.octave)!=pitch.octave
             || (double)m.getProperty("pitchCents",pitch.cents)!=pitch.cents;
     });
+    bool usesTyphoonUpdate=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){
+        return m["kind"]==var("typhoonUnified") || (double)m["textureWetGain"]!=0.;
+    });
     if(mods)for(const auto& c:*layout["controls"].getArray())for(const auto& m:*c["maps"].getArray()){
         if(m["key"].toString()=="index")continue; // Wavetable Position is supported by older readers.
         const auto target=std::find_if(mods->begin(),mods->end(),[&](const var& mod){return mod["id"]==m["node"];});
@@ -574,16 +577,19 @@ std::unique_ptr<XmlElement> Chain::snapshot(const String& title) {
             if(m["key"].toString()=="seed" && (*target)["kind"].toString()=="textModulator")usesTextSeed=true;
             if(m["key"]==var("fineTune"))usesOscFineTune=true;
             if(m["key"]==var("pitchOctave") || m["key"]==var("pitchCents"))usesSplitPitch=true;
+            if(m["key"]==var("textureWetGain"))usesTyphoonUpdate=true;
             if(m["key"]==var("pulseWidth"))usesOscPwm=true;
             if(m["key"]==var("crystalRepeatPitch"))repeatPitch=true;
         }
     }
     const bool builtinBypass=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return (bool)m["bypass"];});
-    bool parameterModulation=false;
+    bool parameterModulation=false,routePolarity=false;
     if(const auto* routes=model["modRoutes"].getArray())for(const auto& r:*routes){
+        routePolarity|=r.hasProperty("polarity");
         const auto key=r["key"].toString();
         if(key=="fineTune")usesOscFineTune=true;
         if(key=="pitchOctave" || key=="pitchCents")usesSplitPitch=true;
+        if(key=="textureWetGain")usesTyphoonUpdate=true;
         if(key=="pulseWidth")usesOscPwm=true;
         if(key=="crystalRepeatPitch")repeatPitch=true;
         if(parameterModulation || key=="index" || key=="input" || key=="mix")continue;
@@ -594,6 +600,7 @@ std::unique_ptr<XmlElement> Chain::snapshot(const String& title) {
     const bool hasFilter=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"].toString()=="filter";});
     const bool hasPhaseDispersion=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"]==var("phaseDispersion");});
     const bool hasScanner=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"].toString()=="scanner";});
+    const bool hasScanner8=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"].toString()=="scanner8";});
     const bool hasAltWarper=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"].toString()=="altWarper";});
     const bool hasOsc=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"].toString()=="osc";});
     const bool hasMacroOsc=mods && std::any_of(mods->begin(),mods->end(),[](const var& m){return m["kind"]==var("macroOscillator");});
@@ -665,7 +672,7 @@ std::unique_ptr<XmlElement> Chain::snapshot(const String& title) {
     const bool mixerSwitches=switchedInputs(model["links"]) || switchedInputs(model["modRoutes"]);
     bool powerMapping=false;
     for(int i=0;i<(int)slots.size()+1+plan->modulation.size();++i)powerMapping|=plan->modulation.hasPower(i);
-    doc->setAttribute("version",usesSplitPitch?52:hasLimiter?51:hasClassicEffects?50:hasNewAudioEffects?49:powerMapping?48:mixerSwitches?47:extendedTiming?46:hasArpeggiator?45:hasMidiSource?44:hasTriggerPulse?43:expandedModuleRouting?42:repeatPitch?41:hasImageScanner?40:hasPatchModule?39:hasOperator?38:hasMacroOsc?37:hasPhaseDispersion?36:newMix?35:usesOscPwm?34:newPanel?33:usesOscFineTune?32:hasOsc?31:hasAltWarper?30:hasScanner?29:hasSaturator?28:hasEQ?27:hasReverb?26:hasDelay?25:hasFilter?24:extendedSampler?22:hasSampler?21:parameterModulation || namedGain?20:usesTextSeed?19:usesTextChaos?18:layout["mirrors"].size()>0?17:hasText?16:hasSpectrumFollower?15:hasRandom?14:hasInvert?13:builtinBypass?12:builtinMapping?11:outputTrim?10:plan->usesShaperAudio?9:stereoUtility?8:shaper?7:utility?6:mixed?5:musical?4:plan->modulation.size()>0 || plan->modulation.tempo!=120?3:2);
+    doc->setAttribute("version",routePolarity?55:hasScanner8?54:usesTyphoonUpdate?53:usesSplitPitch?52:hasLimiter?51:hasClassicEffects?50:hasNewAudioEffects?49:powerMapping?48:mixerSwitches?47:extendedTiming?46:hasArpeggiator?45:hasMidiSource?44:hasTriggerPulse?43:expandedModuleRouting?42:repeatPitch?41:hasImageScanner?40:hasPatchModule?39:hasOperator?38:hasMacroOsc?37:hasPhaseDispersion?36:newMix?35:usesOscPwm?34:newPanel?33:usesOscFineTune?32:hasOsc?31:hasAltWarper?30:hasScanner?29:hasSaturator?28:hasEQ?27:hasReverb?26:hasDelay?25:hasFilter?24:extendedSampler?22:hasSampler?21:parameterModulation || namedGain?20:usesTextSeed?19:usesTextChaos?18:layout["mirrors"].size()>0?17:hasText?16:hasSpectrumFollower?15:hasRandom?14:hasInvert?13:builtinBypass?12:builtinMapping?11:outputTrim?10:plan->usesShaperAudio?9:stereoUtility?8:shaper?7:utility?6:mixed?5:musical?4:plan->modulation.size()>0 || plan->modulation.tempo!=120?3:2);
     doc->createNewChildElement("Patch")->addTextElement(JSON::toString(model,true));
     doc->setAttribute("name", title);
     for (const auto& slot : slots) {
@@ -687,7 +694,7 @@ std::unique_ptr<XmlElement> Chain::snapshot(const String& title) {
 bool Chain::restore(const XmlElement& doc) {
     const ScopedLock edit(editLock);
     int version = doc.getIntAttribute("version");
-    require(doc.hasTagName("VSPST") && version>=1 && version<=52, "Unsupported snapshot version.");
+    require(doc.hasTagName("VSPST") && version>=1 && version<=55, "Unsupported snapshot version.");
     const XmlElement* bank=version>=21?doc.getChildByName("Samples"):nullptr;
     const XmlElement* pictureBank=version>=40?doc.getChildByName("Images"):nullptr;
     require(doc.getNumChildElements() <= maxSlots + (version >= 2 ? 1 : 0) + (bank?1:0) + (pictureBank?1:0), "Too many effects.");

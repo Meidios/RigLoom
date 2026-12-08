@@ -399,6 +399,12 @@ function makeSurfaceFace(c,change,mode='panel'){
   if(change){
     input=el(c.type==='slider'?'input':'button','','faceInput');
     input.setAttribute('aria-label',c.name);
+    // DAW transport Space still changes Chromium's focus-visible heuristic.
+    // Only interaction that reaches this control should clear its pointer focus state.
+    const clearPointerFocus=()=>input.classList.remove('pointerFocused');
+    input.addEventListener('pointerdown',e=>{if(e.button===0)input.classList.add('pointerFocused');});
+    input.addEventListener('keydown',clearPointerFocus);
+    input.addEventListener('blur',clearPointerFocus);
     if(c.type==='slider'){
       input.type='range';input.min=c.min;input.max=c.max;input.step='any';
       input.setAttribute('aria-orientation',c.orientation==='vertical'?'vertical':'horizontal');

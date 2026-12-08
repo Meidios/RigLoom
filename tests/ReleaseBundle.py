@@ -448,7 +448,7 @@ def run(bundle, probe):
         session=dll.studio_open()
         assert session
         def command(data):
-            assert data["cmd"] in {"editPatch","patch","controlValue","parameters","restore","snapshot","graphStatus","panelMeters"}
+            assert data["cmd"] in {"editPatch","editModRoute","patch","controlValue","parameters","restore","snapshot","graphStatus","panelMeters"}
             response=json.loads(dll.studio_command(session,json.dumps(data,ensure_ascii=False).encode()))
             if not response["ok"]:
                 raise RuntimeError(response["error"])
@@ -483,7 +483,10 @@ def run(bundle, probe):
             ("EditModeWindows.py", ("--history-only", "--check-theme")),
             ("EditModeWindows.py", ("--transport-only", "--check-theme")),
             ("AssetDropWindows.py", ()),
+            ("GroupedPortsWindows.py", ()),
+            ("LibraryWindows.py", ()),
             ("SharedModulationPortsWindows.py", ()),
+            ("ModulationHandlesWindows.py", ()),
             ("TextureEffectsWindows.py", ()),
             ("ClassicEffectsWindows.py", ()),
             ("LimiterWindows.py", ()),

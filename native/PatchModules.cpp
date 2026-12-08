@@ -37,7 +37,8 @@ const PatchModuleType types[] {
     {PatchModuleKind::gBus, "gBus", "G Bus Compressor", {"Stereo"}, {}, {}, {}, false, {}, {}, false, true},
     {PatchModuleKind::el8, "el8", "EL8 Dynamics", {"Stereo"}, {}, {}, {}, false, {}, {}, false, true},
     {PatchModuleKind::eqp1a, "eqp1a", "Passive EQP-1A", {"Stereo"}, {}, {}, {}},
-    {PatchModuleKind::limiter, "limiter", "Limiter", {"Stereo"}, {}, {}, {}}
+    {PatchModuleKind::limiter, "limiter", "Limiter", {"Stereo"}, {}, {}, {}},
+    {PatchModuleKind::typhoonUnified, "typhoonUnified", "Typhoon", {"Stereo"}, {}, {}, {"Trigger / Clock / Gate","Freeze"}}
 };
 
 Array<var> labels(const std::initializer_list<const char*>& values) {
@@ -105,7 +106,7 @@ std::unique_ptr<PatchModule> makePatchModule(const PatchModuleType& type,double 
         case PatchModuleKind::trace: case PatchModuleKind::wake: return makeControlSequencer(type.kind,rate,node);
         case PatchModuleKind::strata: return makeStrata(rate,node,previous);
         case PatchModuleKind::arpeggiator: return makeArpeggiator(rate,node);
-        case PatchModuleKind::clouds: case PatchModuleKind::typhoon: case PatchModuleKind::mesoTyphoon:
+        case PatchModuleKind::clouds: case PatchModuleKind::typhoon: case PatchModuleKind::mesoTyphoon: case PatchModuleKind::typhoonUnified:
             return makeTextureEffect(type.kind,rate,node);
         case PatchModuleKind::ametista: return makeAmetista(rate,node);
         case PatchModuleKind::spectralCompressor: return makeSpectralCompressor(rate,node);

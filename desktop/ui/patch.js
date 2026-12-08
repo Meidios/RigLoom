@@ -41,6 +41,29 @@ function queueGraphEdit(run,field) {
   job.promise=operation;queuedFieldEdit=field?job:null;
   edits=operation.catch(()=>{});return operation;
 }
+function samePatchValue(before,after) {
+  if(before===after)return true;
+  if(!before||!after||typeof before!=='object'||typeof after!=='object'||Array.isArray(before)!==Array.isArray(after))return false;
+  if(Array.isArray(before))return before.length===after.length&&before.every((value,i)=>samePatchValue(value,after[i]));
+  const keys=Object.keys(before);
+  return keys.length===Object.keys(after).length&&keys.every(key=>Object.hasOwn(after,key)&&samePatchValue(before[key],after[key]));
+}
+function changedParameterNode(before,after,id) {
+  // Native validation can normalize other fields in the same edit.
+  const keys=Object.keys(before);
+  if(keys.length!==Object.keys(after).length||keys.some(key=>key!=='mods'&&(!Object.hasOwn(after,key)||!samePatchValue(before[key],after[key]))))return null;
+  const mods=before.mods??[],updated=after.mods??[];
+  if(mods.length!==updated.length)return null;
+  let target=null;
+  for(let i=0;i<mods.length;++i){
+    const previous=mods[i],next=updated[i];
+    if(previous.id===id){
+      if(previous.id!==next.id||previous.kind!==next.kind||previous.name!==next.name||previous.bypass!==next.bypass)return null;
+      target=next;
+    }else if(!samePatchValue(previous,next))return null;
+  }
+  return target;
+}
 function commit(change,changedId='',onApplied,inspectorEdit) {
   const group=historyGroup();
   releaseSurfaceTriggers();
@@ -65,15 +88,19 @@ function commit(change,changedId='',onApplied,inspectorEdit) {
       else if(c&&value>=c.min&&value<=c.max&&(c.type!=='button'||value===c.min||value===c.max))
         updateLocalControl(updated,c,value);
     }
+    const localNode=mapRenderer&&inspectorEdit?.parameterNode&&!performed.size
+      ?changedParameterNode(state.patch,updated,inspectorEdit.parameterNode):null;
     state.patch=updated;onApplied?.();
     if(sharinganRuntime){runtimeMirrors?.update();return;}
-    modified();notice();renderPatch();
+    modified();notice();
+    if(localNode&&mapRenderer?.refreshParameterNode(localNode))panelRenderer?.updateMirrorSource(localNode.id);
+    else renderPatch();
     if(changedId)mapRenderer?.pulseControl(changedId);
     if(inspectorEdit)refreshInspectorValues?.();else await paintInspector();
   },inspectorEdit?.field);
 }
-function editInspector(change,{control='',applied,field}={}) {
-  return commit(change,control,applied,{field});
+function editInspector(change,{control='',applied,field,parameterNode}={}) {
+  return commit(change,control,applied,{field,parameterNode});
 }
 // Handle the parameter before canvas selection, range dragging or button activation.
 const parameterResets=new WeakMap();
@@ -191,6 +218,7 @@ function initPatch() {
     for(const event of ['pointerdown','focusin','click','contextmenu'])pane.addEventListener(event,activate,true);
   }
   $('gridSnap').onclick=()=>{snapGrid[view]=!snapGrid[view];updateGridSnapButton();};
+  initLibraryResize();
   initCanvasSplit();
   $('unlink').onclick=act(disconnect);
   initControlShelf();
@@ -223,7 +251,7 @@ function showWireInspector(box) {
 }
 function activateView(mode) {
   if(mode===view||!state.patch)return;
-  view=mode;clearWireSource();closeGraphMenu();notice();
+  view=mode;if(mode!=='map')closeComponentFinder(false);clearWireSource();closeGraphMenu();notice();
   if(dualView){updateWorkspaceChrome();updateWireHint();}
   else renderPatch();
   return renderParams();
@@ -288,7 +316,16 @@ function renderPatch() {
   }
   scheduleCanvasEditors();
 }
-function curve(x,y,u,v,bend=0) { const d=Math.max(36,Math.abs(u-x)*.46);return 'M '+x+' '+y+' C '+(x+d)+' '+(y+bend)+', '+(u-d)+' '+(v+bend)+', '+u+' '+v; }
+function curve(x,y,u,v,bend=0){
+  const gap=u-x,d=gap>0?gap*.5:bounded(-gap*.35,32,120);
+  const nearHorizontalReturn=gap<=0&&Math.abs(v-y)<24;
+  if(nearHorizontalReturn)bend-=48;
+  if(!bend)return `M ${x} ${y} C ${x+d} ${y}, ${u-d} ${v}, ${u} ${v}`;
+  // Offset the midpoint of the split cubic. Both endpoints retain horizontal tangents.
+  const middleX=(x+u)/2,middleY=(y+v)/2+bend,handle=(gap-d)/4,rise=(v-y)/4;
+  return `M ${x} ${y} C ${x+d/2} ${y}, ${middleX-handle} ${middleY-rise}, ${middleX} ${middleY}`+
+    ` C ${middleX+handle} ${middleY+rise}, ${u-d/2} ${v}, ${u} ${v}`;
+}
 function createMap(box) {
   const frame=el('div','','graphFrame'),world=el('div','','graphWorld');
   const wires=document.createElementNS(svgNS,'svg');wires.classList.add('wires');world.append(wires);
@@ -301,10 +338,12 @@ function createMap(box) {
     }
     return {left,top,right,bottom};
   });
-  function anchor(id,side,kind='audio',channel){
+  function jack(id,side,kind='audio',channel){
     const n=nodes.get(id),selector='.'+side+'[data-port="'+kind+'"]';
     const exact=channel==null?null:n.querySelector(selector+'[data-channel="'+CSS.escape(String(channel))+'"]');
-    const p=exact??n.querySelector(selector);
+    return exact??n.querySelector(selector);
+  }
+  function anchor(p){
     // Row-bound jacks can sit inside bordered, fractional-height containers.
     const r=p.getBoundingClientRect();
     const center=worldPoint(world,{clientX:r.left+r.width/2,clientY:r.top+r.height/2});
@@ -312,18 +351,21 @@ function createMap(box) {
   }
   function redraw(moved) {
     scheduleCanvasEditors();
-    for(const {from,to,line,hit,flow} of cables.values()) {
+    const anchors=new Map();
+    function position(port){
+      if(!anchors.has(port))anchors.set(port,anchor(port));
+      return anchors.get(port);
+    }
+    for(const {from,to,line,hit,flow,output,input,bend} of cables.values()) {
       if(moved&&!moved.has(from)&&!moved.has(to))continue;
       const edge=hit.graphLink;
-      const sourceJack=edge.type==='control'?edge.channel:edge.fromPort;
-      const targetJack=edge.type==='analysis'||edge.type==='scope'?edge.channel:edge.toPort??0;
-      const d=curve(...anchor(from,'output',edge.out??'audio',sourceJack),...anchor(to,'input',edge.input??'audio',targetJack),edge.bend??0);
+      const d=curve(...position(output),...position(input),bend);
       if(line.getAttribute('d')!==d){line.setAttribute('d',d);flow.setAttribute('d',d);hit.setAttribute('d',d);hit.graphPath=new Path2D(d);}
       line.classList.toggle('selected',!!selectedWire&&edgeKey(selectedWire)===edgeKey(edge));
     }
   }
   function syncCables() {
-    const keep=new Set();
+    const keep=new Set(),groups=new Map();
     for(const link of graphEdges()) {
       const key=edgeKey(link);keep.add(key);
       if(!cables.has(key)){
@@ -348,9 +390,22 @@ function createMap(box) {
         flow.dataset.signal=hit.dataset.signal;flow.setAttribute('aria-hidden','true');
         wires.append(line,hit,flow);cables.set(key,{from:link.from,to:link.to,line,hit,flow,until:0});
       }
-      const hit=cables.get(key).hit;hit.graphLink=link;
+      const cable=cables.get(key),hit=cable.hit;hit.graphLink=link;
+      const sourceChannel=link.type==='control'?link.channel:link.fromPort;
+      const targetChannel=link.type==='analysis'||link.type==='scope'?link.channel:link.toPort??0;
+      cable.output=jack(link.from,'output',link.out??'audio',sourceChannel);
+      cable.input=jack(link.to,'input',link.input??'audio',targetChannel);
+      if(!groups.has(cable.output))groups.set(cable.output,new Map());
+      const destinations=groups.get(cable.output);
+      if(!destinations.has(cable.input))destinations.set(cable.input,[]);
+      destinations.get(cable.input).push(cable);
       hit.setAttribute('aria-label',signalNames[hit.dataset.signal]+' · '+ioWireName(link));
       if(selectedWire&&edgeKey(selectedWire)===key)selectedWire=link;
+    }
+    // Only connections with the same two physical jacks need separate midpoints.
+    for(const destinations of groups.values())for(const group of destinations.values()){
+      const span=group.length-1,spacing=Math.min(18,96/Math.max(1,span));
+      group.forEach((cable,i)=>{cable.bend=(i-span/2)*spacing;});
     }
     for(const [key,cable] of cables)if(!keep.has(key)){cable.line.remove();cable.hit.remove();cable.flow.remove();cables.delete(key);}
     if(selectedWire&&!keep.has(edgeKey(selectedWire)))selectedWire=null;
@@ -509,8 +564,8 @@ function createMap(box) {
           for(const target of candidates)target.classList.add('wireCandidate');
         }
         hover(hit(move.clientX,move.clientY));
-        const at=worldPoint(world,move),fixed=anchor(id,side,kind,channel);
-        const free=hovered?anchor(hovered.dataset.id,opposite,hovered.dataset.port,hovered.dataset.channel):[at.x,at.y];
+        const at=worldPoint(world,move),fixed=anchor(p);
+        const free=hovered?anchor(hovered):[at.x,at.y];
         preview.setAttribute('d',side==='output'?curve(...fixed,...free):curve(...free,...fixed));
       }
       cancelWireGesture=trackPointer(p,e,moveWire,async up=>{
@@ -550,7 +605,7 @@ function createMap(box) {
           node.append(port(id,'input','midi'),trigger);
         }else if(modKinds[mod.kind].sampler)node.append(port(id,'input','midi'),port(id,'input','reset'));
         else if(mod.kind==='osc')node.append(port(id,'input','midi'));
-        else node.append(port(id,'input','audio',null,mod.kind==='scanner'?scannerInputNames:[]));
+        else node.append(port(id,'input','audio',null,scannerInputNames.slice(0,modKinds[mod.kind].scannerInputs??0)));
         if(!modKinds[mod.kind].split&&!['macroOscillator','operatorFm'].includes(mod.kind))node.append(port(id,'output','audio'));
       }
       if(mod.kind==='midi'){
@@ -564,7 +619,7 @@ function createMap(box) {
       }
       node.classList.toggle('shaperNode',shaperIds.includes(mod.kind));
       const fixed=inputMapping(mod.kind),shared=sharesModulationInput(mod.kind);
-      if(mod.kind==='gain'||mod.kind==='scanner')node.append(port(id,'input','target'));
+      if(mod.kind==='gain'||modKinds[mod.kind].scannerInputs)node.append(port(id,'input','target'));
       if(!spec&&!shared)node.append(port(id,'input',fixed?'parameter':'target'));
       if(shared)node.querySelector('[data-port=target]').setAttribute('aria-haspopup','dialog');
       else if(fixed)node.querySelector('[data-port=target]').dataset.label=fixed.label;
@@ -633,7 +688,7 @@ function createMap(box) {
       else if(!endpoint){
         const bypassed=!!(mod??slot).bypass;
         node.classList.toggle('bypassed',bypassed);
-        if(mod?.kind==='scanner')node.classList.toggle('scannerMapped',state.patch.controls.some(c=>c.maps.some(m=>m.node===id)));
+        if(modKinds[mod?.kind]?.scannerInputs)node.classList.toggle('scannerMapped',state.patch.controls.some(c=>c.maps.some(m=>m.node===id)));
         node.querySelector('.bypass').setAttribute('aria-pressed',String(bypassed));
         if(mod)node.modPanel.update(mod);else updateNodeEditor(node,id);
       }
@@ -715,7 +770,25 @@ function createMap(box) {
       node.modPanel.showActivity?.(mod,reading,status.rendered,now,status.ports?.[mod.id]);
     }
   }
-  return {viewport,update,redraw,measureMod,destroy(){for(const node of nodes.values())node.modPanel?.disconnect?.();viewport.destroy();},
+  function refreshParameterNode(mod){
+    const node=nodes.get(mod.id);
+    if(!node?.modPanel)return false;
+    const width=node.offsetWidth,height=node.offsetHeight;
+    node.modPanel.update(mod);
+    if(width!==node.offsetWidth||height!==node.offsetHeight){viewport.capture();viewport.fit(camera,true);}
+    redraw(new Set([mod.id]));
+    return true;
+  }
+  function refreshModRoute(route){
+    const key=edgeKey({...route,type:'mod'}),hit=cables.get(key)?.hit;
+    if(hit)hit.graphLink={...hit.graphLink,...route,polarity:route.polarity};
+    if(selectedWire&&edgeKey(selectedWire)===key)selectedWire=hit?.graphLink??{...selectedWire,...route,polarity:route.polarity};
+    const panel=nodes.get(route.to)?.modPanel;
+    if(route.key==='mix'&&modById(route.to)?.kind==='modMixer'){
+      panel?.update(modById(route.to));panelRenderer?.updateMirrorSource(route.to);
+    }else panel?.refreshModulation();
+  }
+  return {viewport,update,redraw,measureMod,refreshParameterNode,refreshModRoute,destroy(){for(const node of nodes.values())node.modPanel?.disconnect?.();viewport.destroy();},
     triggerSettings:id=>nodes.get(id)?.modPanel?.triggerSettings,
     hasSignals:()=>cables.size>0||state.patch.mods?.length>0,showActivity,clearActivity,pulseControl,updateTrace(mod){
     nodes.get(mod.id)?.modPanel?.update(mod);

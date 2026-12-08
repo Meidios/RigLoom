@@ -1,25 +1,51 @@
 """Exercise external files in the hosted WebView without moving the system cursor."""
 import json
+import math
+import os
 import shutil
 import sys
 import wave
 import zipfile
+from array import array
 from pathlib import Path
 
 from PIL import Image
 
 import EditModeWindows as harness
 from EditModeWindows import preview_palette, start_preset_draft, wait_until
+from GroupedPortsWindows import check_port_geometry
+
+
+def check_sampler_layout(panel, playback):
+    def visible_params(group):
+        return panel.locator(f'{group} input[data-param]:visible, {group} select[data-param]:visible').evaluate_all(
+            'fields=>fields.map(f=>f.dataset.param)')
+
+    assert visible_params('.modKnobs') == ['gainDb', 'tune', 'velocityAmount'] + (
+        ['loopCrossfade'] if playback == 'loop' else [])
+    assert visible_params('.sampleBounds') == ['start', 'end', 'rootNote', 'keyTrack']
+    assert visible_params('.sampleLoopOptions') == (['loopIn', 'loopOut', 'loopStyle'] if playback == 'loop' else [])
+    assert visible_params('.sampleEnvelope') == ['attack', 'decay', 'sustain'] + ([] if playback == 'once' else ['release'])
+    assert panel.evaluate("""panel=>{
+      const selectors=['.sampleFileBar','.modWave','.modOptions','.modKnobs','.sampleBounds','.sampleLoopOptions','.sampleEnvelope'];
+      const rects=selectors.map(q=>panel.querySelector(q)).filter(e=>!e.hidden).map(e=>e.getBoundingClientRect());
+      return rects.every((r,i)=>r.height>0&&(!i||r.top>=rects[i-1].bottom));
+    }""")
 
 
 def check_asset_drop(page, work):
     media = work / 'External media'
     media.mkdir()
     first, second = (media / name for name in ('鼓组.wav', 'Second.WAV'))
-    for path, frames in ((first, 256), (second, 512)):
-        with wave.open(str(path), 'wb') as audio:
-            audio.setparams((1, 2, 48000, 0, 'NONE', 'not compressed'))
-            audio.writeframes(b'\x00\x08' * frames)
+    rate = 48000
+    with wave.open(str(first), 'wb') as audio:
+        audio.setparams((1, 2, rate, 0, 'NONE', 'not compressed'))
+        times = (i / rate for i in range(4 * rate))
+        samples = array('h', (int(13000 * math.exp(-1.5 * t) * (math.sin(280 * t) + math.sin(491 * t))) for t in times))
+        audio.writeframes(samples.tobytes())
+    with wave.open(str(second), 'wb') as audio:
+        audio.setparams((1, 2, rate, 0, 'NONE', 'not compressed'))
+        audio.writeframes(b'\x00\x08' * 512)
     image = media / 'Grid.jpg'
     Image.new('RGB', (32, 24), (128, 144, 160)).save(image)
     broken = media / 'Broken.wav'
@@ -79,12 +105,60 @@ def check_asset_drop(page, work):
     sampler = '.patchNode[data-mod-kind=sampler]'
     tiny = '.patchNode[data-mod-kind=tinySampler]'
     scanner = '.patchNode[data-mod-kind=imageScanner]'
+    source = page.locator(sampler)
+    panel = source.locator('.modPanel')
+    sampler_id = source.get_attribute('data-node')
+
+    def set_parameter(host, key, value):
+        field = host.locator(f'input[data-param="{key}"]')
+        field.fill(str(value))
+        field.press('Enter')
+        field.blur()
+        return field
+
+    def select_mode(host, mode):
+        control = host.locator(f'.sampleModes [data-mode="{mode}"]')
+        control.evaluate('b=>b.click()')
+        wait_until(lambda: control.get_attribute('aria-pressed') == 'true')
+
     preview_palette(page, 'dark')
+    assert panel.get_by_role('button', name='Audition').is_disabled()
+    check_sampler_layout(panel, 'gate')
     drag(sampler, [first], cancel=True)
     assert asset('sampler') is None
     drag(sampler, [first])
     wait_until(lambda: (asset('sampler') or {}).get('name') == first.name)
-    assert asset('sampler')['frames'] == 256
+    assert asset('sampler')['frames'] == 4 * rate
+    assert panel.get_by_role('button', name='Audition').is_enabled()
+    assert panel.locator('.sampleRuler span').all_text_contents() == ['0.0 ms', '1.0 s', '2.0 s', '3.0 s', '4.0 s']
+    set_parameter(panel, 'start', 21.5678)
+    set_parameter(panel, 'end', 61.2345)
+    root = set_parameter(panel, 'rootNote', 73)
+    assert root.get_attribute('aria-valuetext') == 'C♯5 · MIDI 73'
+    assert panel.locator('.sampleNoteName').text_content() == 'C♯5'
+    for theme in ('dark', 'graphite'):
+        preview_palette(page, theme)
+        assert root.evaluate("e=>getComputedStyle(e).webkitTextFillColor==='rgba(0, 0, 0, 0)'")
+        root.focus()
+        assert not panel.locator('.sampleNoteName').is_visible()
+        assert root.evaluate("e=>getComputedStyle(e).webkitTextFillColor!=='rgba(0, 0, 0, 0)'")
+        root.blur()
+        for mode in ('gate', 'once', 'loop'):
+            select_mode(panel, mode)
+            check_sampler_layout(panel, mode)
+            assert panel.locator('[data-marker=loopIn]').is_visible() == (mode == 'loop')
+            if mode != 'once' and (captures := os.environ.get('RIGLOOM_SAMPLER_CAPTURES')):
+                page.evaluate('id=>{selectNodes([id],id);camera.scale=1;mapRenderer.viewport.fit({x:255,y:335},true);mapRenderer.redraw()}', sampler_id)
+                source.screenshot(path=str(Path(captures) / f'{theme}-{mode}.png'))
+        for scale in (.7, 1):
+            page.evaluate('scale=>{camera.scale=scale;mapRenderer.viewport.fit({x:255,y:335},true);mapRenderer.redraw()}', scale)
+            check_port_geometry(page)
+    direction = panel.get_by_role('combobox', name='Loop Direction')
+    direction.select_option('pingpong')
+    wait_until(lambda: not panel.locator('input[data-param=loopCrossfade]').is_visible())
+    assert panel.locator('[data-marker=loopIn]').is_visible()
+    direction.select_option('wrap')
+    wait_until(lambda: panel.locator('input[data-param=loopCrossfade]').is_visible())
     preview_palette(page, 'graphite')
     drag(tiny, [second])
     wait_until(lambda: (asset('tinySampler') or {}).get('name') == second.name)
@@ -114,6 +188,18 @@ def check_asset_drop(page, work):
         await addSurfacePreset(sharinganPreset,undefined,[sampler.id]);await activateView('panel');
         panelRenderer.viewport.fit();
     }""")
+    mirror = page.locator('.sharingan .modPanel[data-kind=sampler]')
+    check_sampler_layout(mirror, 'loop')
+    body = mirror.locator('..')
+    w, h, content_w, content_h = body.evaluate('e=>[e.clientWidth,e.clientHeight,e.scrollWidth,e.scrollHeight]')
+    assert content_w <= w and content_h <= h, (w, h, content_w, content_h)
+    body.evaluate("e=>e.style.width='250px'")
+    check_sampler_layout(mirror, 'loop')
+    assert body.evaluate('e=>e.scrollWidth===e.clientWidth')
+    body.evaluate("e=>e.style.removeProperty('width')")
+    fade = set_parameter(mirror, 'loopCrossfade', 7.1234)
+    assert fade.input_value() == '7.1'
+    assert mirror.locator('.sampleSeam span').last.text_content() == '113.0 ms'
     drag('.sharingan', [second])
     wait_until(lambda: asset('sampler')['name'] == second.name)
     page.evaluate("replayHistory('undo')")
@@ -135,15 +221,19 @@ def check_asset_drop(page, work):
     shutil.copy2(portable, work / 'presets' / portable.name)
     with zipfile.ZipFile(portable) as archive:
         title = json.loads(archive.read('preset.json'))['name'] if 'preset.json' in archive.namelist() else portable.stem
+    params = page.evaluate('id=>modById(id)', sampler_id)
+    assert abs(params['loopCrossfade'] - .071234) < 1e-10 and params['rootNote'] == 73
+    assert abs(params['start'] - .215678) < 1e-10 and abs(params['end'] - .612345) < 1e-10
     start_preset_draft(page, work)
     assert all(asset(kind) is None for kind in kinds)
     (work / 'preset-action.txt').write_text(title, encoding='utf-8')
     page.evaluate("()=>$('open').click()")
     wait_until(lambda: all(asset(kind) for kind in kinds))
     assert [asset(kind) for kind in kinds] == saved
+    assert page.evaluate('id=>modById(id)', sampler_id) == params
     assert index.read_bytes() == initial_index and not index.with_name('library-scan.lock').exists()
     session.detach()
-    print('PASS: hosted file drops, both themes, all three nodes, Sharingan, rejected files, undo/redo and portable recall.', flush=True)
+    print('PASS: Sampler layouts, ports, precision and portable recall, hosted file drops, both themes, Sharingan and undo/redo.', flush=True)
 
 
 if __name__ == '__main__':

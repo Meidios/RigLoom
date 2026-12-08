@@ -105,10 +105,22 @@ private:
 // The outer child HWND clips both JUCE drawing and any HWNDs created by the plug-in itself.
 class CanvasEditor final : public EditorState, private Timer {
 public:
-    explicit CanvasEditor(std::shared_ptr<Slot> slot):EditorState(std::move(slot)){}
+    explicit CanvasEditor(std::shared_ptr<Slot> slot):EditorState(std::move(slot)){
+        surface.onResize=[this]{
+            if(routingMode!="live")return;
+            const auto dpi=(float)surface.getPeer()->getPlatformScaleFactor();
+            const auto pixels=(surface.getLocalBounds().toFloat()*dpi).toNearestInt();
+            if(routingSizeMatches({pixels.getWidth(),pixels.getHeight()},lastBounds))return;
+            // A menu or preset can resize the native editor without a canvas gesture.
+            referenceSize=(surface.getLocalBounds().toFloat()/canvasScale).toNearestInt();
+            hide();
+        };
+    }
     ~CanvasEditor() override {
         visible=false;
+        surface.onResize={};
         pendingPlacement.reset();
+        stopTimer();
         finishWarmup();
         if (editor) {
             processor.editorBeingDeleted(editor.get());
@@ -164,6 +176,7 @@ public:
         }
         setPassThrough(false,false);
         lastBounds={};lastClip={};lastCuts.clear();lastHint={};
+        if(routingMode=="live")routingMode="preview";
     }
     using Rect=juce::Rectangle<int>;
     static Rect rect(const var& v) {
@@ -187,6 +200,35 @@ public:
         return lastFrame;
     }
 private:
+    static bool routingSizeMatches(Point<int> actual,Rect desired) {
+        return std::abs(actual.x-desired.getWidth())<=2 && std::abs(actual.y-desired.getHeight())<=2;
+    }
+    Point<int> clientSize() const {
+        RECT client{};
+        GetClientRect(static_cast<HWND>(surface.getWindowHandle()),&client);
+        return {(int)client.right,(int)client.bottom};
+    }
+    void scaleEditor(float scale) {
+        if(scale==canvasScale)return;
+        canvasScale=scale;
+        editor->setScaleFactor(scale);
+    }
+    void resizeEditorToScale(float scale,bool requireExactSize) {
+        const auto target=(referenceSize.toFloat()*scale).toNearestInt();
+        if(!editor->isResizable() || surface.getLocalBounds()==target)return;
+        const auto proposed=editor->getLocalArea(&surface,target).withZeroOrigin();
+        auto accepted=proposed;
+        if(auto* limits=editor->getConstrainer())
+            limits->checkBounds(accepted,editor->getLocalBounds(),surface.getLocalBounds(),false,false,true,true);
+        // Constraints can also change the origin. Only the dimensions belong to the editor.
+        if(!requireExactSize || accepted.withZeroOrigin()==proposed)
+            editor->setSize(jmax(1,accepted.getWidth()),jmax(1,accepted.getHeight()));
+    }
+    void deferRoutingPlacement(const var& item,float scale,bool bypassed,float zoom) {
+        pendingPlacement=Placement{item,scale,bypassed,zoom};
+        routingAdjusting=true;
+        startTimer(40);
+    }
     void finishWarmup(){
         stopTimer();
         if(!stage)return;
@@ -199,6 +241,24 @@ private:
             place(placement->item,placement->scale,placement->bypassed,placement->zoom);
     }
     void timerCallback() override {
+        if(routingAdjusting){
+            stopTimer();routingAdjusting=false;
+            if(routingProbeSize){
+                const auto actual=clientSize();
+                const bool changed=std::abs(actual.x-routingProbeSize->x)>2 && std::abs(actual.y-routingProbeSize->y)>2;
+                if(!changed && canvasScale<1.f){
+                    // Some editors accept a larger client but keep a minimum at their default size.
+                    scaleEditor(1.25f);resizeEditorToScale(1.25f,true);
+                    routingAdjusting=true;startTimer(40);return;
+                }
+                routingFixed=!changed;
+                routingProbeSize.reset();routingChecked=true;
+                if(routingFixed){scaleEditor(1.f);routingMode="fixed";}
+            }
+            if(auto placement=std::exchange(pendingPlacement,std::nullopt))
+                place(placement->item,placement->scale,placement->bypassed,placement->zoom);
+            return;
+        }
         RECT area{},parked{};
         const auto child=static_cast<HWND>(surface.getWindowHandle());
         if(GetClientRect(child,&area) && GetClientRect(stage,&parked) && (area.right!=parked.right || area.bottom!=parked.bottom))
@@ -254,25 +314,39 @@ public:
     void place(const var& item,float scale,bool bypassed,float zoom) {
         // Reparenting the warmed view can renegotiate its size. Apply the
         // canvas scale once the view is attached to its permanent host.
-        if(stage){
+        if(stage || routingAdjusting){
             pendingPlacement=Placement{item,scale,bypassed,zoom};
             return;
         }
         if(canvasScale==1.0f)referenceSize=surface.getLocalBounds();
-        if (scale!=canvasScale) {
-            canvasScale=scale;
-            editor->setScaleFactor(scale);
-            const auto target=(referenceSize.toFloat()*scale).toNearestInt();
-            if(editor->isResizable() && surface.getLocalBounds()!=target && item.hasProperty("panelScale")){
-                auto requested=editor->getLocalArea(&surface,target).withZeroOrigin();
-                if(auto* limits=editor->getConstrainer())
-                    limits->checkBounds(requested,editor->getLocalBounds(),surface.getLocalBounds(),false,false,true,true);
-                // A VST3 constrainer may return screen-relative coordinates with its minimum size.
-                // Only its dimensions belong to the inline editor. Its origin belongs to the node.
-                editor->setSize(jmax(1,requested.getWidth()),jmax(1,requested.getHeight()));
-            }
-        }
         const auto requested=rect(item["bounds"]);
+        const bool routing=(bool)item["routing"];
+        if(routing){
+            if(!routingChecked){
+                hide();routingMode="preview";
+                // Check the actual native client at a different scale while it is hidden.
+                scaleEditor(1.f);
+                routingProbeSize=clientSize();
+                scaleEditor(.75f);
+                resizeEditorToScale(.75f,true);
+                deferRoutingPlacement(item,scale,bypassed,zoom);
+                return;
+            }
+            if(routingFixed){hide();routingMode="fixed";return;}
+            if(scale!=canvasScale){
+                hide();routingMode="preview";
+                scaleEditor(scale);
+                resizeEditorToScale(scale,true);
+                deferRoutingPlacement(item,scale,bypassed,zoom);
+                return;
+            }
+            if(!routingSizeMatches(clientSize(),requested)){
+                hide();routingMode="preview";return;
+            }
+        }else if(scale!=canvasScale){
+            scaleEditor(scale);
+            if(item.hasProperty("panelScale"))resizeEditorToScale(scale,false);
+        }
         RECT client{};
         GetClientRect(static_cast<HWND>(surface.getWindowHandle()),&client);
         const auto bounds=requested.withSize(jmin(requested.getWidth(),(int)client.right),
@@ -323,6 +397,7 @@ public:
         setPassThrough((bool)item["passThrough"],dropping);
         lastHint=hint;lastViewScale=viewScale;
         visible=true;lastBounds=bounds;lastClip=clip;lastCuts=std::move(cuts);
+        routingMode=routing?"live":"";
     }
     var size() const {
         RECT client{};
@@ -330,7 +405,8 @@ public:
         const auto base=canvasScale==1.0f?surface.getLocalBounds():referenceSize;
         const auto dpi=surface.getPeer()->getPlatformScaleFactor();
         return object({{"widthPx",jmax(1,(int)client.right)},{"heightPx",jmax(1,(int)client.bottom)},{"hasFrame",lastFrame.isNotEmpty()},
-                       {"baseWidthPx",base.getWidth()*dpi},{"baseHeightPx",base.getHeight()*dpi},{"scale",canvasScale},{"generic",generic}});
+                       {"baseWidthPx",base.getWidth()*dpi},{"baseHeightPx",base.getHeight()*dpi},{"scale",canvasScale},{"generic",generic},
+                       {"routingMode",routingMode}});
     }
     bool ownsFocus(HWND focus) const {return focus!=nullptr && (focus==host || IsChild(host,focus));}
     bool contains(HWND hwnd) const {return visible && ownsFocus(hwnd);}
@@ -363,8 +439,10 @@ private:
     }
     // JUCE applies editor transforms to children of a peer. Native VST views negotiate their own scale.
     struct EditorSurface : public Component {
+        std::function<void()> onResize;
         EditorSurface(){setOpaque(true);}
         void paint(Graphics& g) override {g.fillAll(findColour(ResizableWindow::backgroundColourId));}
+        void resized() override {if(onResize)onResize();}
         void childBoundsChanged(Component* child) override {
             const auto bounds=child->getBoundsInParent();
             setSize(jmax(1,bounds.getWidth()),jmax(1,bounds.getHeight()));
@@ -377,7 +455,10 @@ private:
         float zoom;
     };
     std::optional<Placement> pendingPlacement;
+    std::optional<Point<int>> routingProbeSize;
     std::unique_ptr<AudioProcessorEditor> editor;
+    String routingMode;
+    bool routingChecked=false,routingAdjusting=false,routingFixed=false;
     float canvasScale=1.0f;
     Rect referenceSize;
     HWND host=nullptr,shade=nullptr,stage=nullptr;
@@ -453,6 +534,7 @@ public:
     }
     var sync(Chain& chain,const var& request,HWND parent,HWND transportWindow=nullptr){
         if(!(bool)request["enabled"]){auto result=status();panels.clear();errors.clear();return result;}
+        if((bool)request["park"]){for(auto& [id,panel]:panels)panel->hide();return {};}
         require(IsWindow(parent),"The canvas window is unavailable.");
         const auto* items=request["items"].getArray();
         require(items && items->size()<=Chain::maxSlots,"Invalid canvas editor list.");

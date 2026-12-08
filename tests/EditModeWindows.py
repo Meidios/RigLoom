@@ -78,17 +78,19 @@ def check_module_shelf_art(page, theme):
         cdp.send('Emulation.setDeviceMetricsOverride', dict(width=1360,height=1050,deviceScaleFactor=1,mobile=False))
         search.fill('Built-in Modules')
         tiles = page.locator('.modTile:has(.shelfPreview)')
-        sprite_kinds, shaper_kinds = page.evaluate("""()=>{
-            const entries=Object.entries(modKinds);
-            return [entries.filter(([kind,spec])=>kind==='midi'||spec.audio||spec.mixer||patchModuleSpec(kind)).map(([kind])=>kind).sort(),
-                    entries.filter(([,spec])=>spec.group==='Shaper').map(([kind])=>kind).sort()];
+        sprite_kinds, shaper_kinds, expected_references = page.evaluate("""()=>{
+            const entries=Object.entries(modKinds).filter(([,spec])=>!spec.legacy);
+            const sprites=entries.filter(([kind,spec])=>kind==='midi'||spec.audio||spec.mixer||patchModuleSpec(kind));
+            return [sprites.map(([kind])=>kind).sort(),
+                    entries.filter(([,spec])=>spec.group==='Shaper').map(([kind])=>kind).sort(),
+                    sprites.map(([kind,spec])=>[kind,'icons/module-previews.svg#'+(spec.preview??kind)]).sort()];
         }""")
         kinds = tiles.evaluate_all("items=>items.map(tile=>tile.dataset.kind).sort()")
         assert kinds == sorted(sprite_kinds + shaper_kinds), kinds
         symbols = tiles.locator('.shelfPreview use')
         references = symbols.evaluate_all("""nodes=>nodes.map(n=>[
             n.closest('.modTile').dataset.kind,n.getAttribute('href')]).sort()""")
-        assert references == [[kind, f'icons/module-previews.svg#{kind}'] for kind in sprite_kinds], references
+        assert references == expected_references, references
         # External symbols only acquire bounds after the packaged sprite loads.
         wait_until(lambda: symbols.evaluate_all(
             "nodes => nodes.every(n => n.getBBox().width>=40 && n.getBBox().height>12)"))
@@ -2546,14 +2548,14 @@ def check_plugin_drop(page, desktop):
         test.className='patchNode';test.dataset.node=id;
         try{
             camera.scale=.5;
-            nodeEditorSizes.set(id,{width:236,height:339,baseWidth:236,baseHeight:339,reportScale:.5});
+            nodeEditorSizes.set(id,{width:236,height:339,baseWidth:236,baseHeight:339,reportScale:1,routingMode:'fixed'});
             editorFrames.set(id,editorFrames.get(n.dataset.node));updateNodeEditor(test,id);
             const slot=test.querySelector('.nodeEditorSlot'),face=slot.firstElementChild;
-            if(!slot.classList.contains('scaledOverview')||face.style.width!=='236px'||face.style.height!=='339px')return false;
-            face.click();
-            return slot.classList.contains('fixedEditor')&&face.style.width==='472px'&&face.style.height==='678px';
+            return slot.classList.contains('editorOverview')&&face.style.backgroundImage!==''&&
+                test.style.getPropertyValue('--editorWidth')==='236px'&&test.style.getPropertyValue('--editorHeight')==='339px'&&
+                !face.firstElementChild.hidden&&face.firstElementChild.getAttribute('aria-label')==='Open Native Plugin Window';
         }finally{camera.scale=scale;nodeEditorSizes.delete(id);editorFrames.delete(id);}
-    }"""),'Fixed-size editors must fit the complete preview and allow native inline editing'
+    }"""),'Fixed-size editors must retain a complete preview with a floating editor action'
     assert node.evaluate("""async n=>{
         const before={...camera}, original=request,calls=[];
         try{
@@ -2869,7 +2871,7 @@ def check_scanner_workspace(page, work):
         try{to.setPointerCapture=()=>{};send('pointerdown',to);send('pointermove',from);send('pointerup',from);}
         finally{to.setPointerCapture=capture;}
     }"""
-    audio_menu = page.get_by_role('menu', name='Scanner Audio Input', exact=True)
+    audio_menu = page.get_by_role('menu', name='Scanner-4 Audio Input', exact=True)
 
     def link_audio(source, input, reverse=False):
         page.evaluate(open_audio, [source, scanner, reverse])
@@ -2921,6 +2923,11 @@ def check_scanner_workspace(page, work):
     link_audio('IN', 0)
     assert not advisory.is_visible()
     page.evaluate(drop_input_one, scanner)
+    (work / 'band-monitor').touch()
+    wait_until(lambda: node.locator('.scannerTrace[d^=M]').count() == 4)
+    assert not node.locator('.scannerFader .modDot').count()
+    (work / 'band-monitor').unlink()
+    wait_until(lambda: node.locator('.scannerTrace[d=""]').count() == 4)
 
     page.evaluate("""async id=>{
         mapRenderer.viewport.fit();
@@ -2970,6 +2977,18 @@ def check_scanner_workspace(page, work):
             page.evaluate("scale=>{camera.scale=scale;mapRenderer.viewport.fit({x:0,y:48},true);mapRenderer.redraw()}", scale)
             check_port_geometry(page)
         assert node.locator('.scannerLane').evaluate_all("lanes=>lanes.every(lane=>lane.clientHeight>=20 && lane.clientWidth>=80)")
+        assert node.evaluate("""n=>{
+            const body=n.querySelector('.scannerBody'),fader=body.querySelector('.scannerFader').getBoundingClientRect();
+            const rail=body.querySelector('.faderSlot').getBoundingClientRect();
+            const lanes=body.querySelector('.scannerLanes').getBoundingClientRect(),value=body.querySelector('.scannerValue').getBoundingClientRect();
+            return getComputedStyle(body.querySelector('.scannerLanes')).rowGap==='9px'&&fader.height>=lanes.height&&
+              fader.left-lanes.right>=10&&value.top>fader.bottom&&Math.abs(value.left+value.right-rail.left-rail.right)<2;
+        }""")
+        assert not node.get_by_text('Scan CV', exact=True).count()
+        if theme == 'graphite':
+            assert node.locator('.scannerFader .modDot').evaluate("""dot=>{
+                const s=getComputedStyle(dot);return s.fill==='rgb(194, 254, 12)'&&s.filter.includes('drop-shadow');
+            }""")
         assert advisory.is_visible()
         if output := os.environ.get('RIGLOOM_SCANNER_PREVIEW_DIR'):
             rect = node.bounding_box()
@@ -3004,9 +3023,74 @@ def check_scanner_workspace(page, work):
     assert all(page.evaluate('key=>state.patch[key]', key)==saved[key] for key in ('links','modRoutes'))
     page.evaluate("activateView('map')")
     check_port_geometry(page)
+    (work / 'band-monitor').unlink()
+
+    page.evaluate("""()=>{$('library').classList.add('open');$('search').value='Scanner';$('search').oninput();}""")
+    assert page.get_by_role('button', name='Add Scanner-4', exact=True).count() == 1
+    tile = page.get_by_role('button', name='Add Scanner-8', exact=True)
+    assert tile.locator('svg use').get_attribute('href').endswith('#scanner')
+    tile.evaluate('b=>b.click()')
+    scanner8 = wait_until(lambda: page.evaluate("state.patch.mods.find(m=>m.kind==='scanner8')?.id"))
+    eight = page.locator(f'.patchNode[data-node="{scanner8}"]')
+    assert eight.locator('.scannerLane').count() == 8
+    page.evaluate("""id=>commit(p=>{
+        p.positions[id]={x:675,y:260};p.links.push({from:id,to:'OUT'});
+    })""", scanner8)
+    page.evaluate(open_audio, ['qa-low', scanner8, False])
+    menu = page.get_by_role('menu', name='Scanner-8 Audio Input', exact=True)
+    assert menu.get_by_role('menuitem').count() == 8
+    menu.get_by_role('menuitem', name='Input 8', exact=True).press('Enter')
+    wait_until(lambda: page.evaluate("id=>state.patch.links.some(e=>e.to===id&&e.toPort===7)", scanner8))
+    eight.locator('.scannerFader input').evaluate(set_scan, 100)
+    assert eight.locator('.scannerLane[data-active=true]').get_attribute('data-input') == '7'
+    assert not eight.locator('.scannerInputHint:visible').count()
+    (work / 'band-monitor').touch()
+    wait_until(lambda: eight.locator('.scannerTrace[d^=M]').count() == 8)
+    assert not eight.locator('.scannerFader .modDot').count()
+    (work / 'band-monitor').unlink()
+    await_scan_cv = """async ([id,connect])=>commit(p=>{
+        p.modRoutes=p.modRoutes.filter(r=>r.to!==id||r.key!=='scanCv');
+        if(connect)p.modRoutes.push({from:'qa-lfo',to:id,key:'scanCv',depth:0});
+    })"""
+    page.evaluate(await_scan_cv, [scanner8, True])
+    wait_until(lambda: eight.locator('.scannerFader .modDot').count() == 1)
+    page.evaluate(await_scan_cv, [scanner8, False])
+    wait_until(lambda: not eight.locator('.scannerFader .modDot').count())
+    for theme in ('dark', 'graphite'):
+        preview_palette(page, theme)
+        page.evaluate("()=>{camera.scale=1;mapRenderer.viewport.fit({x:635,y:236},true);mapRenderer.redraw()}")
+        check_port_geometry(page)
+        assert not eight.locator('.scannerFader .modDot').count()
+        if output := os.environ.get('RIGLOOM_SCANNER_PREVIEW_DIR'):
+            eight.screenshot(path=str(Path(output) / f'scanner8-{theme}.png'))
+    page.evaluate("async id=>{await addSurfacePreset(sharinganPreset,undefined,[id]);await activateView('panel')}", scanner8)
+    eight_mirror = page.locator('.sharinganBody[data-mod-kind=scanner8]')
+    assert eight_mirror.locator('.scannerLane').count() == 8
+    assert eight_mirror.evaluate('e=>e.scrollHeight<=e.clientHeight')
+
+    page.evaluate("()=>$('save').click()")
+    marker = work / 'preset-action.txt'
+    scanner8_file = work / 'presets' / portable.name
+    def saved_scanner8():
+        review = page.locator('#exportReview[open]')
+        assert not review.count(), review.inner_text()
+        return scanner8_file.is_file() and page.evaluate("!$('saveMenuButton').disabled && !state.dirty")
+
+    wait_until(saved_scanner8)
+    with zipfile.ZipFile(scanner8_file) as archive:
+        chain = ET.fromstring(archive.read('chain.xml'))
+        saved = json.loads(chain.find('Patch').text)
+        assert chain.attrib['version'] == '54'
+        assert saved['mirrors'][-1]['source'] == scanner8
+        preset = json.loads(archive.read('preset.json'))['name'] if 'preset.json' in archive.namelist() else scanner8_file.stem
+    start_preset_draft(page, work)
+    (work/'preset-action.txt').write_text(preset, encoding='utf-8')
+    page.evaluate("()=>$('open').click()")
+    wait_until(lambda: page.evaluate('id=>!!modById(id)', scanner8))
+    assert all(page.evaluate('key=>state.patch[key]', key)==saved[key] for key in ('links','modRoutes','mirrors','mods'))
     assert (index.read_bytes() if index.exists() else None) == initial_index
     assert not index.with_name('library-scan.lock').exists()
-    print('PASS: Scanner grouped audio and modulation inputs, forward and reverse wiring, four scopes, both themes, Sharingan and portable recall.', flush=True)
+    print('PASS: Scanner-4 and Scanner-8 routing, layout, CV feedback, Sharingan, and v29/v54 recall.', flush=True)
 
 
 def check_osc_workspace(page, work):
@@ -3536,6 +3620,58 @@ def check_edit_history(page,work):
     wait_until(lambda:toolbar()=={'Undo':False,'Redo':False})
     print("PASS: native history icons, shortcuts, Routing deletion, Panel edits, grouped input, branching and New.",flush=True)
     check_builtin_wire_insert(page)
+    check_routing_parameter_refresh(page,work)
+
+
+def check_routing_parameter_refresh(page,work):
+    page.evaluate("""async()=>{
+        await commit(p=>{
+            p.mods=[{...modDefaults('bandSplit'),id:'refresh-bands'},
+                {...modDefaults('scanner'),id:'refresh-scan'},
+                {...modDefaults('lfo'),id:'refresh-lfo'}];
+            p.positions={IN:{x:20,y:60},'refresh-bands':{x:170,y:60},
+                'refresh-scan':{x:480,y:60},'refresh-lfo':{x:170,y:275},OUT:{x:780,y:60}};
+            p.links=[{from:'IN',to:'refresh-bands'},{from:'refresh-bands',to:'refresh-scan'},
+                {from:'refresh-bands',fromPort:1,to:'refresh-scan',toPort:1},{from:'refresh-scan',to:'OUT'}];
+            p.modRoutes=[];
+        });
+    }""")
+    field=page.locator('[data-node=refresh-scan] .scannerReadout')
+    meter=page.locator('[data-node=refresh-bands] .bandLevel').first
+    wire=page.locator('.cableHit[data-from=refresh-bands][data-to=refresh-scan]').first
+    audio=work/'band-monitor'
+    try:
+        audio.touch()
+        wait_until(lambda:meter.evaluate("e=>Number(e.style.transform.slice(7,-1))>0"))
+        for theme,value in [('dark',20),('graphite',55)]:
+            preview_palette(page,theme)
+            before=wire.get_attribute('d')
+            changes=page.evaluate("""async ([phase,value])=>{
+                const handle=document.querySelector('[data-node=refresh-bands] [role=slider]');
+                let changes=0;
+                const observer=new MutationObserver(records=>changes+=records.length);
+                observer.observe(handle,{attributes:true,attributeFilter:['aria-valuenow']});
+                try{
+                    for(const [selector,next] of [['[data-node=refresh-lfo] [data-param=phase]',phase],
+                        ['[data-node=refresh-scan] .scannerReadout',value]]){
+                        const input=document.querySelector(selector);
+                        input.value=String(next);input.dispatchEvent(new Event('input',{bubbles:true}));
+                        await edits;
+                    }
+                    return changes+observer.takeRecords().length;
+                }finally{observer.disconnect();}
+            }""",[value*2,value])
+            assert changes==0
+            assert abs(page.evaluate("modById('refresh-lfo').phase")-value/180)<1e-6
+            assert page.evaluate("modById('refresh-scan').scan")==value/100
+            assert float(field.input_value())==value and wire.get_attribute('d')==before
+        page.evaluate("()=>replayHistory('undo')")
+        assert page.evaluate("modById('refresh-scan').scan")==.2
+        page.evaluate("()=>replayHistory('redo')")
+        assert page.evaluate("modById('refresh-scan').scan")==.55
+        print('PASS: Routing parameter edits avoid unrelated redraws during playback in both themes and preserve wires and history.',flush=True)
+    finally:
+        audio.unlink(missing_ok=True)
 
 
 def check_sharingan(page, plugin):
@@ -3584,6 +3720,39 @@ def expect_host_space(page, work, control, hold=False):
     assert host_space_counts(work) == expected
 
 
+def check_knob_transport_focus(page, work, node):
+    knob = node.locator('.faceInput[aria-label="Cutoff"]')
+    number = node.locator('input[data-param="cutoffHz"]')
+    outline = "input=>getComputedStyle(input.closest('.controlFace')).outlineStyle"
+    cdp = page.context.new_cdp_session(page)
+    try:
+        for theme in ('dark', 'graphite'):
+            preview_palette(page, theme)
+            bounds = knob.bounding_box()
+            assert bounds
+            page.evaluate("document.activeElement.blur()")
+            point = dict(x=bounds['x'] + bounds['width']/2, y=bounds['y'] + bounds['height']/2)
+            cdp.send('Input.dispatchMouseEvent', dict(type='mousePressed', button='left', clickCount=1, **point))
+            cdp.send('Input.dispatchMouseEvent', dict(type='mouseReleased', button='left', clickCount=1, **point))
+            expect(knob).to_be_focused()
+            before = knob.evaluate(outline)
+            value = knob.get_attribute('aria-valuenow')
+            expect_host_space(page, work, knob, hold=True)
+            assert (before, knob.evaluate(outline)) == ('none', 'none'), f'{theme}: pointer selection showed a knob outline'
+            assert knob.get_attribute('aria-valuenow') == value
+
+            number.focus()
+            page.keyboard.press('Shift+Tab')
+            expect(knob).to_be_focused()
+            assert knob.evaluate(outline) == 'solid'
+            knob.press('ArrowUp')
+            wait_until(lambda: knob.get_attribute('aria-valuenow') != value)
+            expect_host_space(page, work, knob)
+            assert knob.evaluate(outline) == 'solid'
+    finally:
+        cdp.detach()
+
+
 def check_transport_keys(page, work):
     wait_until(lambda: (work / "workspace-ready").is_file())
     assert host_space_counts(work) == {"down": 4, "up": 4}
@@ -3599,6 +3768,7 @@ def check_transport_keys(page, work):
     assert bypass.get_attribute("aria-pressed") == "true"
     bypass.press("Enter")
     wait_until(lambda: bypass.get_attribute("aria-pressed") == "false")
+    check_knob_transport_focus(page, work, node)
 
     dropdown = node.locator("select").first
     dropdown.select_option(index=1)
@@ -3989,6 +4159,8 @@ def main(host, bundle, check_picker, check_theme, history_only=False, mirror_mod
         shutil.copytree(bundle, work / "RigLoom.vst3")
         private_desktop = "RigLoomEdit_" + uuid.uuid4().hex
         desktop = win32service.CreateDesktop(private_desktop, 0, win32con.GENERIC_ALL, None)
+        if fixture and "routingPlugins" in fixture:
+            (work/'private-desktop').write_text(private_desktop,encoding='utf-8')
         job = win32job.CreateJobObject(None, private_desktop + "_job")
         try:
             info = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
@@ -4006,7 +4178,7 @@ def main(host, bundle, check_picker, check_theme, history_only=False, mirror_mod
                 win32job.AssignProcessToJobObject(job, process)
                 win32process.ResumeThread(thread)
                 return process
-            proc = launch(mirror_mode or "--edit-mode")
+            proc = launch("--third-party-routing" if fixture and "routingPlugins" in fixture else mirror_mode or "--edit-mode")
             with sync_playwright() as pw:
                 def workspace():
                     failure = work / "failure.txt"

@@ -210,6 +210,7 @@ public:
             chain.editPatch(request["patch"],request["changed"].toString(),request["newInstrument"]);
             return chain.patch();
         }
+        if (cmd == "editModRoute") return chain.editModRoute(request["route"],request["settings"]);
         if (cmd == "controlValue") {
             const auto id=request["id"].toString();
             if(request.hasProperty("y"))chain.setVector(id,(double)request["value"],(double)request["y"]);

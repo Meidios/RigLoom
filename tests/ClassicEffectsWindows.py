@@ -23,6 +23,31 @@ EFFECTS = {
 }
 
 
+def check_ott_layout(panel, columns=6):
+    monitor = panel.locator(".moduleMonitor")
+    assert monitor.locator(".graphKey").all_text_contents() == ["Low", "Mid", "High"]
+    knobs = panel.locator(".modKnobs .modDial")
+    assert knobs.locator(".modCaption").all_text_contents() == ["Depth", "Time", "Input", "Output", "Upward", "Downward"]
+    assert knobs.evaluate_all("""(dials,columns)=>{
+      const rects=dials.map(d=>d.getBoundingClientRect());
+      return rects.every((r,i)=>i%columns?r.top===rects[i-1].top&&r.left>=rects[i-1].right:
+        !i||r.top>=rects[i-1].bottom);
+    }""", columns)
+    assert panel.locator(".ottBandHeadings").locator("span").all_text_contents() == ["Band", "Threshold"]
+    rows = panel.locator(".ottBandRow")
+    assert rows.locator(":scope > span").all_text_contents() == ["High", "Mid", "Low"]
+    for i, band in enumerate(("High", "Mid", "Low")):
+        row = rows.nth(i)
+        assert row.locator(f'input[data-param="ott{band}Gain"]').is_visible()
+        assert row.locator(f'input[data-param="ott{band}Threshold"]').is_visible()
+        assert row.locator(".nodeFader").evaluate("""fader=>{
+          const track=fader.querySelector('.controlFace').getBoundingClientRect();
+          const value=fader.querySelector('.modValue').getBoundingClientRect();
+          const threshold=fader.nextElementSibling.getBoundingClientRect();
+          return track.width>value.width&&track.right<value.left&&value.right<threshold.left;
+        }""")
+
+
 def check_classic_effects(page, work):
     index = work / "local" / "Snapshot Tool" / "library-index-v1.json"
     initial_index = hashlib.sha256(index.read_bytes()).digest()
@@ -43,7 +68,7 @@ def check_classic_effects(page, work):
       $('library').classList.remove('open');
       const ids=Object.fromEntries(state.patch.mods.map(m=>[m.kind,m.id]));
       await commit(p=>{
-        p.mods.forEach((m,i)=>p.positions[m.id]={x:64+(i%3)*409,y:77+Math.floor(i/3)*410});
+        p.mods.forEach((m,i)=>p.positions[m.id]={x:64+(i%3)*409,y:77+Math.floor(i/3)*460});
         p.positions.IN={x:-98,y:24};p.positions.OUT={x:1305,y:540};
         p.links=['IN',...Object.values(ids)].map((from,i)=>({from,to:[...Object.values(ids),'OUT'][i]}));
         p.mods.find(m=>m.kind==='eqp1a').eqpLowBoost=8.25;
@@ -69,11 +94,14 @@ def check_classic_effects(page, work):
     menu.get_by_role("menuitem", name="Sidechain", exact=True).evaluate("button=>button.click()")
     wait_until(lambda: page.evaluate(
         "id=>state.patch.links.some(e=>e.to===id&&e.toPort===1&&e.from==='IN')", ids["gBus"]))
+    assert node("ott").locator(".graphReading").all_text_contents() == ["+0.0 dB"] * 3
     (work / "band-monitor").touch()
     wait_until(lambda: float(node("gBus").locator(".classicMeterFill").get_attribute("width")) > 10)
     wait_until(lambda: float(node("ott").locator(".classicMeterFill").first.get_attribute("width")) > 1)
     wait_until(lambda: node("eqp1a").locator(".moduleTrace").get_attribute("d").count("L") > 90)
 
+    page.evaluate("async id=>{await addSurfacePreset(sharinganPreset,undefined,[id]);}", ids["ott"])
+    mirror = page.locator('.sharingan .modPanel[data-kind="ott"]')
     dimensions = []
     for theme in ("dark", "graphite"):
         preview_palette(page, theme)
@@ -86,12 +114,17 @@ def check_classic_effects(page, work):
             assert node(kind).locator(".port.input").evaluate_all(
                 "ports=>new Set(ports.map(p=>p.dataset.signal)).size===ports.length")
 
-        band = node("ott").get_by_role("combobox", name="Band", exact=True)
-        for name in ("Low", "Mid", "High"):
-            band.select_option(name)
-            assert node("ott").locator(f'input[data-param="ott{name}Gain"]').is_visible()
-            assert node("ott").locator(f'input[data-param="ott{name}Threshold"]').is_visible()
-        band.select_option("Low")
+        check_ott_layout(node("ott"))
+        page.evaluate("activateView('panel')")
+        check_ott_layout(mirror)
+        body = mirror.locator("..")
+        width, height, content_width, content_height = body.evaluate(
+            "e=>[e.clientWidth,e.clientHeight,e.scrollWidth,e.scrollHeight]")
+        assert content_width <= width and content_height <= height, (width, height, content_width, content_height)
+        body.evaluate("e=>e.style.width='260px'")
+        check_ott_layout(mirror, 3)
+        body.evaluate("e=>e.style.removeProperty('width')")
+        page.evaluate("activateView('map')")
         for kind, key, value in (
             ("fet76", "fetRatio", 4), ("opto2a", "optoMode", 1),
             ("gBus", "busRelease", 0), ("gBus", "busRelease", 4),
@@ -110,8 +143,10 @@ def check_classic_effects(page, work):
         wait_until(lambda: node("fet76").locator(".moduleMonitor .graphKey").text_content() == "Output")
         choose("fet76", "classicMeter", 0)
         dimensions.append([node(kind).evaluate("n=>[n.offsetWidth,n.offsetHeight]") for kind in EFFECTS])
-        page.evaluate("()=>{camera.scale=.73;mapRenderer.viewport.fit({x:-116,y:10},true);mapRenderer.redraw()}")
         if captures := os.environ.get("RIGLOOM_CLASSIC_CAPTURES"):
+            page.evaluate("id=>selectNodes([id],id)", ids["ott"])
+            node("ott").screenshot(path=str(Path(captures) / f"ott-{theme}.png"))
+            page.evaluate("()=>{camera.scale=.73;mapRenderer.viewport.fit({x:-116,y:10},true);mapRenderer.redraw()}")
             page.screenshot(path=str(Path(captures) / f"{theme}.png"))
     assert dimensions[0] == dimensions[1], dimensions
     (work / "band-monitor").unlink()
@@ -120,6 +155,18 @@ def check_classic_effects(page, work):
     value.fill("7.123")
     value.press("Enter")
     wait_until(lambda: page.evaluate("id=>modById(id).eqpLowBoost===7.123", ids["eqp1a"]))
+    for view, panel, key, exact, displayed in (
+        ("map", node("ott"), "ottMidGain", 3.4567, "3.5"),
+        ("panel", mirror, "ottHighThreshold", -31.2345, "-31.2"),
+    ):
+        page.evaluate("view=>activateView(view)", view)
+        value = panel.locator(f'input[data-param="{key}"]')
+        value.fill(str(exact))
+        value.press("Enter")
+        value.blur()
+        wait_until(lambda: page.evaluate("([id,k,v])=>modById(id)?.[k]===v", [ids["ott"], key, exact]))
+        assert value.input_value() == displayed
+    page.evaluate("activateView('map')")
     page.evaluate("()=>$('save').click()")
     portable = work / "portable.vspst"
     wait_until(lambda: portable.exists() and page.evaluate("!state.dirty&&!$('save').disabled"))
@@ -127,6 +174,8 @@ def check_classic_effects(page, work):
         chain = ET.fromstring(archive.read("chain.xml"))
         assert chain.get("version") == "50"
         patch = json.loads(chain.find("Patch").text)
+        ott = next(mod for mod in patch["mods"] if mod["kind"] == "ott")
+        assert ott["ottMidGain"] == 3.4567 and ott["ottHighThreshold"] == -31.2345
         label = json.loads(archive.read("preset.json"))["name"] if "preset.json" in archive.namelist() else portable.stem
     shutil.copy2(portable, work / "presets" / portable.name)
     start_preset_draft(page, work)
@@ -135,13 +184,15 @@ def check_classic_effects(page, work):
     wait_until(lambda: page.evaluate("state.patch.mods?.length") == len(EFFECTS))
     assert page.evaluate("state.patch.mods") == patch["mods"]
     assert page.evaluate("state.patch.links") == patch["links"]
+    assert page.evaluate("state.patch.mirrors") == patch["mirrors"]
+    check_ott_layout(node("ott"))
     check_port_geometry(page)
-    page.evaluate("commit(p=>{p.links=[];p.midiLinks=[];p.modRoutes=[]})")
-    assert page.evaluate(Path(__file__).with_name("BuiltinParameterPanels.js").read_text(encoding="utf-8")) == 64
+    page.evaluate("commit(p=>{p.links=[];p.midiLinks=[];p.modRoutes=[];p.mirrors=[]})")
+    assert page.evaluate(Path(__file__).with_name("BuiltinParameterPanels.js").read_text(encoding="utf-8")) == 66
     assert hashlib.sha256(index.read_bytes()).digest() == initial_index
     assert not index.with_name("library-scan.lock").exists()
     assert not errors, errors
-    print("PASS: six classic effects, live meters and EQ, compact dual themes, sidechain connection, v50 recall and 64 parameter panels.", flush=True)
+    print("PASS: six classic effects, live meters and EQ, dual themes, OTT layout and Sharingan, sidechain, precise v50 recall and 66 parameter panels.", flush=True)
 
 
 if __name__ == "__main__":

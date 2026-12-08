@@ -98,9 +98,9 @@ def check_shared_inputs(page, work):
     wait_until(lambda: routes() == saved)
     check_port_geometry(page)
     page.evaluate("commit(p=>{p.links=[];p.modRoutes=[]})")
-    assert page.evaluate(Path(__file__).with_name('BuiltinParameterPanels.js').read_text(encoding='utf-8')) == 64
+    assert page.evaluate(Path(__file__).with_name('BuiltinParameterPanels.js').read_text(encoding='utf-8')) == 66
     assert index.read_bytes() == initial_index and not index.with_name('library-scan.lock').exists()
-    print('PASS: shared modulation inputs, forward and reverse drags, signal replacement, parallel wires, both themes, portable recall and all 64 node panels.', flush=True)
+    print('PASS: shared modulation inputs, forward and reverse drags, signal replacement, parallel wires, both themes, portable recall and all 66 node panels.', flush=True)
 
 
 if __name__ == '__main__':

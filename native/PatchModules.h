@@ -12,8 +12,12 @@ struct ModClock;
 enum class PatchModuleKind {
     band, crystal, loom, cistern, slide, trace, wake, strata, arpeggiator,
     clouds, typhoon, mesoTyphoon, ametista, spectralCompressor,
-    ott, fet76, opto2a, gBus, el8, eqp1a, limiter
+    ott, fet76, opto2a, gBus, el8, eqp1a, limiter, typhoonUnified
 };
+
+inline bool isTexturePendulum(PatchModuleKind kind,int mode) {
+    return (kind==PatchModuleKind::mesoTyphoon && mode==7) || (kind==PatchModuleKind::typhoonUnified && mode==9);
+}
 
 struct PatchModuleType {
     PatchModuleKind kind;

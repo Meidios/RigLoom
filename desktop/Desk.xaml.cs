@@ -367,10 +367,14 @@ public partial class Desk : Window {
             case "canvasEditors":
             case "canvasEditorStatus": {
                 if (cmd == "canvasEditors" && (bool?)req["enabled"] == true) {
+                    if (!mirrorRuntime && ((int?)req["viewportRevision"] ?? 0) != editorViewportRevision) return null;
                     // Only the host chooses the HWND that may receive native child windows.
                     req["parent"] = Web.Handle.ToInt64();
                     req["transportWindow"] = host.TransportWindow.ToInt64();
-                    if (!mirrorRuntime && req["items"] is JsonArray items && items.Any(item => item?["clip"] != null)) TrackEditorChanges();
+                    if (!mirrorRuntime && req["items"] is JsonArray items && items.Any(item => item?["clip"] != null)) {
+                        editorViewportParked = false;
+                        TrackEditorChanges();
+                    }
                 }
                 var result = engine.Call(req);
                 if (result?["changed"] is JsonArray changes && changes.Count > 0) {
@@ -403,7 +407,7 @@ public partial class Desk : Window {
                 if (result["previous"] is JsonArray { Count: > 0 }) dirty = true;
                 return result;
             }
-            case "editPatch": case "drawPatchModule": case "controlValue": case "panelMode": case "panelSnapshotAction": case "add": case "pasteNodes": case "duplicateNodes": case "remove": case "move": case "bypass": case "parameter": {
+            case "editPatch": case "editModRoute": case "drawPatchModule": case "controlValue": case "panelMode": case "panelSnapshotAction": case "add": case "pasteNodes": case "duplicateNodes": case "remove": case "move": case "bypass": case "parameter": {
                 var result = engine.Call(req);
                 dirty = true; return result;
             }

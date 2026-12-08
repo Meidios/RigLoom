@@ -149,7 +149,7 @@ function pluginConnections(parent,id,namedPorts=false){
         const port=outputLabels(modById(peer))[edge.fromPort??0];
         if(port)name+=' · '+port;
       }else if(!input && signal==='audio'){
-        if(modById(peer)?.kind==='scanner')name+=' · Input '+((edge.toPort??0)+1);
+        if(modKinds[modById(peer)?.kind]?.scannerInputs)name+=' · Input '+((edge.toPort??0)+1);
         if(['macroOscillator','operatorFm'].includes(modById(id)?.kind))type+=' · '+outputLabels(modById(id))[edge.fromPort??0];
       }
       peers.set(key,{name,signal,type,count:1});

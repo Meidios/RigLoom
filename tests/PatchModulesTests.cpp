@@ -265,26 +265,45 @@ double error(const AudioBuffer<float>& a,const AudioBuffer<float>& b) {
 }
 
 void verifyTextureEffects() {
-    for(const auto& [kind,modes]:std::array<std::pair<const char*,int>,3>{{{"clouds",4},{"typhoon",8},{"mesoTyphoon",9}}}){
-        for(const auto sampleRate:{44100.,96000.}){
+    const std::pair<const char*,int> processors[]{{"clouds",4},{"typhoon",8},{"mesoTyphoon",9},{"typhoonUnified",11}};
+    for(const auto& [kind,modes]:processors){
+        for(const auto sampleRate:{44100.,48000.,96000.}){
+            auto stimulus=[&](int i){return i<0?ModuleInput{}:ModuleInput{
+                .64f*(float)std::sin(tau*19733.*i/sampleRate),.31f*(float)std::cos(tau*1093.*i/sampleRate)};};
+            for(int mode=0;mode<modes;++mode){
+                auto dry=module(kind,object({{"textureMode",mode},{"textureMix",0.},{"textureWetGain",24.},
+                                             {"textureQuality",mode%4},{"textureFreeze",true}}),sampleRate);
+                for(int i=0;i<2048;++i){
+                    auto input=stimulus(i);input.hits=i==12;input.gates=i>12;
+                    const auto out=dry->frame(input).audio[0];
+                    const auto expected=stimulus(i-dry->latency());
+                    require(out.left==expected.left && out.right==expected.right,
+                            String(kind)+" at Mix 0% must match the latency-aligned unfiltered stereo input.");
+                }
+                require(dry->reading().level>.55f,"The output meter follows the dry signal even with wet trim and Freeze.");
+            }
             auto texture=module(kind,object({}),sampleRate);
+            texture->set("textureMix",1.);
+            texture->set("texturePosition",0.);
+            texture->set("textureDensity",.8);
             for(int mode=0;mode<modes;++mode){
                 texture->set("textureMode",mode);
                 texture->set("textureQuality",mode%4);
                 texture->set("textureFreeze",0.);
                 double energy=0.;
-                for(int i=0;i<36000;++i){
+                // Stretch and spectral modes need time to fill the native-rate buffer.
+                for(int i=0;i<(int)(2.5*sampleRate);++i){
                     const int period=(int)(sampleRate/8);
                     const auto sine=.3f*(float)std::sin(tau*223.*i/sampleRate);
                     ModuleInput input{sine,.75f*sine};
-                    input.hits=i%period==0;input.gates=i%period<period/2;
-                    if(i==300)texture->strike(0,1.f);
+                    input.hits=i>sampleRate && i%period==0;input.gates=i%period<period/2;
+                    if(i==(int)(1.1*sampleRate))texture->strike(0,1.f);
                     const auto out=texture->frame(input).audio[0];
                     require(std::isfinite(out.left)&&std::isfinite(out.right),"Texture modes must emit finite stereo audio.");
                     energy+=std::abs(out.left)+std::abs(out.right);
                 }
                 require(energy>1. && texture->reading().mode==mode,
-                        String(kind)+" did not render mode "+String(mode)+".");
+                        String(kind)+" did not render mode "+String(mode)+" at "+String(sampleRate)+" Hz. Energy: "+String(energy));
             }
             texture->set("textureMode",0.);
             texture->set("textureFreeze",1.);
@@ -299,7 +318,22 @@ void verifyTextureEffects() {
             }
         }
     }
-    std::cout<<"Textures: stock 4, Typhoon 8 and MesoTyphoon 9 modes, quality changes, gate, freeze and bypass at two sample rates.\n";
+    auto measure=[](double mix,double gain){
+        auto texture=module("typhoonUnified",object({{"textureMix",mix},{"textureWetGain",gain}}));
+        double inputPower=0.,wetPower=0.;
+        for(int i=0;i<144000;++i){
+            const auto left=.2f*(float)std::sin(tau*223.*i/rate);
+            const auto right=.12f*(float)std::sin(tau*619.*i/rate);
+            const auto out=texture->frame({left,right}).audio[0];
+            if(i>=96000){inputPower+=left*left+right*right;wetPower+=out.left*out.left+out.right*out.right;}
+        }
+        require(wetPower>.01,"Default Typhoon Density produces wet grains without an external trigger.");
+        return 10.*std::log10(wetPower/inputPower);
+    };
+    const auto defaultMix=measure(.5,0.),defaultWet=measure(1.,0.),boostedWet=measure(1.,6.);
+    require(std::abs(boostedWet-defaultWet-6.)<.005,"Wet Gain compensates the wet path by the requested dB.");
+    std::cout<<"Textures: 0 dB dry, Typhoon Mix 50% "<<defaultMix<<" dB, wet "<<defaultWet<<" dB, Wet Gain +6 dB gives "<<boostedWet
+             <<" dB. Legacy modes, all 11 Typhoon modes, Freeze, stereo and bypass at 44.1, 48 and 96 kHz.\n";
 }
 
 void verifyAmetista() {
@@ -346,44 +380,58 @@ void verifySpectralDynamics() {
         }
         require(maximumError<.00005f,"FFT reconstruction, dry/wet and bypass have the same sample delay.");
     }
-    const auto model=object({{"specMode",0},{"specWindow",5},{"specSlope",0.},{"specThreshold",-25.},
+    const auto model=object({{"specMode",0},{"specWindow",5},{"specOverlap",2},{"specSlope",0.},{"specCurve",0.},{"specThreshold",-25.},
         {"specDown",8.},{"specUp",4.},{"specUpLimit",18.},{"specAttack",10.},{"specRelease",100.},
         {"specDownKnee",6.},{"specUpKnee",6.},{"specMix",1.},{"specGain",0.}});
     auto spectral=module("spectralCompressor",model);
-    constexpr int modeSamples=(int)rate, measureSamples=modeSamples/4;
+    constexpr int settlingSamples=(int)rate*3/4, measureSamples=(int)rate/4;
     constexpr std::array inputPeak{.8,.015};
-    std::array<std::array<double,2>,2> energy{};
-    for(int i=0;i<2*modeSamples;++i){
-        if(i==modeSamples)spectral->set("specMode",1.);
-        const auto sine=(float)std::sin(tau*750.*i/rate);
-        ModuleInput input{(float)inputPeak[0]*sine,(float)inputPeak[1]*sine};
-        input.hasSidechain=true;input.sideLeft=.004f*sine;input.sideRight=.45f*sine;
-        const auto result=spectral->frame(input).audio[0];
-        if(i%modeSamples>=modeSamples-measureSamples){
-            auto& measured=energy[(size_t)(i/modeSamples)];
-            measured[0]+=result.left*result.left;
-            measured[1]+=result.right*result.right;
+    const auto measureGains=[&](float sideLeft,float sideRight,bool connected=true){
+        std::array<double,2> energy{};
+        for(int i=0;i<settlingSamples+measureSamples;++i){
+            const auto sine=(float)std::sin(tau*750.*i/rate);
+            ModuleInput input{(float)inputPeak[0]*sine,(float)inputPeak[1]*sine};
+            input.hasSidechain=connected;input.sideLeft=sideLeft*sine;input.sideRight=sideRight*sine;
+            const auto result=spectral->frame(input).audio[0];
+            if(i>=settlingSamples){
+                energy[0]+=result.left*result.left;
+                energy[1]+=result.right*result.right;
+            }
         }
-    }
+        return std::array{Decibels::gainToDecibels(std::sqrt(2.*energy[0]/measureSamples)/inputPeak[0]),
+            Decibels::gainToDecibels(std::sqrt(2.*energy[1]/measureSamples)/inputPeak[1])};
+    };
+    const auto requireGains=[](const String& label,const std::array<double,2>& measured,
+                               const std::array<double,2>& expected,double tolerance=.5){
+        for(size_t channel=0;channel<measured.size();++channel){
+            require(std::abs(measured[channel]-expected[channel])<=tolerance,
+                label+" "+(channel==0?"left":"right")+" gain: expected "+String(expected[channel],3)
+                +" dB, measured "+String(measured[channel],3)+" dB.");
+        }
+    };
     // The Hann-windowed tone lands on bin 32. Its reconstructed gain is the linear
     // average of the center and adjacent bin gains, weighted 2/3 and 1/3 respectively.
-    constexpr std::array expectedDb{std::array{-18.0,10.4},std::array{-30.6,18.0}};
-    constexpr std::array modes{"Internal","Sidechain Match"};
-    for(size_t mode=0;mode<energy.size();++mode){
-        for(size_t channel=0;channel<inputPeak.size();++channel){
-            const auto peak=std::sqrt(2.*energy[mode][channel]/measureSamples);
-            const auto gainDb=Decibels::gainToDecibels(peak/inputPeak[channel]);
-            const auto expected=expectedDb[mode][channel];
-            require(std::abs(gainDb-expected)<=.5,String(modes[mode])+" "+(channel==0?"left":"right")
-                +" gain: expected "+String(expected,1)+" dB, measured "+String(gainDb,1)+" dB.");
-        }
-    }
+    constexpr float quietSide=.004f,loudSide=.45f;
+    const auto internal=measureGains(quietSide,loudSide);
+    requireGains("Internal",internal,{-18.0,10.4});
+    spectral->set("specMode",1.);
+    requireGains("Sidechain Match",measureGains(quietSide,loudSide),{-30.6,18.0});
     const auto plot=spectral->reading();
     require(plot.mode==1 && plot.position==1.f && plot.count==288,"The plot reports a connected Sidechain Match detector.");
-    std::cout<<"Spectral Compressor: 64–32768 FFT reconstruction, bypass latency and stereo sidechain match.\n";
+
+    spectral->set("specMode",2.);
+    const auto bothCompressed=measureGains(loudSide,loudSide);
+    requireGains("Sidechain Compress, both sides above threshold",bothCompressed,{-13.7,-13.7});
+    requireGains("Sidechain Compress, only left above threshold",measureGains(loudSide,quietSide),{bothCompressed[0],0.},.01);
+    requireGains("Sidechain Compress, only right above threshold",measureGains(quietSide,loudSide),{0.,bothCompressed[1]},.01);
+    require(spectral->reading().position==1.f,"The Sidechain Compress detector reports the connected sidechain.");
+    requireGains("Sidechain Compress, sidechain disconnected",measureGains(0.f,0.f,false),internal,.01);
+    const auto disconnected=spectral->reading();
+    require(disconnected.mode==2 && disconnected.position==0.f,"Disconnecting the sidechain preserves the selected detector mode.");
+    std::cout<<"Spectral Compressor: 64–32768 FFT reconstruction, bypass latency, stereo sidechain match, independent compression and Internal fallback.\n";
 }
 
-void verifyTextureSnapshot() {
+void verifyTextureSnapshot(const File& bundle) {
     auto model=JSON::parse(R"({
         "controls":[],"positions":{},"mods":[
             {"id":"a","kind":"clouds","textureMode":2,"textureFreeze":true},
@@ -421,6 +469,33 @@ void verifyTextureSnapshot() {
     edited["mods"][4].getDynamicObject()->setProperty("specWindow",5);
     copy.editPatch(edited);
     require(copy.latency()==2048+3*50,"Changing FFT window refreshes graph latency.");
+
+    const auto legacy=copy.patch();
+    require(builtinBinding(legacy["mods"][1],"textureMode").spec->high==7
+            && builtinBinding(legacy["mods"][2],"textureMode").spec->high==8,"Old mode mapping ranges remain intact.");
+    auto merged=copy.patch();
+    merged["mods"].getArray()->set(1,object({{"id","b"},{"kind","typhoonUnified"},{"textureMode",8},
+        {"mesoFuzz",.67123},{"textureWetGain",4.125}}));
+    chain.editPatch(merged);
+    const auto updated=chain.snapshot("Typhoon");
+    require(updated->getIntAttribute("version")==53,"Merged Typhoon snapshots use v53.");
+    copy.restore(*updated);
+    for(const char* key:{"mods","links","midiLinks"})
+        require(JSON::toString(chain.patch()[key])==JSON::toString(copy.patch()[key]),"v53 preserves Typhoon mode, exact wet trim and wiring.");
+    if(bundle!=File{}){
+        auto fx=loadBouncePlugin(bundle,updated->toString(),false);
+        fx->prepareToPlay(rate,257);
+        MidiBuffer notes;notes.addEvent(MidiMessage::noteOn(1,53,.8f),0);
+        int position=0;
+        const auto hosted=render(24000,257,notes,[&](auto& audio,auto& events){
+            for(int i=0;i<audio.getNumSamples();++i,++position){
+                audio.setSample(0,i,.26f*(float)std::sin(tau*381.*position/rate));
+                audio.setSample(1,i,.13f*(float)std::sin(tau*622.*position/rate));
+            }
+            fx->processBlock(audio,events);
+        });
+        require(error(run(copy,127),hosted)<1.e-5,"The packaged VST3 restores the unified Typhoon and its gain.");
+    }
     std::cout<<"Effects: parameters and stereo sidechain/MIDI routing restored through the snapshot.\n";
 }
 
@@ -1118,7 +1193,7 @@ void testPatchModules(const juce::File& bundle) {
     verifyTextureEffects();
     verifyAmetista();
     verifySpectralDynamics();
-    verifyTextureSnapshot();
+    verifyTextureSnapshot(bundle);
     verifyArpeggiator(bundle);
     verifyBand();
     verifyBandGateRouting();

@@ -600,10 +600,10 @@ public:
                 {"dirty",hasUnsavedChanges()},{"floatingEditors",studio->run(object({{"cmd","floatingEditors"}}))}});
         }
         const auto token=request["historyGroup"].toString();
-        const auto group=token.isNotEmpty() && (cmd=="editPatch" || cmd=="controlValue")
+        const auto group=token.isNotEmpty() && (cmd=="editPatch" || cmd=="controlValue" || cmd=="editModRoute")
             ?token+":"+cmd+":"+request["id"].toString():String();
         const bool merged=group.isNotEmpty() && group==historyGroup;
-        if(!merged && (cmd=="editPatch" || cmd=="controlValue"))flushAutomation();
+        if(!merged && (cmd=="editPatch" || cmd=="controlValue" || cmd=="editModRoute"))flushAutomation();
         auto inverse=merged || (bool)request["momentary"]?var():inverseEdit(request);
         const bool previouslyEdited=presetEdited;
         auto result=executeEdit(request,inverse);
@@ -614,6 +614,7 @@ public:
         }
         else if(!inverse.isVoid()){
             const bool unchanged=cmd=="editPatch"?JSON::toString(inverse["patch"],true)==JSON::toString(result,true)
+                :cmd=="editModRoute"?inverse["settings"]["depth"]==result["depth"] && inverse["settings"]["polarity"]==result["polarity"]
                 :(cmd=="controlValue" || cmd=="panelMode" || cmd=="bypass" || cmd=="parameter") && inverse["value"]==request["value"] && inverse["y"]==request["y"];
             if(unchanged){presetEdited=previouslyEdited;return result;}
             pushStep(undoSteps,inverse,historyRevision);redoSteps.clear();
@@ -647,6 +648,11 @@ public:
     var inverseEdit(const var& request){
         const auto cmd=request["cmd"].toString();
         if(cmd=="editPatch")return object({{"cmd","editPatch"},{"patch",chain.patch()},{"changed",request["changed"]}});
+        if(cmd=="editModRoute"){
+            const auto& route=request["route"];
+            const auto current=chain.modRoute(route);
+            return object({{"cmd",cmd},{"route",route},{"settings",object({{"depth",current["depth"]},{"polarity",current["polarity"]}})}});
+        }
         if(cmd=="drawPatchModule")return object({{"cmd","editPatch"},{"patch",chain.patch(true)}});
         if(cmd=="panelMode"){
             const auto controls=chain.panelAutomationControls();
@@ -698,6 +704,12 @@ public:
             if(request.hasProperty("y"))changeVector(request["id"].toString(),(double)request["value"],(double)request["y"],generation);
             else changeControl(request["id"].toString(),(double)request["value"],generation);
             return {};
+        }
+        if(cmd=="editModRoute"){
+            auto result=studio->run(request);
+            presetEdited=controlsEdited=true;unresolvedProject=false;
+            updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+            return result;
         }
         if (cmd=="savedFile") {
             presetEdited=(bool)request["keepEdits"];
@@ -1427,10 +1439,11 @@ public:
         art.styleLabel(title,13,art.colour("ink"),true); addAndMakeVisible(title);
         const auto kind=model["kind"].toString();
         sampler=isSamplerKind(kind);
-        scanner=kind=="scanner";
+        scannerChannels=Scanner::inputCountFor(kind);
+        scanner=scannerChannels>0;
         if(scanner){
             setTitle(getName());
-            scannerPosition=(double)model["scan"];
+            scannerManual=scannerPosition=(double)model["scan"];
             scannerBypassed=(bool)model["bypass"];
         }
         if(kind=="altWarper")warpPlot=owner.chain.altWarperPlot(id);
@@ -1501,19 +1514,21 @@ public:
         if(scanner){
             const auto& scan=reading["scanner"];
             if(!scan.isObject())return;
+            scannerManual=(double)scan["manualPosition"];
+            scannerModulated=(bool)scan["modulated"];
             const double now=Time::getMillisecondCounterHiRes();
             if(rendered){
                 lastRender=now;
                 scannerPosition=(double)scan["position"];
             }else if(now-lastRender>160.){
-                scannerPosition=(double)scan["manualPosition"];
+                scannerPosition=scannerManual;
             }
             scannerInputs=rendered?scan["inputs"]:var{};
             const int missing=scannerSelection(scannerBypassed?0.:scannerPosition)&~(int)scan["connectedInputs"];
             if(missing!=scannerMissingInputs){
                 scannerMissingInputs=missing;
                 StringArray descriptions;
-                for(int i=0;i<Scanner::inputCount;++i)if(missing&(1<<i))
+                for(int i=0;i<scannerChannels;++i)if(missing&(1<<i))
                     descriptions.add("Input "+String(i+1)+" "+scannerWiringHint);
                 setDescription(descriptions.joinIntoString(", "));
             }
@@ -1768,22 +1783,22 @@ public:
     }
     void resized() override {auto r=getLocalBounds().reduced(9,6);title.setBounds(r.removeFromTop(22).reduced(3,0));button.setBounds(r.removeFromBottom(30));}
 private:
-    static int scannerSelection(double position){
-        const auto channel=position*(Scanner::inputCount-1);
+    int scannerSelection(double position) const {
+        const auto channel=position*(scannerChannels-1);
         int selection=0;
-        for(int i=0;i<Scanner::inputCount;++i)if(std::abs(i-channel)<1.-1.e-6)selection|=1<<i;
+        for(int i=0;i<scannerChannels;++i)if(std::abs(i-channel)<1.-1.e-6)selection|=1<<i;
         return selection;
     }
     void drawScanner(Graphics& g,Rectangle<float> bounds) const {
         auto lanes=bounds.reduced(7.f,5.f);
         auto track=lanes.removeFromRight(9.f);
-        lanes.removeFromRight(4.f);
-        const float height=lanes.getHeight()/Scanner::inputCount;
+        lanes.removeFromRight(9.f);
+        const float height=lanes.getHeight()/scannerChannels;
         const auto live=scannerBypassed?0.:scannerPosition;
         const int selection=scannerSelection(live);
         const auto* inputs=scannerInputs.getArray();
         g.setFont(art.fonts->font(10));
-        for(int i=Scanner::inputCount-1;i>=0;--i){
+        for(int i=scannerChannels-1;i>=0;--i){
             auto row=lanes.removeFromTop(height);
             const bool active=(selection&(1<<i))!=0,missing=(scannerMissingInputs&(1<<i))!=0;
             g.setColour(art.colour(missing?"warning":active?"wireAudio":"muted"));
@@ -1807,7 +1822,15 @@ private:
         const auto rail=track.reduced(0.f,height*.5f);
         const float x=rail.getCentreX(),y=rail.getBottom()-(float)live*rail.getHeight();
         g.setColour(art.colour("border"));g.drawLine(x,rail.getY(),x,rail.getBottom(),1.f);
-        g.setColour(art.colour("wireMod"));g.fillEllipse(x-2.5f,y-2.5f,5.f,5.f);
+        const float manualY=rail.getBottom()-(float)scannerManual*rail.getHeight();
+        g.setColour(art.colour("ink"));g.drawLine(x-3.f,manualY,x+3.f,manualY,1.5f);
+        if(scannerModulated && !scannerBypassed){
+            const auto accent=art.colour("buttonActive","wireMod");
+            if(art.theme.hasProperty("buttonActive")){
+                g.setColour(accent.withAlpha(.28f));g.fillEllipse(x-4.f,y-4.f,8.f,8.f);
+            }
+            g.setColour(accent);g.fillEllipse(x-2.5f,y-2.5f,5.f,5.f);
+        }
     }
     void setFilterPlot(const var& data){
         if(!data.isObject() || data.getDynamicObject()==displayedFilter.getDynamicObject())return;
@@ -1827,7 +1850,8 @@ private:
     Recall& owner;PanelArtwork& art;uint64 generation;String id;std::unique_ptr<Drawable> trace;
     Path filterCurve;var displayedFilter;bool filterPhase=false,filterBypassed=false;
     inline static const auto scannerWiringHint=String("Not connected");
-    var scannerInputs;double scannerPosition=0.;int scannerMissingInputs=0;bool scanner=false,scannerBypassed=false;
+    var scannerInputs;double scannerPosition=0.,scannerManual=0.;int scannerChannels=0,scannerMissingInputs=0;
+    bool scanner=false,scannerBypassed=false,scannerModulated=false;
     var warpPlot;
     var dispersionCurve;bool dispersionBypassed=false;
     var oscPlot;
@@ -2457,7 +2481,7 @@ private:
             // Requests already queued by the displayed frame must leave its picture and the new graph alone.
             if(presetMirror && sharingan && session==mirrorSession)return {};
             require(isCurrentMirror(session),"Sharingan source changed.");
-            static const StringArray allowed{"chain","patch","parameters","editContext","floatingEditors","editPatch","bypass","modGate","importSample","importImage","imagePreview","importOperatorBank","importStrataWave","strikePatchModule","drawPatchModule","snapSample","stopSample","graphStatus","canvasEditors","canvasEditorStatus"};
+            static const StringArray allowed{"chain","patch","parameters","editContext","floatingEditors","editPatch","editModRoute","bypass","modGate","importSample","importImage","imagePreview","importOperatorBank","importStrataWave","strikePatchModule","drawPatchModule","snapSample","stopSample","graphStatus","canvasEditors","canvasEditorStatus"};
             require(allowed.contains(cmd),"Unavailable Sharingan command.");
             return processor.editCommand(req);
         });

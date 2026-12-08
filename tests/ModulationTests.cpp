@@ -415,6 +415,66 @@ void modulationInvert(){
     model["modRoutes"].getArray()->clear();Render disconnected(model);disconnected.audio(65);
     closeTo(disconnected.value("positive"),0,"Disconnected Invert outputs zero");
 }
+void modulationRoutePolarity(){
+    auto model=patch(parse(R"([
+        {"id":"lfo","kind":"lfo","wave":"saw","phase":0.2},
+        {"id":"legacy","kind":"modMixer"},{"id":"uni","kind":"modMixer"},{"id":"bi","kind":"modMixer"},
+        {"id":"f","kind":"filter"},{"id":"env","kind":"ar"}
+    ])"),parse(R"([{"id":"cut","name":"Cutoff","type":"knob","min":0,"max":100,"value":50,
+                     "maps":[{"node":"f","key":"cutoffHz","low":0,"high":1}]}])"));
+    model.getDynamicObject()->setProperty("modRoutes",parse(R"([
+        {"from":"lfo","to":"legacy","key":"mix","depth":1},
+        {"from":"lfo","to":"uni","key":"mix","depth":1},
+        {"from":"lfo","to":"bi","key":"mix","depth":1},
+        {"from":"lfo","to":"f","key":"cutoffHz","depth":0},
+        {"from":"env","to":"f","key":"resonance","depth":0}
+    ])"));
+    Chain chain;chain.prepare(1000,512);chain.editPatch(model);
+    auto before=chain.snapshot("Follow source");
+    expect(before->getIntAttribute("version")<55,"Legacy mappings retain the original snapshot version");
+    const auto& routes=model["modRoutes"];
+    chain.editModRoute(routes[1],object({{"polarity","unipolar"}}));
+    chain.editModRoute(routes[2],object({{"polarity","bipolar"},{"depth",-0.5}}));
+    expect(!chain.modRoute(routes[0]).hasProperty("polarity"),"Editing one route does not change its siblings");
+    auto checkWave=[&](const var& modelToRender,bool sourceIsBipolar){
+        Render run(modelToRender);
+        run.audio(1);
+        closeTo(run.value("legacy"),sourceIsBipolar?-.6:.2,"Follow source uses its saved polarity");
+        closeTo(run.value("uni"),.2,"Unipolar and bipolar share one LFO waveform");
+        closeTo(run.value("bi"),.3,"Negative depth reverses explicit bipolar modulation");
+    };
+    checkWave(chain.patch(),true);
+    const auto withOverride=chain.snapshot("Per-route polarity");
+    expect(withOverride->getIntAttribute("version")==55,"An explicit route polarity requires v55");
+    Chain restored;restored.restore(*withOverride);
+    checkWave(restored.patch(),true);
+    auto reranged=restored.patch();
+    reranged["mods"][0].getDynamicObject()->setProperty("bipolar",false);
+    checkWave(reranged,false);
+    reranged["mods"][0].getDynamicObject()->setProperty("bypass",true);
+    Render silent(reranged);silent.audio(1);
+    closeTo(silent.value("uni"),0.,"A bypassed LFO is silent in unipolar mode");
+    closeTo(silent.value("bi"),0.,"A bypassed LFO is silent in bipolar mode");
+
+    expect(chain.panelMeters()["cut"].isVoid(),"A zero-depth mapping does not show a range");
+    chain.editModRoute(routes[3],object({{"depth",0.2},{"polarity","unipolar"}}));
+    auto meters=chain.graphStatus(true)["levels"]["f"]["parameterMeters"]["cutoffHz"];
+    closeTo(double(meters["high"])-double(meters["low"]),.2,"An in-place route edit updates the configured range");
+    expect(chain.panelMeters().hasProperty("cut"),"A Panel meter follows a mapping activated in place");
+    auto rejects=[&](const var& route,const var& settings){
+        try{chain.editModRoute(route,settings);}catch(const std::exception&){return true;}
+        return false;
+    };
+    expect(rejects(routes[3],object({{"depth",1.1}})) &&
+           rejects(routes[4],object({{"depth",.2},{"polarity","bipolar"}})),
+           "Reject invalid depth and unsupported polarity atomically");
+    closeTo(chain.modRoute(routes[4])["depth"],0.,"A rejected edit preserves the previous depth");
+    chain.editModRoute(routes[3],object({{"depth",0.},{"polarity",var()}}));
+    expect(!chain.modRoute(routes[3]).hasProperty("polarity") && !chain.panelMeters().hasProperty("cut"),
+           "Returning to Follow Source and zero depth clears the range");
+    restored.restore(*before);
+    expect(!restored.modRoute(routes[1]).hasProperty("polarity"),"Reading a legacy snapshot does not introduce an override");
+}
 void shapers(){
     auto mods=parse(R"([
         {"id":"src","kind":"follower","smooth":0},
@@ -3122,6 +3182,46 @@ void sharinganPluginHost(const File& work) {
     view.disconnect();studio->closeViews();
     work.getChildFile("passed").replaceWithText("ok");
 }
+
+void routingPluginHost(const File& work) {
+    const auto fixture=JSON::parse(work.getChildFile("fixture.json"));
+    Chain chain;
+    auto patch=chain.patch(),removed=object({});
+    Array<var> order;
+    for(const auto& plugin:*fixture["routingPlugins"].getArray()){
+        PluginDescription type;
+        type.fileOrIdentifier=plugin["path"].toString();type.name=plugin["name"].toString();
+        type.uniqueId=(int)plugin["uid"];type.pluginFormatName=plugin["format"].toString();
+        const auto id=plugin["id"].toString();
+        removed.getDynamicObject()->setProperty(id,object({{"description",type.createXml()->toString()},{"state",var(MemoryBlock())}}));
+        patch["positions"].getDynamicObject()->setProperty(id,plugin["position"]);
+        order.add(id);
+    }
+    chain.restoreHistoryGraph(object({{"order",order},{"removed",removed},{"patch",patch}}));
+    auto studio=makeHostedStudio(chain);
+    struct HostWindow : Component {
+        void resized() override {if(auto* child=getChildComponent(0))child->setBounds(getLocalBounds());}
+    } root;
+    root.setBounds(32,40,1450,860);
+    root.addToDesktop(ComponentPeer::windowHasTitleBar|ComponentPeer::windowIsResizable);
+    root.setVisible(true);
+    EmbeddedEditor view([&](const var& req)->var{
+        const auto cmd=req["cmd"].toString();
+        if(cmd=="appearance")return object({{"mode","dark"},{"palette","dark"},{"gpu",true}});
+        if(cmd=="editorBoot")return object({{"active",true},{"palette","dark"}});
+        if(cmd=="editorPresented" || cmd=="editContext")return object({});
+        if(cmd=="scan" || cmd=="categoryScan" || cmd=="inspect")throw std::runtime_error("Plug-in scans are disabled in this fixture");
+        return studio->run(req);
+    });
+    root.addAndMakeVisible(view);root.resized();
+    view.start(Chain::bridgeModule().getChildFile("Contents/Resources/Editor/RigLoom Editor.exe"),Colours::black);
+    work.getChildFile("workspace-hwnd").replaceWithText(String((juce::int64)reinterpret_cast<intptr_t>(root.getWindowHandle())));
+    const auto until=Time::getMillisecondCounterHiRes()+90000.;
+    while(!work.getChildFile("verified").existsAsFile() && Time::getMillisecondCounterHiRes()<until)dispatchEditorTestFrame();
+    expect(work.getChildFile("verified").existsAsFile(),"Third-party Routing test timed out");
+    view.disconnect();studio->closeViews();
+    work.getChildFile("passed").replaceWithText("ok");
+}
 PresetBrowserWindow* visiblePresetWindow();
 void openApplicationPresets(AudioProcessorEditor&);
 
@@ -4604,6 +4704,7 @@ int wmain(int argc, wchar_t** argv){
             return 0;
         }
         if (argc==3 && String(argv[1])=="--sharingan-plugin") { sharinganPluginHost(File(String(argv[2])));return 0; }
+        if (argc==3 && String(argv[1])=="--third-party-routing") { routingPluginHost(File(String(argv[2])));return 0; }
         if (argc==3 && String(argv[1])=="--sharingan-host") { sharinganHost(File(String(argv[2])));return 0; }
         if (argc==3 && String(argv[1])=="--edit-mode") {
             editModeHost(File(String(argv[2]))); return 0;
@@ -4645,6 +4746,7 @@ int wmain(int argc, wchar_t** argv){
             return 0;
         }
         multimodeFilter();
+        modulationRoutePolarity();
         stereoDelay();testReverb({},{});testEQ({},{});testSaturator({},{});
         samplerPlayback();textTriggerSync();textSnapshotRecall();textChaos();textChaosSeed();hostedPreview();envelopes();acousticGates();clocksAndCurves();triggerModule();triggerOutputModes();audioTargets();combinedSources();spectrumFollower();randomModulator();modulationInvert();mixers();audioUtilities();mixerAndSplitOutputFaders();stereoUtility();frequencyBands();graphAnimations();snapshotCompatibility();nodeBypass();nodePowerMappings();builtinControlMappings();vcaAndParameterModulation();panelPercentageRanges();panelLayoutsAndMappings();panelRegions();panelColoursAndMeters();exportConnections();
         auxiliaryInsertChannels();midiAndBypass();knobPresetNames();recallScopeAnimation();recallPanelFaces();testPanelSnapshots();recallPresetStartup();recallEditorFit();vectorControlPads();recallHostAutomation();analyzerTaps();verticalMeterRecall();testAnalysisPlots();panelTextItems();shapers();shaperAudioRouting();
