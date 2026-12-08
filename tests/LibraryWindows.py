@@ -167,25 +167,25 @@ def verify_search_shortcut(page):
 
 
 def verify_library_resize(page, output=None):
-    from EditModeWindows import preview_palette, wait_until
+    from EditModeWindows import preview_palette
     viewport=page.context.new_cdp_session(page)
     sidebar=page.locator('#library')
     resize=sidebar.get_by_role('separator',name='Library width')
     search=sidebar.locator('#search')
-    tiles=sidebar.locator('.modShelfGrid:has([data-kind=osc]) .modTile')
 
     def size(width,height=830):
         viewport.send('Emulation.setDeviceMetricsOverride',dict(width=width,height=height,deviceScaleFactor=1,mobile=False))
         page.evaluate('waitForCanvasPaint()')
 
     def columns(expected):
-        def first_row():
-            return tiles.evaluate_all("""cards=>{
-                const top=cards[0]?.offsetTop;
-                return cards.filter(c=>c.offsetTop===top).length;
-            }""")
-        wait_until(lambda:first_row()==expected)
-        assert int(resize.get_attribute('aria-valuenow'))==round(sidebar.bounding_box()['width'])
+        # Layout changes before ResizeObserver publishes the accessible width.
+        page.wait_for_function("""expected=>{
+            const shelf=$('library'),handle=$('libraryResize');
+            const cards=[...shelf.querySelectorAll('.modShelfGrid:has([data-kind=osc]) .modTile')];
+            const top=cards[0]?.offsetTop;
+            return cards.filter(card=>card.offsetTop===top).length===expected &&
+                Number(handle.ariaValueNow)===Math.round(shelf.getBoundingClientRect().width);
+        }""", arg=expected)
 
     def drag_to(width):
         resize.evaluate("""(bar,width)=>{
